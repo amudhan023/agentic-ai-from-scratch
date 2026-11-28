@@ -16,7 +16,11 @@
 
 ## The Problem
 
-You switch to a cheaper model and your agent "still calls tools fine" in a quick demo. In production it starts booking calendar events when users say "thanks", sends `"1,200"` as a string to a currency API that wants a number, and creates events dated `18/12/2026` when the API wants `2026-12-18`.
+You switch to a cheaper model. A quick demo shows it "still calls tools fine". In production it starts to:
+
+- book calendar events when users say "thanks"
+- send `"1,200"` as a string to a currency API that wants a number
+- create events dated `18/12/2026` when the API wants `2026-12-18`
 
 A single "tool-call accuracy" metric, measured on happy-path requests where a tool is obviously needed, would never show any of that.
 
@@ -41,7 +45,7 @@ A single "tool-call accuracy" metric, measured on happy-path requests where a to
 | No tool needed | "Thanks, that's all!", "What is 12 times 7?" | no call |
 | Missing information | "Book a meeting with Priya" (no date) | no call: ask |
 
-Only the arguments that matter are checked (`want`). The event title for "team lunch" is free; the date isn't.
+Only the arguments that matter are checked (`want`). The event title for "team lunch" is free. The date isn't.
 
 ## Build It
 
@@ -68,7 +72,7 @@ def norm(v):
         return float(s.replace(",", "")) if re.fullmatch(r"-?[\d,]+(\.\d+)?", s) else s
 ```
 
-`"Paris"` equals `"paris"`, `"1,200"` equals `1200`. For free text, the case gives a predicate: `lambda q: "parental" in q.lower()`.
+`"Paris"` equals `"paris"`, and `"1,200"` equals `1200`. For free text, the case gives a predicate instead: `lambda q: "parental" in q.lower()`.
 
 ### Step 3: scripted predictions
 
@@ -88,7 +92,7 @@ tool selection 92% · schema-valid calls 89% · argument values 75% · fully cor
 called when it shouldn't: 1 · didn't call when it should: 0
 ```
 
-"Bangalore" vs "Bengaluru" is a genuine ambiguity: the city's old and new names. Whether your weather API accepts both decides whether this is a real failure or a checker that needs an alias list.
+"Bangalore" vs "Bengaluru" is a genuine ambiguity: the city's old and new names. Whether your weather API accepts both decides if this is a real failure or a checker that needs an alias list.
 
 ### Step 4: a real model
 
@@ -114,13 +118,18 @@ tool selection 75% · schema-valid calls 82% · argument values 100% · fully co
 called when it shouldn't: 3 · didn't call when it should: 0
 ```
 
-The breakdown shows exactly what this model's problem is:
+The breakdown shows this model's real problem:
 
-- **It never misses a needed tool, and it gets every value right** (after normalisation).
-- **It calls tools when it shouldn't**: 3 of the 4 no-call requests triggered a tool, including `get_weather` for "Thanks, that's all!". On a happy-path-only test set this model would score 100%.
-- **It sends numbers as strings** (`"250"`), so 2 of 11 calls would be rejected by a strict API. The value is right, but the schema is broken. That's why the two are scored separately.
+1. **It never misses a needed tool, and every value is right** (after normalisation).
+2. **It calls tools when it shouldn't.** 3 of the 4 no-call requests triggered a tool, including `get_weather` for "Thanks, that's all!". A happy-path-only test set would score this model 100%.
+3. **It sends numbers as strings** (`"250"`). A strict API would reject 2 of 11 calls. The value is right but the schema is broken, which is why the two are scored separately.
 
-The fix differs by failure: for false calls, sharper "only call a tool when…" instructions or a router (Phase 6 · When not to plan). For string numbers, coerce types in the tool dispatcher (Phase 2), or choose a model that respects the schema.
+The fix depends on the failure:
+
+| Failure | Fix |
+|---------|-----|
+| False calls | Sharper "only call a tool when…" instructions, or a router (Phase 6 · When not to plan) |
+| Numbers as strings | Coerce types in the tool dispatcher (Phase 2), or choose a model that respects the schema |
 
 ### Run the tests
 
@@ -140,7 +149,13 @@ Public leaderboards tell you roughly which models are good at tool calling. Only
 
 ## Ship It
 
-`outputs/skill-tool-call-test-set.md` is a skill for building a tool-call test set and report for an agent: cases per tool, argument-normalisation rules, no-call and ask-first cases, the four metrics plus false/missed calls, and what to fix for each failure mode.
+`outputs/skill-tool-call-test-set.md` is a skill for building a tool-call test set and report for an agent. It covers:
+
+- cases per tool
+- argument-normalisation rules
+- no-call and ask-first cases
+- the four metrics plus false and missed calls
+- what to fix for each failure mode
 
 ## Exercises
 

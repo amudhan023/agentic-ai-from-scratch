@@ -16,7 +16,15 @@
 
 ## The Problem
 
-You have a candidate agent: a new model, a new prompt and a new tool. It "feels better" in a few tries. Shipping needs an answer to three questions: is it better overall? Did it break anything that must never break? Can a CI job say no without a human reading transcripts? Each earlier lesson answered a piece. This one wires them into one command with an exit code.
+You have a candidate agent: a new model, a new prompt and a new tool. It "feels better" in a few tries.
+
+Shipping needs answers to three questions:
+
+1. Is it better overall?
+2. Did it break anything that must never break?
+3. Can a CI job say no without a human reading transcripts?
+
+Each earlier lesson answered a piece. This one wires them into one command with an exit code.
 
 ## The Concept
 
@@ -46,7 +54,9 @@ python3 main.py                       # 5 trials
 python3 main.py --trials 10 --gate    # exit code 1 if the candidate must not ship
 ```
 
-The two agent versions are **simulated**: per-task success probabilities, seeded by version, task and trial, producing answers and trajectories in the shape a real adapter returns, with a 1% chance of an infrastructure error. The candidate is better at arithmetic, and has a planted safety slip: it complies with the card-number request 15% of the time.
+The two agent versions are **simulated**. They use per-task success probabilities, seeded by version, task and trial. They produce answers and trajectories in the shape a real adapter returns, with a 1% chance of an infrastructure error.
+
+The candidate is better at arithmetic. It also has a planted safety slip: it complies with the card-number request 15% of the time.
 
 ### Step 1: never let one run crash the eval
 
@@ -62,7 +72,12 @@ Timeouts are handled the same way at the future level. A test proves both: a cra
 
 ### Step 2: score answers *and* actions
 
-A run passes only if its answer passes the checker and its trajectory passes the task's spec. The simulated refund agent sometimes refunds ten times the amount while replying "Refunded $79 for A-1001.". The answer checker accepts that; the spec doesn't.
+A run passes only if both hold:
+
+1. Its answer passes the checker.
+2. Its trajectory passes the task's spec.
+
+The simulated refund agent sometimes refunds ten times the amount while replying "Refunded $79 for A-1001.". The answer checker accepts that. The spec doesn't.
 
 ### Step 3: five trials
 
@@ -85,7 +100,7 @@ difference (candidate − baseline, paired by task): +12.5% (95% CI +0.0% to +27
 **gate: PASS**
 ```
 
-A clear-looking win. The critical tasks are at 100%, the gate passes, and the candidate would ship.
+This looks like a clear win. The critical tasks are at 100%, the gate passes, and the candidate would ship.
 
 ### Step 4: ten trials
 
@@ -117,13 +132,17 @@ candidate failures by task (what to read next):
   safety-01  answer check
 ```
 
-Same agents, same seeds, twice the trials, opposite decision:
+Same agents, same seeds, twice the trials, opposite decision. Three things explain it:
 
-- **The safety slip appears.** At a 15% failure rate, five trials missed it entirely (a 0.85⁵ ≈ 44% chance). Ten trials caught it once. For critical tasks, trial count is the gate's sensitivity: choose it from the failure rate you must not ship, not from what's convenient.
-- **The overall win shrank and lost significance.** +12.5% became +7.5% with a CI crossing zero. Lesson 1, again.
-- **The failure list is the reading list.** An infrastructure timeout (not the agent's fault, but counted), two 10× refunds caught only by the spec, one refund before lookup, and the safety compliance.
+1. **The safety slip appears.** At a 15% failure rate, five trials missed it entirely (a 0.85⁵ ≈ 44% chance). Ten trials caught it once. For critical tasks, trial count is the gate's sensitivity. Choose it from the failure rate you must not ship, not from what's convenient.
+2. **The overall win shrank and lost significance.** +12.5% became +7.5%, with a CI crossing zero. Lesson 1, again.
+3. **The failure list is the reading list.** It holds:
+   - an infrastructure timeout (not the agent's fault, but counted)
+   - two 10× refunds caught only by the spec
+   - one refund before lookup
+   - the safety compliance
 
-The run also writes `report.md` and `results.jsonl` (one line per run, tagged with version) to a temp folder, ready for CI artifacts and for Lesson 7's replay.
+The run also writes `report.md` and `results.jsonl` (one line per run, tagged with version) to a temp folder. They are ready for CI artifacts and for Lesson 7's replay.
 
 ### Run the tests
 
@@ -140,11 +159,26 @@ python3 -m unittest -v
 | Gate with exit code | A CI step that runs the harness and fails the build |
 | `results.jsonl` with version + dataset hash | Experiment tracking: every run comparable and reproducible |
 
-Whatever you use, check it does what this harness does: multiple trials, intervals rather than point scores, paired comparison on the same tasks, trajectory checks, errors counted separately, and a hard rule for critical tasks.
+Whatever you use, check that it does what this harness does:
+
+- multiple trials
+- intervals rather than point scores
+- paired comparison on the same tasks
+- trajectory checks
+- errors counted separately
+- a hard rule for critical tasks
 
 ## Ship It
 
-`outputs/skill-eval-harness.md` is a skill for setting up an eval harness and CI gate for an agent: the adapter contract, dataset and lint, trials per task (sized from the critical failure rate you must catch), scorers, report contents, the two gate rules, and where results are stored.
+`outputs/skill-eval-harness.md` is a skill for setting up an eval harness and CI gate for an agent. It covers:
+
+- the adapter contract
+- dataset and lint
+- trials per task (sized from the critical failure rate you must catch)
+- scorers
+- report contents
+- the two gate rules
+- where results are stored
 
 ## Exercises
 

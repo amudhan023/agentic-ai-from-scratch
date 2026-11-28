@@ -16,9 +16,11 @@
 
 ## The Problem
 
-You refactor the code between the model and your tools: tidy up argument handling, add a helper, rename a variable. The unit tests pass. You can't afford to run the full live eval on every commit (it costs money and takes 20 minutes), and when you do run it, it's noisy (Lesson 1). So the refactor ships, and a week later finance notices refunds of $26 on $25.50 orders.
+You refactor the code between the model and your tools: tidy up argument handling, add a helper, rename a variable. The unit tests pass.
 
-Live evals are the wrong tool for "did my refactor change behaviour?". The model's replies vary, so differences hide in noise. What you need is to hold the model's side *fixed* (exactly what it said last time) and check whether *your* code still does the same thing with it.
+You can't run the full live eval on every commit. It costs money and takes 20 minutes. When you do run it, it's noisy (Lesson 1). So the refactor ships, and a week later finance notices refunds of $26 on $25.50 orders.
+
+A live eval is the wrong tool for "did my refactor change behaviour?". The model's replies vary, so real differences hide in the noise. What you need is to hold the model's side *fixed* (exactly what it said last time) and check whether *your* code still does the same thing with it.
 
 ## The Concept
 
@@ -29,9 +31,13 @@ Live evals are the wrong tool for "did my refactor change behaviour?". The model
 | Lenient replay | recorded, in order | ignored | recorded, by (tool, args) | Code changes between model and tools |
 | Live eval (Lessons 1–5) | live | — | live or sandboxed | Prompt, model or behaviour changes |
 
-**What a cassette holds:** the task; for each model call, a hash of the exact request (messages + tool schemas) and the reply; for each tool call, the name, arguments and result.
+**What a cassette holds:**
 
-**Tools are replayed by arguments, not order.** If the new code calls `issue_refund(amount=26)` where the recording has `amount=25.5`, there's no recorded result. The replay says so instead of running the real tool. That's both the safety property (nothing real happens) and the detection signal.
+- the task
+- for each model call: a hash of the exact request (messages + tool schemas), and the reply
+- for each tool call: the name, arguments and result
+
+**Tools are replayed by arguments, not by order.** Say the new code calls `issue_refund(amount=26)`, but the recording has `amount=25.5`. There's no recorded result, so the replay says so instead of running the real tool. That's both the safety property (nothing real happens) and the detection signal.
 
 ## Build It
 
@@ -51,7 +57,7 @@ def rec_llm(messages, schemas):
     return reply
 ```
 
-Recording issues two real refunds, which is the reason to record once and replay ever after.
+Recording issues two real refunds. That is the reason to record once and replay ever after.
 
 ### Step 2: replay
 
@@ -94,10 +100,12 @@ real refunds issued during all replays: 0
 
 What each block teaches:
 
-- **v1 strict:** replay is deterministic. Same code, same results, zero side effects.
-- **v2 strict:** one word added to the system prompt ("politely") is caught at the first model call. Strict replay is a tripwire for refactors that were never supposed to touch what the model sees.
-- **v2 lenient: "same" doesn't mean the prompt change is safe.** The model's replies are the recorded ones, so lenient replay *can't* show how the model reacts to the new prompt. Prompt changes need a live eval (Lessons 1–5).
-- **v3 lenient:** the refactor's `round(amount)` is caught at step 2 of both refunds. B-2002 is the real bug: 25.5 became 26. A-1001 is subtler: 79.0 became the integer 79. It's numerically equal, but the replay key is the JSON of the arguments, and `79` and `79.0` serialise differently. Whether that's a bug depends on your tool (some APIs reject integers where they expect decimals). Either way, the replay key must normalise exactly as strictly as your tools do.
+1. **v1 strict.** Replay is deterministic. Same code gives the same results, with zero side effects.
+2. **v2 strict.** One word added to the system prompt ("politely") is caught at the first model call. Strict replay is a tripwire for refactors that were never supposed to touch what the model sees.
+3. **v2 lenient.** "Same" doesn't mean the prompt change is safe. The model's replies are the recorded ones, so lenient replay *can't* show how the model reacts to the new prompt. Prompt changes need a live eval (Lessons 1–5).
+4. **v3 lenient.** The refactor's `round(amount)` is caught at step 2 of both refunds:
+   - **B-2002 is the real bug.** 25.5 became 26.
+   - **A-1001 is subtler.** 79.0 became the integer 79. The values are numerically equal, but the replay key is the JSON of the arguments, and `79` and `79.0` serialise differently. Whether that's a bug depends on your tool, since some APIs reject integers where they expect decimals. Either way, the replay key must normalise exactly as strictly as your tools do.
 
 ### Run the tests
 
@@ -114,11 +122,22 @@ python3 -m unittest -v
 | Trace-based replay in observability platforms | Re-run a production trace's inputs against a new version |
 | Phase 9 · Porting between frameworks | The same idea applied to a framework port |
 
-A practical regression setup: record cassettes from 20–50 good runs (production traces are ideal), run strict replay on every commit that shouldn't touch prompts, lenient replay on every commit, and a live eval nightly or before release.
+A practical regression setup has four layers:
+
+1. Record cassettes from 20–50 good runs. Production traces are ideal.
+2. Run strict replay on every commit that shouldn't touch prompts.
+3. Run lenient replay on every commit.
+4. Run a live eval nightly or before release.
 
 ## Ship It
 
-`outputs/skill-replay-regression.md` is a skill for setting up record/replay regression tests for an agent: what to record, where cassettes live, strict vs lenient modes per kind of change, argument normalisation for tool replay, and how to refresh cassettes when behaviour is supposed to change.
+`outputs/skill-replay-regression.md` is a skill for setting up record/replay regression tests for an agent. It covers:
+
+- what to record
+- where cassettes live
+- strict vs lenient modes per kind of change
+- argument normalisation for tool replay
+- how to refresh cassettes when behaviour is supposed to change
 
 ## Exercises
 
