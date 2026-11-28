@@ -16,19 +16,38 @@
 
 ## The Problem
 
-In Phase 2 you wrote tool schemas and a dispatcher (Phase 2 · Lessons 2 and 3), then saw that each provider wants the schema in its own envelope (Phase 2 · Lesson 10). That was one host and a handful of tools you wrote yourself.
+In Phase 2 you wrote tool schemas and a dispatcher (Phase 2 · Lessons 2 and 3). Then you saw that each provider wants the schema in its own envelope (Phase 2 · Lesson 10). That was one host and a handful of tools you wrote yourself.
 
-Now scale it. Your company has a chat app, an IDE plugin and a CLI agent. People want each of them to reach the weather service, the calendar and the ticket system. Each service has its own API style: one takes positional arguments and returns a tuple, one takes a request dict and returns a status code, one is keyword-only and raises. Each host has its own tool-call format.
+Now scale it up. Your company has three hosts:
 
-Every pair needs glue: parse this host's tool call, call that service's API, format the result back. Three hosts and three services is nine adapters. Thirty hosts (every editor, every chat product, every agent framework) and four hundred services is twelve thousand, and each one is written by someone who knows one side well and the other side barely. When the ticket system adds a tool, every host's adapter has to change before anyone can use it.
+- a chat app
+- an IDE plugin
+- a CLI agent
+
+People want each of them to reach three services: the weather service, the calendar and the ticket system. Each service has its own API style:
+
+- one takes positional arguments and returns a tuple
+- one takes a request dict and returns a status code
+- one is keyword-only and raises on failure
+
+Each host also has its own tool-call format.
+
+Every pair needs glue. The glue parses this host's tool call, calls that service's API, and formats the result back. The cost grows fast:
+
+| Hosts | Services | Adapters |
+|-------|----------|----------|
+| 3 | 3 | 9 |
+| 30 | 400 | 12,000 |
+
+Each adapter is written by someone who knows one side well and the other side barely. And when the ticket system adds a tool, every host's adapter must change before anyone can use it.
 
 ## The Concept
 
 ![Without a protocol three hosts need nine adapters to three services; with MCP each host has one client and each service one server, six pieces in all](assets/n-times-m.svg)
 
-The idea isn't new. The Language Server Protocol did the same for editors and programming languages: before LSP, every editor needed its own plugin for every language. MCP borrows LSP's shape directly, including its wire format, JSON-RPC 2.0.
+The idea isn't new. The Language Server Protocol (LSP) did the same for editors and programming languages. Before LSP, every editor needed its own plugin for every language. MCP borrows LSP's shape directly, including its wire format, JSON-RPC 2.0.
 
-**Roles.**
+### Three roles
 
 | Role | What it is | Example |
 |------|-----------|---------|
@@ -36,7 +55,9 @@ The idea isn't new. The Language Server Protocol did the same for editors and pr
 | Client | A connector inside the host; one client talks to one server | The host's MCP client code |
 | Server | A program that exposes capabilities over MCP | A weather, files or tickets server |
 
-**Server primitives**, and who decides when they're used:
+### Three server primitives
+
+A primitive is one kind of thing a server can offer. Each has a different controller, meaning who decides when it is used.
 
 | Primitive | Controlled by | Used for |
 |-----------|--------------|----------|
@@ -44,9 +65,32 @@ The idea isn't new. The Language Server Protocol did the same for editors and pr
 | Resources | The application | Data the host attaches as context (a file, a record, a schema) |
 | Prompts | The user | Templates the user picks, often as slash commands |
 
-**What MCP standardises:** how a host discovers what a server offers (`tools/list`), how it invokes something (`tools/call`), the shape of results and errors, versioning, and transports. **What it doesn't:** which model the host uses, how tools are presented to it, whether a call needs the user's approval, or what the agent loop looks like. Those stay in the host. MCP is not an agent framework and not a model API.
+### What MCP does and does not decide
 
-This course teaches the current revision, **2026-07-28**. It is stateless: there is no connection handshake, and every request carries the protocol version and the client's capabilities in `params._meta`. Older revisions (2025-11-25 and earlier) started each connection with an `initialize` handshake; you'll meet it again in Lesson 5, because clients still need to talk to older servers.
+**MCP standardises:**
+
+- how a host discovers what a server offers (`tools/list`)
+- how it invokes something (`tools/call`)
+- the shape of results and errors
+- versioning and transports
+
+**MCP leaves to the host:**
+
+- which model to use
+- how tools are presented to the model
+- whether a call needs the user's approval
+- what the agent loop looks like
+
+MCP is not an agent framework and not a model API.
+
+### Which revision this course teaches
+
+This course teaches the current revision, **2026-07-28**. It is stateless:
+
+- there is no connection handshake
+- every request carries the protocol version and the client's capabilities in `params._meta`
+
+Older revisions (2025-11-25 and earlier) started each connection with an `initialize` handshake. You'll meet it again in Lesson 5, because clients still need to talk to older servers.
 
 ## Build It
 
@@ -64,15 +108,26 @@ Integration glue: hosts x services vs hosts + services
     30       400    12000       430
 ```
 
-Everything runs in-process: the servers are plain objects whose `handle` method takes a JSON-RPC message dict and returns one, and each host's "model" is a scripted tool call in that host's format. Lesson 2 puts the same messages on a real wire.
+Everything runs in-process:
+
+- the servers are plain objects whose `handle` method takes a JSON-RPC message dict and returns one
+- each host's "model" is a scripted tool call in that host's format
+
+Lesson 2 puts the same messages on a real wire.
 
 ### Step 1: three services, three native APIs
 
-`WeatherAPI.forecast` takes positional arguments and returns a tuple. `CalendarAPI.handle` takes a request dict and returns a status code. `TicketsAPI.search` is keyword-only. Each is a realistic shape you'd find behind a real service. Without a protocol, every host has to learn all three.
+Each service has a realistic shape you would find behind a real service:
+
+- `WeatherAPI.forecast` takes positional arguments and returns a tuple.
+- `CalendarAPI.handle` takes a request dict and returns a status code.
+- `TicketsAPI.search` is keyword-only.
+
+Without a protocol, every host has to learn all three.
 
 ### Step 2: wrap each service once as a server
 
-A server exposes tool definitions (name, description, JSON Schema for the input) and handles two methods:
+A server exposes tool definitions (name, description, JSON Schema for the input). It handles two methods, `tools/list` and `tools/call`:
 
 ```python
 def handle(self, msg):
@@ -85,18 +140,32 @@ def handle(self, msg):
         result = handler(**params.get("arguments", {}))
 ```
 
-The service-specific code (turning a tuple into text, unwrapping a status code) lives here, written once by the people who know the service. Every result has the same shape: `content` (a list of text or other blocks), `isError`, and `resultType`. `ttlMs` and `cacheScope` tell clients how long they may cache the list.
+The service-specific code lives here. Turning a tuple into text and unwrapping a status code are written once, by the people who know the service.
+
+Every result has the same shape:
+
+- `content`: a list of text or other blocks
+- `isError`: whether the tool failed
+- `resultType`: the kind of result
+
+`ttlMs` and `cacheScope` tell clients how long they may cache the tool list.
 
 ### Step 3: one client per host
 
-The client asks each server for its tools, remembers which server owns which tool, and routes calls. Every request carries the protocol metadata:
+The client does three things:
+
+1. It asks each server for its tools.
+2. It remembers which server owns which tool.
+3. It routes calls to the right server.
+
+Every request carries the protocol metadata:
 
 ```python
 params = {**params, "_meta": {"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
                               "io.modelcontextprotocol/clientCapabilities": {}}}
 ```
 
-The only host-specific part is translating an MCP tool definition into the host's model format, and parsing the model's tool call back out. That's a few lines per host, not per service:
+The only host-specific part is translating an MCP tool definition into the host's model format, and parsing the model's tool call back out. That is a few lines per host, not per service:
 
 ```python
 def to_openai(tool):
@@ -123,7 +192,7 @@ def to_anthropic(tool):
   wire: -> tickets: tools/call {"name": "search_tickets", "arguments": {"text": "vpn"}}
 ```
 
-The model call arrived in three different shapes, but by the time it hits the wire it's always `tools/call` with `name` and `arguments`.
+The model call arrived in three different shapes. By the time it hits the wire, it is always `tools/call` with `name` and `arguments`.
 
 ### Step 5: a service adds a tool
 
@@ -133,7 +202,9 @@ A service adds a tool (tickets gets 'reopen_ticket')
   host code edits without a protocol: 3  with MCP: 0
 ```
 
-The server changed; every host picked up the new tool by listing again. That's the second half of the win: not just less glue, but glue that doesn't need to change when a service grows.
+The server changed. Every host picked up the new tool by listing again.
+
+That is the second half of the win. You get less glue, and the glue doesn't need to change when a service grows.
 
 ### Step 6: errors in one shape
 
@@ -143,7 +214,14 @@ Errors come back in one shape, whichever host asked
   protocol error:     Unknown tool: delete_everything
 ```
 
-MCP separates two kinds of failure. A tool that ran and failed returns a normal result with `isError: true`, and that text goes back to the model as an observation it can react to (Phase 2 · Lesson 5). A request the server couldn't process at all (an unknown tool, an unknown method) is a JSON-RPC error, which the client handles in code. Lesson 3 builds both properly.
+MCP separates two kinds of failure:
+
+| Kind | What happened | What comes back | Who handles it |
+|------|---------------|-----------------|----------------|
+| Tool-level failure | The tool ran and failed | A normal result with `isError: true` | The model, as an observation it can react to (Phase 2 · Lesson 5) |
+| Protocol error | The server couldn't process the request at all (unknown tool, unknown method) | A JSON-RPC error | The client, in code |
+
+Lesson 3 builds both properly.
 
 ### Run the tests
 
@@ -160,11 +238,17 @@ python3 -m unittest -v
 | OpenAI and Google agent SDKs | MCP server connectors alongside native function tools |
 | Official SDKs | TypeScript, Python, and other languages, for writing servers and clients |
 
-The ecosystem moved fast: most "add X to my agent" integrations are now MCP servers, and many SaaS products publish their own. That's why the rest of this phase builds both sides from the wire up, so you know what an SDK is doing when it works and where to look when it doesn't.
+The ecosystem moved fast. Most "add X to my agent" integrations are now MCP servers, and many SaaS products publish their own.
+
+That is why the rest of this phase builds both sides from the wire up. You will know what an SDK is doing when it works, and where to look when it doesn't.
 
 ## Ship It
 
-`outputs/skill-mcp-integration-audit.md` is a skill that audits an agent product's integrations: counts the bespoke host × service adapters, identifies which should become MCP servers and which hosts need an MCP client, and decides what stays outside MCP (model choice, approval UI, loop design).
+`outputs/skill-mcp-integration-audit.md` is a skill that audits an agent product's integrations. It:
+
+- counts the bespoke host × service adapters
+- identifies which should become MCP servers and which hosts need an MCP client
+- decides what stays outside MCP (model choice, approval UI, loop design)
 
 ## Exercises
 

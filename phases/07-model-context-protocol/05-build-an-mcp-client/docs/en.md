@@ -16,13 +16,19 @@
 
 ## The Problem
 
-Lesson 3 built a server that speaks exactly one revision. The hosts that connect to it don't get to choose: a user's config file can list a server written last week and one written two years ago, side by side. The client can't ask the user which protocol each one speaks. It has to find out.
+Lesson 3 built a server that speaks exactly one revision. The hosts that connect to it don't get to choose. A user's config file can list a server written last week and one written two years ago, side by side. The client can't ask the user which protocol each one speaks. It has to find out.
 
-Then, once connected, everything that can go wrong in a tool call has to end up somewhere sensible. A tool returns `isError`. A server rejects the tool name. A call takes forty seconds. If any of these crash the agent loop, one flaky server takes down the whole conversation.
+Then, once connected, everything that can go wrong in a tool call has to end up somewhere sensible:
+
+- A tool returns `isError`.
+- A server rejects the tool name.
+- A call takes forty seconds.
+
+If any of these crash the agent loop, one flaky server takes down the whole conversation.
 
 ## The Concept
 
-**Finding out what a server speaks.**
+### Finding out what a server speaks
 
 ```
  send server/discover (_meta: our newest version)
@@ -46,9 +52,19 @@ Then, once connected, everything that can go wrong in a tool call has to end up 
 | Version and capabilities | In every request's `params._meta` | Agreed once in the handshake |
 | State | None in the protocol | A connection (on HTTP, a session id) |
 
-**Timeouts and cancellation.** Every request gets a deadline. When it passes, the client sends `notifications/cancelled` for that id, stops waiting, and ignores a late response if one arrives. The connection stays usable.
+### Timeouts and cancellation
 
-**Errors for the model.** The client turns all three failure kinds into text with an error flag, so the agent loop treats them the same way it treats any failed tool (Phase 2 · Lesson 5):
+Every request gets a deadline. When it passes, the client does three things:
+
+1. It sends `notifications/cancelled` for that id.
+2. It stops waiting.
+3. It ignores a late response if one arrives.
+
+The connection stays usable.
+
+### Errors for the model
+
+The client turns all three failure kinds into text with an error flag. So the agent loop treats them the way it treats any failed tool (Phase 2 · Lesson 5):
 
 | What happened | What the model sees |
 |---------------|---------------------|
@@ -63,11 +79,18 @@ cd code
 python3 main.py
 ```
 
-`main.py --serve MODE` runs one of four test servers: `modern` (current revision, tools split over two pages), `legacy` (2025-11-25 handshake), `future` (a made-up revision `2099-01-01`, to show a version mismatch), and `silent` (never answers).
+`main.py --serve MODE` runs one of four test servers:
+
+| Mode | What it is |
+|------|------------|
+| `modern` | Current revision, tools split over two pages |
+| `legacy` | The 2025-11-25 handshake |
+| `future` | A made-up revision `2099-01-01`, to show a version mismatch |
+| `silent` | Never answers |
 
 ### Step 1: the transport
 
-The reader thread routes each incoming message to the queue for its id; `raw_request` waits on that queue:
+The reader thread routes each incoming message to the queue for its id. `raw_request` waits on that queue:
 
 ```python
 try:
@@ -80,7 +103,7 @@ finally:
     self.pending.pop(mid, None)
 ```
 
-Popping the id in `finally` is what makes a late response harmless: the reader finds no queue for it and drops it.
+Popping the id in `finally` is what makes a late response harmless. The reader finds no queue for it and drops it.
 
 ### Step 2: connect
 
@@ -107,9 +130,15 @@ Client supports ['2026-07-28', '2025-11-25']
     server/discover timed out after 0.5s: trying legacy initialize
 ```
 
-The legacy server rejects `server/discover` with "Not initialized" (-32600); others answer -32601. Either way it isn't a modern answer, so the client falls back. Each refusal says exactly why, which is what someone debugging a config file needs.
+- The legacy server rejects `server/discover` with "Not initialized" (-32600). Others answer -32601.
+- Either way it isn't a modern answer, so the client falls back.
+- Each refusal says exactly why. That is what someone debugging a config file needs.
 
-The probe timeout matters: too long and every legacy server that ignores unknown requests delays startup; too short and a slow modern server gets misclassified. Half a second to a few seconds is typical.
+**Choosing the probe timeout:**
+
+- Too long, and every legacy server that ignores unknown requests delays startup.
+- Too short, and a slow modern server gets misclassified.
+- Half a second to a few seconds is typical.
 
 ### Step 3: list tools across pages
 
@@ -122,7 +151,7 @@ while True:
         return tools
 ```
 
-A client that reads only the first page silently loses tools; the modern server here splits three tools over two pages to catch that.
+A client that reads only the first page silently loses tools. The modern server here splits three tools over two pages to catch that.
 
 ### Step 4: timeouts don't break the connection
 
@@ -143,7 +172,7 @@ for call in reply["tool_calls"]:
     messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
 ```
 
-This is the Phase 3 loop with `client.call_tool` as the dispatcher. The scripted model asks for two conversions at once, one with an unsupported unit, then recovers:
+This is the Phase 3 loop, with `client.call_tool` as the dispatcher. The scripted model asks for two conversions at once. One has an unsupported unit. Then it recovers:
 
 ```text
 Agent loop over the modern server (scripted model)
@@ -154,7 +183,7 @@ Agent loop over the modern server (scripted model)
   answer: A marathon is 42.16 km; stone isn't supported, but 70 kg is 154.32 lb.
 ```
 
-The legacy run prints the same lines: once connected, the agent doesn't know or care which era the server is from.
+The legacy run prints the same lines. Once connected, the agent doesn't know or care which era the server is from.
 
 ### Step 6: a real model
 
@@ -165,7 +194,7 @@ export AGENT_API_KEY=...                          # if your endpoint needs one
 python3 main.py --live
 ```
 
-`--live` swaps `scripted_model` for `live_model`; the client and servers don't change. Small local models often skip the recovery step or invent units, which is useful to see.
+`--live` swaps `scripted_model` for `live_model`. The client and servers don't change. Small local models often skip the recovery step or invent units, which is useful to see.
 
 ### Run the tests
 
@@ -184,7 +213,15 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-mcp-client-checklist.md` is a skill for building or reviewing an MCP client: era detection with `server/discover` and legacy fallback, version choice, request ids and timeouts, cancellation, pagination, error-to-observation mapping, and shutdown.
+`outputs/skill-mcp-client-checklist.md` is a skill for building or reviewing an MCP client. It covers:
+
+- era detection with `server/discover` and legacy fallback
+- version choice
+- request ids and timeouts
+- cancellation
+- pagination
+- error-to-observation mapping
+- shutdown
 
 ## Exercises
 

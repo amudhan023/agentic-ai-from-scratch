@@ -16,12 +16,12 @@
 
 ## The Problem
 
-Lesson 3's server had only tools. Everything a model could get from it, it had to ask for with a tool call. That's wrong for two kinds of content:
+Lesson 3's server had only tools. Everything a model could get from it, it had to ask for with a tool call. That is wrong for two kinds of content:
 
-- **Context the application already knows it needs.** An IDE knows which file is open; a support app knows which ticket the agent is working on. Making the model call `read_file` first costs a turn and might not happen at all. The application should just attach it.
+- **Context the application already knows it needs.** An IDE knows which file is open. A support app knows which ticket the agent is working on. Making the model call `read_file` first costs a turn, and it might not happen at all. The application should just attach the content.
 - **Workflows the user starts on purpose.** "Summarize this policy for new joiners" or "check this expense" are tasks someone runs by name, with arguments, the same way every time. Hiding them in a tool means the model has to guess when to use them.
 
-There's also a safety side. Anything exposed as a tool is something the model can call whenever it decides to, including after reading a prompt injection (Phase 12 · Lesson 2). Data a model never needs to fetch on its own shouldn't be a tool.
+There is also a safety side. Anything exposed as a tool is something the model can call whenever it decides to, including after reading a prompt injection (Phase 12 · Lesson 2). Data a model never needs to fetch on its own shouldn't be a tool.
 
 ## The Concept
 
@@ -34,13 +34,29 @@ There's also a safety side. Anything exposed as a tool is something the model ca
 | Returns | Content blocks, `isError`, maybe `structuredContent` | `contents`: text or base64 `blob`, each with `uri` and `mimeType` | `messages` ready to add to the conversation |
 | Side effects | Allowed | None (reads) | None (builds messages) |
 
-**Resources** are identified by URIs: `handbook://policies/expenses`, `file:///forms/leave.txt`. The scheme is the server's choice. Servers list concrete resources, and can also publish **URI templates** (RFC 6570) like `handbook://policies/{name}` for families of resources too large or dynamic to list. A missing resource is error -32602 with the URI in `data`.
+### Resources
 
-**Prompts** take named string arguments, some required. `prompts/get` returns messages, which can contain text or **embedded resources** (the resource's contents inside the message), so a prompt can bring its own context with it.
+- Each resource has a URI, such as `handbook://policies/expenses` or `file:///forms/leave.txt`. The scheme is the server's choice.
+- Servers list concrete resources.
+- Servers can also publish **URI templates** (RFC 6570) like `handbook://policies/{name}`. A template covers a family of resources that is too large or too dynamic to list.
+- A missing resource is error -32602, with the URI in `data`.
 
-**Links between them.** A tool result can contain `resource_link` blocks pointing at resources. The model gets a short answer plus pointers, and the host (or the model, via another call) reads only what's needed (Phase 2 · Lesson 9).
+### Prompts
 
-**Caching.** List and read results carry `ttlMs` (how long a client may reuse it) and `cacheScope` (`public`: same for every user; `private`: this user's data, don't share across users).
+- A prompt takes named string arguments, and some can be required.
+- `prompts/get` returns messages.
+- Messages can hold text or **embedded resources** (the resource's contents inside the message). So a prompt can bring its own context.
+
+### Links between them
+
+A tool result can contain `resource_link` blocks that point at resources. The model gets a short answer plus pointers. Then the host (or the model, with another call) reads only what it needs (Phase 2 · Lesson 9).
+
+### Caching
+
+List and read results carry two fields:
+
+- `ttlMs`: how long a client may reuse the result.
+- `cacheScope`: `public` means the same for every user. `private` means this user's data, so don't share it across users.
 
 ## Build It
 
@@ -49,7 +65,7 @@ cd code
 python3 main.py
 ```
 
-The handbook server runs in-process (`server.handle(method, params)`); the transport is Lesson 2's and adds nothing new here.
+The handbook server runs in-process (`server.handle(method, params)`). The transport is Lesson 2's, and it adds nothing new here.
 
 ### Step 1: list and read resources
 
@@ -66,11 +82,12 @@ Resources (the application decides what to attach)
   template handbook://policies/{name} matches handbook://policies/travel: {'name': 'travel'}
 ```
 
-Text goes in `text`; binary goes base64-encoded in `blob`. Templates match with a small regex: `{name}` matches one path segment, `{+path}` matches across slashes (RFC 6570's reserved expansion).
+- Text goes in `text`. Binary goes base64-encoded in `blob`.
+- Templates match with a small regex. `{name}` matches one path segment. `{+path}` matches across slashes (RFC 6570's reserved expansion).
 
 ### Step 2: serve a folder safely
 
-`file:///{+path}` serves files from a shared folder. Next to that folder sits `payroll.csv`, and inside it a symlink `forms/summary.txt` points at payroll.
+`file:///{+path}` serves files from a shared folder. Next to that folder sits `payroll.csv`. Inside it, a symlink `forms/summary.txt` points at payroll.
 
 ```python
 full = os.path.realpath(os.path.join(self.files_root, path))
@@ -87,7 +104,12 @@ Sandboxed files behind file:///{+path}
   file:///forms/missing.txt                    -> -32602 Resource not found
 ```
 
-Three attacks, one check. The URI is percent-decoded first, so `%2e%2e` becomes `..`. `realpath` resolves `..` and follows symlinks, so the check sees where the file really is. `commonpath` compares whole path components (a string `startswith` check would let `/srv/shared-evil` pass for `/srv/shared`). Every refusal looks the same as "missing", so a caller can't probe what exists outside the folder.
+Three attacks, one check. Here is why each part is there:
+
+1. The URI is percent-decoded first. So `%2e%2e` becomes `..` before the check sees it.
+2. `realpath` resolves `..` and follows symlinks. So the check sees where the file really is.
+3. `commonpath` compares whole path components. A string `startswith` check would let `/srv/shared-evil` pass for `/srv/shared`.
+4. Every refusal looks the same as "missing". A caller can't probe what exists outside the folder.
 
 ### Step 3: prompts with arguments
 
@@ -102,7 +124,14 @@ Prompts (the user picks one, like a slash command)
   /summarize_policy {'policy': 'parking'} -> -32602 Unknown policy: parking
 ```
 
-The host shows `/summarize_policy` in its command menu, asks the user for `policy`, calls `prompts/get`, and appends the returned messages to the conversation. The prompt embeds the policy text itself, so the model has the context without a tool call. Missing required arguments are -32602, listing which.
+The flow, from the user's side:
+
+1. The host shows `/summarize_policy` in its command menu.
+2. It asks the user for `policy`.
+3. It calls `prompts/get`.
+4. It appends the returned messages to the conversation.
+
+The prompt embeds the policy text itself, so the model has the context without a tool call. Missing required arguments give -32602, and the error lists which ones.
 
 ### Step 4: tools that point at resources
 
@@ -118,7 +147,7 @@ links = [{"type": "resource_link", "uri": u, "name": ..., "title": t, "mimeType"
 return {"content": [{"type": "text", "text": f"{len(links)} page(s) match."}, *links], "isError": False}
 ```
 
-The search stays small. Reading a linked page is a separate `resources/read`, which the host can do directly or show to the user.
+The search result stays small. Reading a linked page is a separate `resources/read`. The host can do it directly, or show it to the user.
 
 ### Step 5: cache by `ttlMs`
 
@@ -132,7 +161,7 @@ Caching by ttlMs (page ttlMs=60000, list ttlMs=300000)
   t=362s resources/list  miss (sent to server)
 ```
 
-The client stores each result with an expiry of `now + ttlMs`. The page read is `cacheScope: "private"`, so a host serving several users keys it per user; the lists are `public`.
+The client stores each result with an expiry of `now + ttlMs`. The page read is `cacheScope: "private"`, so a host serving several users keys it per user. The lists are `public`.
 
 ### Run the tests
 
@@ -149,18 +178,23 @@ python3 -m unittest -v
 | An approval dialog before an action runs | Tool call |
 | A model asking for a page it found in search results | `resource_link` followed by a read |
 
-Host support varies: tools are universal, resources and prompts less so. If your server's main value is a resource, also offer a read-only tool that returns it, so hosts that only support tools can still reach it.
+Host support varies. Tools are universal. Resources and prompts are supported less often. If your server's main value is a resource, also offer a read-only tool that returns it. Then hosts that only support tools can still reach it.
 
 ## Ship It
 
-`outputs/skill-mcp-primitive-design.md` is a skill for deciding which capabilities of a server become tools, resources or prompts, designing URIs and templates, sandboxing file-backed resources, writing prompt arguments, and setting `ttlMs`/`cacheScope`.
+`outputs/skill-mcp-primitive-design.md` is a skill for deciding which capabilities of a server become tools, resources or prompts. It covers:
+
+- designing URIs and templates
+- sandboxing file-backed resources
+- writing prompt arguments
+- setting `ttlMs` and `cacheScope`
 
 ## Exercises
 
 1. **Easy.** Add a `handbook://policies/{name}` read path so any policy can be read through the template, not only listed pages. What should happen for `handbook://policies/../it/vpn`?
 2. **Medium.** Add a `holidays` prompt with an optional `year` argument that embeds a resource only when the year is known. What should `prompts/get` do with an argument that isn't declared?
-3. **Medium.** Make the cache respect `cacheScope`: key private results by user id, and show two users never share one.
-4. **Hard.** Paginate `resources/list` for a folder with 10,000 files using a cursor that encodes the last path returned rather than an offset. Why is that more robust when files are added between pages?
+3. **Medium.** Make the cache respect `cacheScope`: key private results by user id, and show that two users never share one.
+4. **Hard.** Paginate `resources/list` for a folder with 10,000 files, using a cursor that encodes the last path returned rather than an offset. Why is that more robust when files are added between pages?
 
 ## Key Terms
 
