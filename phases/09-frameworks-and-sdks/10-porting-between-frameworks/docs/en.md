@@ -16,13 +16,28 @@
 
 ## The Problem
 
-You're moving an agent from a hand-written loop to a framework, or from one framework to another. The port compiles, the demo question gives the right answer, and you ship it. A week later finance notices refunds stopped going out. The new tool schema used `orderId`, the function still took `order_id`, every refund call failed, and the model politely told customers their refund was processed.
+You are moving an agent from a hand-written loop to a framework, or from one framework to another. The port compiles. The demo question gives the right answer. You ship it.
 
-Porting bugs hide in the space between the model and your functions: parameter names, defaults, approval flags, turn budgets, extra instructions the framework adds to your prompt. You need a check that looks at what the agent *did*, not just what it *said*.
+A week later, finance notices that refunds stopped going out. Here is what happened:
+
+1. The new tool schema used `orderId`.
+2. The function still took `order_id`.
+3. Every refund call failed.
+4. The model politely told customers their refund was processed.
+
+Porting bugs hide in the space between the model and your functions:
+
+- parameter names
+- defaults
+- approval flags
+- turn budgets
+- extra instructions the framework adds to your prompt
+
+You need a check that looks at what the agent *did*, not just what it *said*.
 
 ## The Concept
 
-**Three steps for a safe port:**
+### Three steps for a safe port
 
 | Step | Artifact | Catches |
 |------|----------|---------|
@@ -30,9 +45,15 @@ Porting bugs hide in the space between the model and your functions: parameter n
 | 2. Generate | Framework code from the spec, checked to parse | Hand-copy mistakes, inconsistent schemas |
 | 3. Parity | Replay recorded runs through old and new; diff trajectories | Renamed params, changed tool behaviour, early stops |
 
-**What a trajectory contains:** every tool call with its arguments (keys sorted), every tool result, and the final answer. Two runs match when every line matches.
+**What a trajectory contains:**
 
-**Concept mapping you'll need when porting:**
+- every tool call, with its arguments (keys sorted)
+- every tool result
+- the final answer
+
+Two runs match when every line matches.
+
+### Concept mapping you'll need when porting
 
 | Concept | Hand-written | Pydantic AI | OpenAI Agents SDK | LangGraph |
 |---------|--------------|-------------|-------------------|-----------|
@@ -63,7 +84,7 @@ SPEC = AgentSpec(
 )
 ```
 
-The business functions (`lookup_order`, `issue_refund`) stay plain Python, so the generated code imports them from `impl` instead of copying them.
+The business functions (`lookup_order`, `issue_refund`) stay plain Python. The generated code imports them from `impl` instead of copying them.
 
 ### Step 2: generate and check
 
@@ -74,12 +95,17 @@ The business functions (`lookup_order`, `issue_refund`) stay plain Python, so th
   langgraph       28 lines, parses OK, functions: lookup_order, issue_refund, build, run
 ```
 
-The tests also check that approvals and budgets survive: `@function_tool(needs_approval=True)` on `issue_refund`, `request_limit=8`, `max_turns=8`, `recursion_limit` 17.
+The tests also check that approvals and budgets survive the trip:
 
-We went further and imported all three generated files against the real libraries (`pydantic-ai-slim` 2.71.0, `openai-agents` 0.25.0, `langgraph` 1.2.24). Two things came out of that:
+- `@function_tool(needs_approval=True)` on `issue_refund`
+- `request_limit=8`
+- `max_turns=8`
+- `recursion_limit` 17
 
-1. The first LangGraph generator referenced an undefined global `model`. `ast.parse` can't catch that; only importing and running can. The generator now emits `build(model)`.
-2. LangGraph 1.x warns: `create_react_agent has been moved to langchain.agents. Please update your import to from langchain.agents import create_agent.` APIs move between versions. Pin versions, and re-run parity after every upgrade.
+We went further and imported all three generated files against the real libraries: `pydantic-ai-slim` 2.71.0, `openai-agents` 0.25.0 and `langgraph` 1.2.24. Two things came out of that:
+
+1. **An undefined global.** The first LangGraph generator referenced a global `model` that didn't exist. `ast.parse` can't catch that; only importing and running can. The generator now emits `build(model)`.
+2. **A moved API.** LangGraph 1.x warns: `create_react_agent has been moved to langchain.agents. Please update your import to from langchain.agents import create_agent.` APIs move between versions. Pin versions, and re-run parity after every upgrade.
 
 ### Step 3: replay and diff
 
@@ -91,7 +117,9 @@ def parity(spec, task, cassette, buggy_port=False):
     first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), ...)
 ```
 
-The cassette holds model replies recorded from the source agent. `follow_schema` makes the replay behave like a real model reading the *new* schema: if the schema says `orderId`, the model sends `orderId`.
+The cassette holds model replies recorded from the source agent.
+
+`follow_schema` makes the replay behave like a real model reading the *new* schema. If the schema says `orderId`, the model sends `orderId`.
 
 ### Step 4: a faithful port
 
@@ -107,7 +135,9 @@ The cassette holds model replies recorded from the source agent. `follow_schema`
     +When you have the final answer, reply with JSON only.
 ```
 
-Parity holds, but the prompt diff is a warning. The target runtime added an instruction, as most frameworks do (Lessons 5 and 7 showed real examples). Replay can't tell you whether a live model behaves differently with the extra text. Run a small live eval after the replay passes (Phase 11).
+Parity holds, but the prompt diff is a warning. The target runtime added an instruction, as most frameworks do (Lessons 5 and 7 showed real examples).
+
+Replay can't tell you whether a live model behaves differently with the extra text. After the replay passes, run a small live eval (Phase 11).
 
 ### Step 5: the bug from the story
 
@@ -120,7 +150,9 @@ Parity holds, but the prompt diff is a warning. The target runtime added an inst
      answer {"order_id": "A-1001", "refunded": true, "amount": 79.0}  |  answer {"order_id": "A-1001", "refunded": true, "amount": 79.0}
 ```
 
-Look at the last line: **the final answers match.** A check that compares only answers passes this port, while every tool call failed and no refund was issued. The answer here is replayed, but a live model does the same thing often enough: it reports success it didn't achieve. Compare trajectories.
+Look at the last line: **the final answers match.**
+
+A check that compares only answers passes this port, even though every tool call failed and no refund was issued. Here the answer is replayed. But a live model does the same thing often enough: it reports success it didn't achieve. Compare trajectories.
 
 ### Run the tests
 
@@ -141,14 +173,22 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-framework-port.md` is a skill for planning and verifying a port: extract a spec from the existing agent, map each concept to the target framework, generate code, record a cassette, run trajectory parity, review the framework's added prompt text, and run a live eval before cutting over.
+`outputs/skill-framework-port.md` is a skill for planning and verifying a port. It will:
+
+1. Extract a spec from the existing agent.
+2. Map each concept to the target framework.
+3. Generate the code.
+4. Record a cassette.
+5. Run trajectory parity.
+6. Review the framework's added prompt text.
+7. Run a live eval before cutting over.
 
 ## Exercises
 
 1. **Easy.** Add a third tool, `get_customer(email)`, to the spec. Check that all three generators pick it up.
 2. **Medium.** Introduce a different porting bug: the target's `issue_refund` defaults `amount` to the order total when it's missing. Write a cassette that catches it.
 3. **Medium.** Write `extract_spec()`, which reads Phase 3's `ToolRegistry` and builds an `AgentSpec` from it.
-4. **Hard.** Replace `run_target` with the real `with_pydantic_ai.py` from Lesson 8 using `FunctionModel` to replay the cassette, and run parity between the hand-written loop and real Pydantic AI.
+4. **Hard.** Replace `run_target` with the real `with_pydantic_ai.py` from Lesson 8, using `FunctionModel` to replay the cassette. Run parity between the hand-written loop and real Pydantic AI.
 
 ## Key Terms
 

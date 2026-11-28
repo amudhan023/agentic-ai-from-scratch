@@ -1,6 +1,6 @@
 # CrewAI Roles & Crews
 
-> CrewAI turns three strings into a system prompt: "You are {role}. {backstory} Your personal goal is: {goal}". A task adds what to do, what a good answer looks like, and the previous task's output. A crew runs tasks in order or lets a manager assign them. Read the prompts it actually sends and you know exactly what you're paying for.
+> CrewAI turns three strings into a system prompt: "You are {role}. {backstory} Your personal goal is: {goal}". A task adds what to do, what a good answer looks like, and the previous task's output. A crew runs tasks in order, or lets a manager assign them. Read the prompts it actually sends and you know exactly what you're paying for.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_crewai.py` needs `crewai`)
@@ -16,11 +16,21 @@
 
 ## The Problem
 
-A role-based crew demos beautifully: a "Senior Researcher" with a rich backstory hands findings to an "Award-winning Writer", and out comes a report. Then it goes wrong in production. The writer ignores half the research, or the researcher loops on a tool, and nobody can say why, because the framework assembled the prompts and nobody has read them.
+A role-based crew demos beautifully. A "Senior Researcher" with a rich backstory hands findings to an "Award-winning Writer", and out comes a report.
 
-Every framework turns your configuration into prompts. If you can't see the prompt, you can't debug the agent. This lesson rebuilds CrewAI's core and, more importantly, puts the real prompts from a real CrewAI run on the page.
+Then it goes wrong in production:
+
+- The writer ignores half the research.
+- The researcher loops on a tool.
+- Nobody can say why, because the framework assembled the prompts and nobody has read them.
+
+Every framework turns your configuration into prompts. If you can't see the prompt, you can't debug the agent.
+
+This lesson rebuilds CrewAI's core. More importantly, it puts the real prompts from a real CrewAI run on the page.
 
 ## The Concept
+
+CrewAI has three objects, and each one becomes part of a prompt.
 
 | CrewAI object | Fields that matter | Becomes |
 |---------------|--------------------|---------|
@@ -29,12 +39,16 @@ Every framework turns your configuration into prompts. If you can't see the prom
 | `Crew` | `agents`, `tasks`, `process` | The order tasks run in and who does them |
 | `kickoff(inputs)` | `{"topic": ...}` | Fills `{topic}` placeholders in goals and descriptions |
 
+A crew runs in one of two processes:
+
 | Process | Who picks the agent | Context passed | Cost |
 |---------|---------------------|----------------|------|
 | `sequential` | You, per task | The previous task's output, automatically | One agent run per task |
 | `hierarchical` | A manager model | What the manager delegates | Plus manager calls per task |
 
-**What the prompts look like.** Captured from a real `crewai` 1.15.44 run (Step 6), the Writer's system and user messages are:
+### What the prompts look like
+
+This is captured from a real `crewai` 1.15.44 run (Step 6). It shows the Writer's system and user messages:
 
 ```text
 [system]
@@ -55,7 +69,11 @@ This is the context you're working with:
 Provide your complete response:
 ```
 
-The role, backstory and goal are one short paragraph. The task's `expected_output` is the strongest lever you have over the answer's shape. And "context" is simply the previous output pasted in.
+Three things to take from it:
+
+1. Role, backstory and goal are one short paragraph.
+2. The task's `expected_output` is the strongest lever you have over the shape of the answer.
+3. "Context" is just the previous output, pasted in.
 
 ## Build It
 
@@ -81,11 +99,11 @@ if self.context:
     prompt += "\nThis is the context you're working with:\n" + "\n\n".join(t.output for t in self.context) + "\n"
 ```
 
-A placeholder with no matching input fails with `KeyError: 'topic'`. Our tests hit exactly that while being written; CrewAI also needs every placeholder filled by `kickoff(inputs=...)`.
+A placeholder with no matching input fails with `KeyError: 'topic'`. Our tests hit exactly that while being written. CrewAI also needs every placeholder filled by `kickoff(inputs=...)`.
 
 ### Step 3: each task is a small tool loop
 
-`execute()` is the Phase 3 loop bounded by `max_iter`, plus `final_answer()`, which keeps only the text after `Final Answer:` because models often answer in ReAct style.
+`execute()` is the Phase 3 loop, bounded by `max_iter`. It adds `final_answer()`, which keeps only the text after `Final Answer:`. Models often answer in ReAct style, so this step cleans the reply.
 
 ### Step 4: the crew
 
@@ -97,7 +115,7 @@ for i, task in enumerate(self.tasks):
     task.output = execute(agent, task, llm, inputs, self.log)
 ```
 
-In hierarchical mode `_assign` asks a manager model for JSON `{"coworker": "<role>"}` and falls back to the first agent on an invalid pick.
+In hierarchical mode, `_assign` asks a manager model for JSON like `{"coworker": "<role>"}`. If the pick is invalid, it falls back to the first agent.
 
 ### Step 5: run it
 
@@ -115,11 +133,18 @@ final answer:
 Prototype role-based teams in CrewAI; move to LangGraph when you need explicit control flow and durable state.
 ```
 
-`main.py` then prints the Writer's prompt, built by our code. It's the same text as the real one above.
+`main.py` then prints the Writer's prompt, built by our code. It is the same text as the real one above.
 
 ### Step 6: the real library, with a recording model
 
-`with_crewai.py` runs the same crew on `crewai` 1.15.44 with a scripted `BaseLLM` subclass that records every prompt. It produced the same research, final answer and Writer prompt, in 3 model calls. When an agent has tools and the model doesn't support native function calling, CrewAI switches to a text ReAct format. This is the start of the Researcher's real system prompt:
+`with_crewai.py` runs the same crew on `crewai` 1.15.44. It uses a scripted `BaseLLM` subclass that records every prompt. The run produced:
+
+- the same research
+- the same final answer
+- the same Writer prompt
+- 3 model calls in total
+
+When an agent has tools and the model doesn't support native function calling, CrewAI switches to a text ReAct format. This is the start of the Researcher's real system prompt:
 
 ```text
 You are Researcher. You check sources and never guess.
@@ -138,7 +163,7 @@ Action Input: the input to the action, just a simple JSON object, enclosed in cu
 Observation: the result of the action
 ```
 
-That's Phase 3 · ReAct, generated for you. Small local models often break this format, which is a common source of "CrewAI is flaky" reports.
+That is Phase 3 · ReAct, generated for you. Small local models often break this format. It is a common source of "CrewAI is flaky" reports.
 
 ### Run the tests
 
@@ -160,14 +185,19 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-crewai-crew-design.md` is a skill for designing a crew: one table of agents (role, goal, backstory, tools, `max_iter`), one table of tasks (description, expected output, agent, context), a choice of process with its cost, and a test that records and checks the prompts.
+`outputs/skill-crewai-crew-design.md` is a skill for designing a crew. It produces:
+
+1. One table of agents: role, goal, backstory, tools, `max_iter`.
+2. One table of tasks: description, expected output, agent, context.
+3. A choice of process, with its cost.
+4. A test that records the prompts and checks them.
 
 ## Exercises
 
 1. **Easy.** Make the Writer's `expected_output` demand "exactly one sentence under 25 words, no hedging". How does the user prompt change?
 2. **Medium.** Add a third agent, an Editor, with `context=[t1, t2]`. Show the Editor's prompt. How much of it is repeated text?
 3. **Medium.** Run the hierarchical crew and count model calls against sequential. What does the manager cost per task?
-4. **Hard.** Point `main.py` at a small local model with `AGENT_BASE_URL`. Then switch to text ReAct like CrewAI's fallback and count how often the model breaks the `Action:` / `Action Input:` format over 20 runs.
+4. **Hard.** Point `main.py` at a small local model with `AGENT_BASE_URL`. Then switch to text ReAct like CrewAI's fallback. Count how often the model breaks the `Action:` / `Action Input:` format over 20 runs.
 
 ## Key Terms
 

@@ -1,6 +1,6 @@
 # LangGraph: State Graphs
 
-> LangGraph is your Phase 3 loop drawn as a graph. Nodes return partial state, reducers merge it, conditional edges decide what runs next, and a checkpointer saves state after every step. Those checkpoints are what give you pause-for-approval, resume-after-crash and time travel. Build the four parts by hand and the library stops being magic.
+> LangGraph is your Phase 3 loop drawn as a graph. Nodes return partial state, reducers merge it, conditional edges decide what runs next, and a checkpointer saves state after every step. Those checkpoints give you pause-for-approval, resume-after-crash and time travel. Build the four parts by hand and the library stops being magic.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_langgraph.py` needs `langgraph`)
@@ -16,9 +16,18 @@
 
 ## The Problem
 
-Your agent issues refunds. Legal says no refund goes out without a person approving it. In a plain while-loop that means blocking a thread on `input()` while a human goes to lunch, and if the process restarts you lose the conversation and the half-finished task.
+Your agent issues refunds. Legal says no refund goes out without a person approving it.
 
-What you need is an agent whose state is saved after every step, that can stop at a named point, wait hours, and continue on a different machine as if nothing happened. That's the problem LangGraph was built around, and it's worth seeing how little code the core takes.
+In a plain while-loop, that means blocking a thread on `input()` while a human goes to lunch. If the process restarts, you lose the conversation and the half-finished task.
+
+What you need is an agent that:
+
+1. Saves its state after every step.
+2. Can stop at a named point.
+3. Can wait for hours.
+4. Can continue on a different machine as if nothing happened.
+
+That is the problem LangGraph was built around. It is worth seeing how little code the core takes.
 
 ## The Concept
 
@@ -40,7 +49,10 @@ The agent graph:
 | `model` | `END` | it doesn't |
 | `tools` | `model` | always |
 
-**Why reducers?** Nodes return only what they changed. If `tools` returns `{"messages": [tool_result]}` and the key simply overwrites, you've deleted the whole conversation. A reducer per key says "append" instead. In real LangGraph you attach it with `Annotated[list, operator.add]` or the built-in `add_messages`. When two nodes run in parallel in the same step, reducers are also how their updates combine.
+**Why reducers?** Nodes return only what they changed. Say `tools` returns `{"messages": [tool_result]}` and the key simply overwrites. You have just deleted the whole conversation. A reducer per key says "append" instead.
+
+- In real LangGraph you attach it with `Annotated[list, operator.add]` or the built-in `add_messages`.
+- When two nodes run in parallel in the same step, reducers are also how their updates combine.
 
 ## Build It
 
@@ -74,11 +86,15 @@ while node != END:
     self._save(thread, Checkpoint(step, state, node))
 ```
 
-Each step saves the state and the next node. Our default budget is 25 steps. Real LangGraph also raises `GraphRecursionError` when `recursion_limit` is hit, but its default has changed between releases: 1.2.24 defaults to 10,007 steps, where older releases used 25. Set it yourself rather than trusting the default.
+Each step saves the state and the next node. Our default budget is 25 steps.
+
+Real LangGraph also raises `GraphRecursionError` when `recursion_limit` is hit. But its default has changed between releases: 1.2.24 defaults to 10,007 steps, where older releases used 25. Set it yourself rather than trusting the default.
 
 ### Step 3: resume
 
-`invoke(None, config)` loads the latest checkpoint for the thread and continues from its `next` node. Because the checkpoint holds everything, the graph object can be brand new, built in another process. One of the tests proves this.
+`invoke(None, config)` loads the latest checkpoint for the thread and continues from its `next` node.
+
+The checkpoint holds everything. So the graph object can be brand new, built in another process. One of the tests proves this.
 
 ### Step 4: the agent
 
@@ -108,11 +124,18 @@ checkpoints saved for thread 'customer-42': 5
   step 5: 6 messages, next -> __end__
 ```
 
-The agent paused before every tool batch. In a real app you'd interrupt only before the dangerous one (Exercise 2), or call LangGraph's `interrupt()` inside the tool node to pause with a question for the human.
+The agent paused before every tool batch. In a real app you would interrupt only before the dangerous one (Exercise 1). Or you could call LangGraph's `interrupt()` inside the tool node, to pause with a question for the human.
 
 ### Step 6: the real library
 
-`with_langgraph.py` builds the same agent with `langgraph`. The shape is nearly identical: a `TypedDict` state with `Annotated[list, operator.add]`, `add_node`, `add_edge`, `add_conditional_edges`, and `compile(checkpointer=InMemorySaver(), interrupt_before=["tools"])`. The config key moves to `{"configurable": {"thread_id": ...}}`. Run with `langgraph` 1.2.24:
+`with_langgraph.py` builds the same agent with `langgraph`. The shape is nearly identical:
+
+- a `TypedDict` state with `Annotated[list, operator.add]`
+- `add_node`, `add_edge`, `add_conditional_edges`
+- `compile(checkpointer=InMemorySaver(), interrupt_before=["tools"])`
+- the config key moves to `{"configurable": {"thread_id": ...}}`
+
+Run with `langgraph` 1.2.24:
 
 ```text
 paused before ('tools',): lookup_order({"order_id": "A-1001"})
@@ -121,7 +144,10 @@ answer: Done: I refunded $79.00 for your headphones (order A-1001).
 checkpoints saved: 7
 ```
 
-Same pauses, same answer. LangGraph saves two more checkpoints than ours: step −1 holds the raw input, and step 0 holds the state after `START` applied it. Its `get_state(cfg).next` is a tuple because several nodes can run in the same step.
+Same pauses, same answer. Two differences are worth knowing:
+
+- LangGraph saves two more checkpoints than ours. Step −1 holds the raw input, and step 0 holds the state after `START` applied it.
+- Its `get_state(cfg).next` is a tuple, because several nodes can run in the same step.
 
 ### Run the tests
 
@@ -129,7 +155,13 @@ Same pauses, same answer. LangGraph saves two more checkpoints than ours: step �
 python3 -m unittest -v
 ```
 
-The tests cover reducers, routing, the recursion limit, rejecting a node with no outgoing edge, approval gating (no refund until the second approval), and resuming from a new graph object.
+The tests cover:
+
+- reducers and routing
+- the recursion limit
+- rejecting a node with no outgoing edge
+- approval gating (no refund until the second approval)
+- resuming from a new graph object
 
 ## Use It
 
@@ -143,11 +175,23 @@ The tests cover reducers, routing, the recursion limit, rejecting a node with no
 | `recursion_limit` | `recursion_limit` in config | Default 10,007 in 1.2.24 (25 in older releases): set it explicitly |
 | one node per step | supersteps: parallel nodes per step | Reducers combine their updates |
 
-Reach for LangGraph when you need durable state, human-in-the-loop pauses, or explicit control over a multi-step workflow. If you have a single agent that runs for a few seconds, Phase 3's loop is less to learn and less to debug.
+When to reach for LangGraph:
+
+- You need durable state.
+- You need human-in-the-loop pauses.
+- You want explicit control over a multi-step workflow.
+
+If your agent is a single one that runs for a few seconds, Phase 3's loop is less to learn and less to debug.
 
 ## Ship It
 
-`outputs/skill-langgraph-design.md` is a skill for designing a LangGraph agent: list the state keys and their reducers, draw nodes and edges as a table, pick where to interrupt, choose a checkpointer, and set the recursion limit, before writing code.
+`outputs/skill-langgraph-design.md` is a skill for designing a LangGraph agent. Before you write code, it has you:
+
+1. List the state keys and their reducers.
+2. Draw nodes and edges as a table.
+3. Pick where to interrupt.
+4. Choose a checkpointer.
+5. Set the recursion limit.
 
 ## Exercises
 

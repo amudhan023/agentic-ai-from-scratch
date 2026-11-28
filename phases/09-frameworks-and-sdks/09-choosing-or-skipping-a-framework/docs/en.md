@@ -16,13 +16,18 @@
 
 ## The Problem
 
-Framework choices are usually made by popularity or by whoever wrote the first prototype. Six months later the team is debugging a framework abstraction they didn't need, or rewriting a hand-rolled loop to add durable state they did need. Either way, the decision was never written down, so it can't be revisited.
+Framework choices are usually made by popularity, or by whoever wrote the first prototype. Six months later one of two things happens:
 
-You've now built the core of seven frameworks by hand. You know what each one adds. This lesson turns that knowledge into a repeatable decision and a way to keep it cheap to change your mind.
+- The team debugs a framework abstraction it never needed.
+- The team rewrites a hand-rolled loop to add durable state it did need.
+
+Either way, the decision was never written down, so nobody can revisit it.
+
+You have now built the core of seven frameworks by hand. You know what each one adds. This lesson turns that knowledge into a repeatable decision. It also shows how to keep a change of mind cheap.
 
 ## The Concept
 
-**Start from needs, not frameworks.**
+### Start from needs, not frameworks
 
 | Need | Hard to hand-roll? | Who's strong at it (Lessons 2–8) |
 |------|--------------------|----------------------------------|
@@ -32,13 +37,22 @@ You've now built the core of seven frameworks by hand. You know what each one ad
 | Retrieval over many knowledge bases | Yes, if you need loaders and indexes | LlamaIndex |
 | Typed, validated output with retries | Medium | Pydantic AI, Agents SDK |
 | File editing and shell in a repo | Yes, to do it safely | Claude Agent SDK |
-| Switching model providers | Easy with an OpenAI-compatible endpoint | most, except provider-specific SDKs |
+| Switching model providers | Easy with an OpenAI-compatible endpoint | Most, except provider-specific SDKs |
 
-**Count what you take on.** Every framework adds dependencies, upgrade churn, its own vocabulary, and a layer between you and the prompts. Lessons 3, 5, 7 and 8 each had a surprise that only showed up when we read the real prompts or ran the real library. That cost is real, and it belongs in the score.
+### Count what you take on
+
+Every framework adds:
+
+- dependencies
+- upgrade churn
+- its own vocabulary
+- a layer between you and the prompts
+
+Lessons 3, 5, 7 and 8 each had a surprise. It only showed up when we read the real prompts or ran the real library. That cost is real, and it belongs in the score.
 
 **The rule this lesson encodes:** pick a framework only if it beats a hand-rolled loop by a clear margin on *your* needs. Otherwise, write the loop.
 
-**Keep it reversible.**
+### Keep it reversible
 
 | Layer | Framework imports? | Why |
 |-------|--------------------|-----|
@@ -66,7 +80,9 @@ CAPABILITIES = {
 }
 ```
 
-These numbers come from what we built and ran in Lessons 2–8. They are deliberately coarse, and they will age. The point isn't that they're right. The point is that they're **written down**, so your team can disagree with a specific number instead of a vibe.
+These numbers come from what we built and ran in Lessons 2–8. They are deliberately coarse, and they will age.
+
+The point isn't that they are right. The point is that they are **written down**. Your team can then disagree with a specific number instead of a vibe.
 
 ### Step 2: score, with "no framework" as the baseline
 
@@ -104,11 +120,11 @@ automation that edits a repo and runs tests
   -> use Claude Agent SDK: +3 over a hand-rolled loop
 ```
 
-The middle case is the important one. One typed extraction with a strict dependency budget: Pydantic AI is good at typed output, but Lesson 8's ~150-line `Agent` already does validate-and-retry. Skipping is a legitimate answer, and the tool says so.
+The middle case is the important one. It is a single typed extraction with a strict dependency budget. Pydantic AI is good at typed output. But Lesson 8's roughly 150-line `Agent` already does validate-and-retry. Skipping is a legitimate answer, and the tool says so.
 
 ### Step 4: audit lock-in
 
-`audit()` parses every `.py` file with `ast` (it never imports or runs them), finds framework imports, and counts every use of an imported name:
+`audit()` parses every `.py` file with `ast`. It never imports or runs them. It finds framework imports and counts every use of an imported name:
 
 ```text
 lock-in audit of sample_app/: 3 Python files
@@ -124,7 +140,13 @@ lock-in audit of sample_app/: 3 Python files
       1  LangGraph.END
 ```
 
-`tools.py` is clean. `agent.py` is where the framework should be. But `api.py` imports `END` and builds LangGraph's `{"configurable": {"thread_id": ...}}` config itself, so the framework has leaked into the HTTP layer. Switching frameworks now means editing two files instead of one. That leak is what the audit is for.
+Read it file by file:
+
+- `tools.py` is clean.
+- `agent.py` is where the framework should be.
+- `api.py` is a problem. It imports `END` and builds LangGraph's `{"configurable": {"thread_id": ...}}` config itself. The framework has leaked into the HTTP layer.
+
+Switching frameworks now means editing two files instead of one. That leak is what the audit is for.
 
 ### Run the tests
 
@@ -134,7 +156,7 @@ python3 -m unittest -v
 
 ## Use It
 
-A decision record you can paste into your repo:
+Paste a decision record like this into your repo:
 
 | Field | Example |
 |-------|---------|
@@ -147,14 +169,20 @@ A decision record you can paste into your repo:
 
 ## Ship It
 
-`outputs/skill-framework-decision.md` is a skill that runs this process for a real project: list needs, score options including "no framework" with stated opinions, recommend or recommend skipping, audit any existing code for lock-in, and write a one-page decision record.
+`outputs/skill-framework-decision.md` is a skill that runs this process for a real project. It will:
+
+1. List the needs.
+2. Score the options, including "no framework", with stated opinions.
+3. Recommend a framework, or recommend skipping.
+4. Audit any existing code for lock-in.
+5. Write a one-page decision record.
 
 ## Exercises
 
 1. **Easy.** Run `--audit` on a repository you work on. Which files import a framework? Which shouldn't?
 2. **Medium.** Change three numbers in `CAPABILITIES` that you disagree with, based on your own experience in Lessons 2–8. Does any example's recommendation change?
-3. **Medium.** Fix `sample_app/api.py` so it no longer imports LangGraph: give `agent.py` a `run(user, text)` function that hides the config shape. Re-run the audit.
-4. **Hard.** Add a `team_knows` input that adds +1 to frameworks your team already uses, and a `maturity` penalty for frameworks with a major release in the last 6 months. Write down where those numbers come from.
+3. **Medium.** Fix `sample_app/api.py` so it no longer imports LangGraph. Give `agent.py` a `run(user, text)` function that hides the config shape. Re-run the audit.
+4. **Hard.** Add a `team_knows` input that adds +1 to frameworks your team already uses. Add a `maturity` penalty for frameworks with a major release in the last 6 months. Write down where those numbers come from.
 
 ## Key Terms
 

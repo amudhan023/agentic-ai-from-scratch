@@ -1,6 +1,6 @@
 # The Same Loop, Ten Frameworks
 
-> Every agent framework wraps the loop you wrote in Phase 3: call the model, run the tools it asked for, append the results, repeat. Frameworks differ in who owns that loop, how tools are declared, where state lives and how agents hand work to each other. Learn those four questions and any framework becomes readable in an afternoon.
+> Every agent framework wraps the loop you wrote in Phase 3: call the model, run the tools it asked for, append the results, repeat. Frameworks differ in four ways: who owns that loop, how tools are declared, where state lives, and how agents hand work to each other. Learn those four questions and any framework becomes readable in an afternoon.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,17 @@
 
 ## The Problem
 
-You open a framework's docs and meet a dozen new nouns: graphs, runners, crews, teams, workflows, sessions, handoffs. Each framework names things differently, so each feels like a new subject. Teams pick one from a blog post, then spend weeks learning its vocabulary before they can debug anything.
+You open a framework's docs and meet a dozen new nouns: graphs, runners, crews, teams, workflows, sessions, handoffs. Each framework names things differently, so each one feels like a new subject.
 
-But you've already built every part they wrap. In Phase 3 you wrote the loop and the tool dispatcher. In Phase 4 you managed context and memory. In Phase 8 you built handoffs and orchestrators. A framework is those same parts with a particular packaging. Once you can see the packaging, you can read any framework, compare them fairly and decide whether you need one at all.
+Teams often pick a framework from a blog post. Then they spend weeks learning its vocabulary before they can debug anything.
+
+But you have already built every part these frameworks wrap:
+
+- Phase 3: the loop and the tool dispatcher.
+- Phase 4: context and memory.
+- Phase 8: handoffs and orchestrators.
+
+A framework is those same parts in different packaging. Once you can see the packaging, you can read any framework, compare them fairly, and decide whether you need one at all.
 
 ## The Concept
 
@@ -41,7 +49,7 @@ Frameworks then make four packaging choices:
 | **Where does state live?** | A messages list, typed state with checkpoints, sessions, a workflow context |
 | **How do agents collaborate?** | Handoffs, agents-as-tools, subgraphs, group chats, crews, subagents |
 
-The three styles in this lesson cover nearly every framework:
+Three styles cover nearly every framework:
 
 | Style | You write | The framework runs | Examples |
 |-------|-----------|--------------------|----------|
@@ -58,6 +66,8 @@ cd code
 python3 main.py
 ```
 
+You will write the same shopping agent three ways, then check the traces match.
+
 ### Step 1: one set of tools, one dispatcher
 
 ```python
@@ -70,7 +80,12 @@ def run_tool(name: str, raw_args: str) -> str:
         return f"error: {type(exc).__name__}: {exc}"
 ```
 
-This is the same in every framework: look the tool up, parse arguments, call it, turn failures into text the model can read (Phase 2 · Tool errors as observations).
+This is the same in every framework:
+
+1. Look the tool up.
+2. Parse the arguments.
+3. Call it.
+4. Turn failures into text the model can read (Phase 2 · Tool errors as observations).
 
 ### Step 2: the raw loop
 
@@ -95,7 +110,7 @@ g.routes["model"] = lambda s: "tools" if s["messages"][-1].get("tool_calls") and
 g.routes["tools"] = lambda s: "model"
 ```
 
-The `if not reply.get("tool_calls"): break` from Step 2 became a routing function. That's the whole idea behind LangGraph's `tools_condition` (Lesson 2).
+The `if not reply.get("tool_calls"): break` from Step 2 became a routing function. That is the whole idea behind LangGraph's `tools_condition` (Lesson 2).
 
 ### Step 4: the same loop behind an Agent object
 
@@ -104,7 +119,7 @@ shopper = Agent("shopper", SYSTEM, tools=[price, multiply_add])
 Runner.run(shopper, task, llm, max_turns)
 ```
 
-The loop moved inside `Runner.run`. You now describe *what* the agent is; the runner decides *how* it loops. This is the shape of the OpenAI Agents SDK (Lesson 3), Pydantic AI (Lesson 8) and CrewAI (Lesson 5).
+The loop moved inside `Runner.run`. You now describe *what* the agent is, and the runner decides *how* it loops. This is the shape of the OpenAI Agents SDK (Lesson 3), Pydantic AI (Lesson 8) and CrewAI (Lesson 5).
 
 ### Step 5: compare the traces
 
@@ -148,11 +163,15 @@ Read this table as a map, not a ranking. The next seven lessons open six of thes
 python3 -m unittest -v
 ```
 
-The tests check that the three styles produce identical traces, that all three respect the turn budget, and that a declarative agent only exposes its own tools.
+The tests check three things:
+
+- The three styles produce identical traces.
+- All three respect the turn budget.
+- A declarative agent only exposes its own tools.
 
 ## Use It
 
-When you meet a new framework, find these five things in its quickstart before writing any code:
+When you meet a new framework, find these five things in its quickstart before you write any code:
 
 | Find | Typical name | Why it matters |
 |------|--------------|----------------|

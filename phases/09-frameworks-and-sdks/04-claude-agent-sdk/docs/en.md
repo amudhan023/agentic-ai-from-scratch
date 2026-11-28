@@ -16,13 +16,31 @@
 
 ## The Problem
 
-You want an agent that edits a repository: read files, change them, run commands. Phase 10 builds those tools from scratch, and there's a lot to get right: path jails, unique-match edits, shell timeouts, context compaction for long sessions, and above all **permission to act**. One bad `rm -rf` and the demo becomes an incident.
+You want an agent that edits a repository: read files, change them, run commands.
 
-The Claude Agent SDK takes the other route. It ships the same harness that runs Claude Code: built-in `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash` and more, plus sessions and compaction. You don't write the loop. What you must write is the policy: which tools run freely, which need a human, which commands are never allowed.
+Phase 10 builds those tools from scratch, and there is a lot to get right:
+
+- path jails
+- unique-match edits
+- shell timeouts
+- context compaction for long sessions
+- above all, **permission to act**
+
+One bad `rm -rf` and the demo becomes an incident.
+
+The Claude Agent SDK takes the other route. It ships the same harness that runs Claude Code: built-in `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash` and more, plus sessions and compaction.
+
+You don't write the loop. What you must write is the policy:
+
+- Which tools run freely?
+- Which need a human?
+- Which commands are never allowed?
 
 ## The Concept
 
 **A harness, not a loop library.** Your program calls `query(prompt, options)` and receives a stream of messages. The SDK starts the Claude Code CLI and talks to it over stdin/stdout. Tools run inside that process, in the working directory you pass as `cwd`.
+
+The stream has four message types:
 
 | Message | When | Carries |
 |---------|------|---------|
@@ -31,7 +49,7 @@ The Claude Agent SDK takes the other route. It ships the same harness that runs 
 | `user` | After tools run | `tool_result` blocks, including denials |
 | `result` | Last | `success` or an error subtype, turn count, cost, session id |
 
-**Permissions are layered.** Every tool call goes through several checks before it runs. In this lesson's version:
+**Permissions are layered.** Every tool call goes through several checks before it runs. In this lesson's version, the checks run in this order:
 
 | Order | Layer | Example | Can do |
 |-------|-------|---------|--------|
@@ -41,9 +59,9 @@ The Claude Agent SDK takes the other route. It ships the same harness that runs 
 | 4 | `permission_mode` | `acceptEdits`, `plan`, `bypassPermissions` | allow edits, allow nothing but reads, allow all |
 | 5 | `can_use_tool` callback | ask a human in your UI | allow or deny |
 
-The real SDK follows the same idea, with hooks first, deny before allow, and the callback last. Its docs list the exact order for each version, and it warns (`CanUseToolShadowedWarning`) when a rule means your callback will never be asked.
+The real SDK follows the same idea: hooks first, deny before allow, callback last. Its docs list the exact order for each version. It also warns (`CanUseToolShadowedWarning`) when a rule means your callback will never be asked.
 
-**Custom tools** are MCP tools. `@tool` plus `create_sdk_mcp_server` runs an MCP server inside your Python process, with no subprocess. The agent sees each tool as `mcp__<server>__<tool>`, and that full name is what you put in `allowed_tools`.
+**Custom tools are MCP tools.** `@tool` plus `create_sdk_mcp_server` runs an MCP server inside your Python process, with no subprocess. The agent sees each tool as `mcp__<server>__<tool>`. That full name is what you put in `allowed_tools`.
 
 ## Build It
 
@@ -52,7 +70,7 @@ cd code
 python3 main.py
 ```
 
-The demo creates a temporary workspace with a `README.md` and a `build/` directory, then asks the agent to bump the version, count words and "clean build/ too".
+The demo creates a temporary workspace with a `README.md` and a `build/` directory. Then it asks the agent to bump the version, count words and "clean build/ too".
 
 ### Step 1: built-in tools in a jail
 
@@ -77,7 +95,7 @@ def decide(options, name, args):
     # permission_mode, then can_use_tool, else deny
 ```
 
-The result also records *which layer decided*. Put that in your logs: "denied by hook" and "denied by user" need different fixes.
+The result also records *which layer decided*. Put that in your logs. "Denied by hook" and "denied by user" need different fixes.
 
 ### Step 3: a custom tool
 
@@ -112,15 +130,36 @@ README now: 'This is version 1.1 of the shop service.'
 build/ still exists: True
 ```
 
-Reads ran freely, the edit went to the human callback, the custom tool was pre-approved, and the hook stopped the destructive command. The denial came back to the model as a tool result, so it could explain itself instead of crashing.
+Read the run in four parts:
+
+- Reads ran freely.
+- The edit went to the human callback.
+- The custom tool was pre-approved.
+- The hook stopped the destructive command.
+
+The denial came back to the model as a tool result. So the model could explain itself instead of crashing.
 
 ### Step 5: resume a session
 
-Every run ends with a `session_id`. Pass it back as `Options(resume=sid)` and the next query starts with the full earlier history. The real SDK stores sessions on disk under Claude Code's config directory and also offers `fork_session` to branch from one.
+Every run ends with a `session_id`. Pass it back as `Options(resume=sid)`, and the next query starts with the full earlier history.
+
+The real SDK stores sessions on disk under Claude Code's config directory. It also offers `fork_session` to branch from one.
 
 ### Step 6: the real SDK
 
-`with_claude_agent_sdk.py` sets up the same policy on `claude-agent-sdk` 0.2.187: `ClaudeAgentOptions(allowed_tools=..., permission_mode="default", can_use_tool=..., hooks={"PreToolUse": [HookMatcher(matcher="Bash", hooks=[...])]}, mcp_servers={"docs": create_sdk_mcp_server(...)})`. A full run starts Claude Code and costs tokens, so it isn't part of this lesson's offline output. Its `--check` mode calls the pieces we wrote without a model:
+`with_claude_agent_sdk.py` sets up the same policy on `claude-agent-sdk` 0.2.187:
+
+```python
+ClaudeAgentOptions(
+    allowed_tools=...,
+    permission_mode="default",
+    can_use_tool=...,
+    hooks={"PreToolUse": [HookMatcher(matcher="Bash", hooks=[...])]},
+    mcp_servers={"docs": create_sdk_mcp_server(...)},
+)
+```
+
+A full run starts Claude Code and costs tokens, so it isn't part of this lesson's offline output. Its `--check` mode calls the pieces we wrote, without a model:
 
 ```text
 word_count: {'content': [{'type': 'text', 'text': '10'}]}
@@ -129,7 +168,7 @@ hook on 'ls': {}
 options built: ClaudeAgentOptions ['Read', 'Glob', 'Grep', 'mcp__docs__word_count']
 ```
 
-Note the real hook's shape: a `PreToolUse` hook denies by returning `hookSpecificOutput` with `permissionDecision: "deny"` and a reason. An empty dict means "no opinion".
+Note the real hook's shape. A `PreToolUse` hook denies by returning `hookSpecificOutput` with `permissionDecision: "deny"` and a reason. An empty dict means "no opinion".
 
 ### Run the tests
 
@@ -152,11 +191,17 @@ python3 -m unittest -v
 | Specialist subagents | `agents={...}` with `AgentDefinition` |
 | Budgets | `max_turns`, `max_budget_usd` |
 
-Pick it when your agent's job looks like Claude Code's: working in files and a shell with strong built-in tools. Pick a loop library (Lessons 3 and 8) when your tools are business APIs and you want full control of every model call.
+**When to pick it.** Choose the Agent SDK when your agent's job looks like Claude Code's: working in files and a shell, with strong built-in tools. Choose a loop library (Lessons 3 and 8) when your tools are business APIs and you want full control of every model call.
 
 ## Ship It
 
-`outputs/skill-claude-agent-sdk-permissions.md` is a skill for writing a permission policy for a Claude Agent SDK app: classify every tool as free, ask or never, choose a permission mode, write `PreToolUse` hooks for dangerous patterns, add a `PostToolUse` audit log, and test the policy without a model.
+`outputs/skill-claude-agent-sdk-permissions.md` is a skill for writing a permission policy for a Claude Agent SDK app. It walks you through:
+
+1. Classifying every tool as free, ask or never.
+2. Choosing a permission mode.
+3. Writing `PreToolUse` hooks for dangerous patterns.
+4. Adding a `PostToolUse` audit log.
+5. Testing the policy without a model.
 
 ## Exercises
 
