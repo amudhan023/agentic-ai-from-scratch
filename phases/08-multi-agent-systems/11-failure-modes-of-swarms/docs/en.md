@@ -16,7 +16,15 @@
 
 ## The Problem
 
-Every lesson in this phase added a way for agents to work together, and with it a way to fail together. A study of multi-agent system traces (Cemri et al., 2025) found failures cluster around three themes: poor specification and system design, misalignment between agents, and weak verification and termination. Many of these aren't about any one agent being wrong. They're about the system around the agents: nobody owned the task, nobody checked the claim, nobody set a limit.
+Every lesson in this phase added a way for agents to work together. Each one also added a way to fail together.
+
+A study of multi-agent traces (Cemri et al., 2025) found that failures cluster around three themes:
+
+1. Poor specification and system design.
+2. Misalignment between agents.
+3. Weak verification and termination.
+
+Many of these aren't about one agent being wrong. They're about the system around the agents: nobody owned the task, nobody checked the claim, nobody set a limit.
 
 Prompts don't fix system failures. "Don't delegate in circles" doesn't stop three agents who each sincerely believe the next one owns the task. The fixes are runtime rules, like the timeouts and limits any distributed system has.
 
@@ -31,7 +39,14 @@ Prompts don't fix system failures. "Don't delegate in circles" doesn't stop thre
 | False completion | "All done!" with acceptance criteria unmet | Verify against acceptance checks before ending | Orchestrator |
 | Deadlock | A waits for B while B waits for A | Wait timeouts with a fallback; dependency cycle checks | Runtime |
 
-Also seen in this phase: ping-pong handoffs (Lesson 3), lost updates (Lesson 5), conformity and correlated errors (Lesson 6), poison messages (Lesson 8). Same principle: a rule in the runtime, not a hope in the prompt.
+Earlier lessons showed more of the same family:
+
+- Ping-pong handoffs (Lesson 3)
+- Lost updates (Lesson 5)
+- Conformity and correlated errors (Lesson 6)
+- Poison messages (Lesson 8)
+
+The principle is the same every time: put a rule in the runtime, not a hope in the prompt.
 
 ## Build It
 
@@ -40,7 +55,7 @@ cd code
 python3 main.py
 ```
 
-Agents are scripted behaviours so each failure is exact and repeatable. Each scenario runs twice: no guard, then one guard.
+Agents are scripted behaviours, so each failure is exact and repeatable. Each scenario runs twice: once with no guard, once with one guard.
 
 ### Step 1: delegation loops
 
@@ -67,7 +82,12 @@ duplicate work
   guard used: {'claim_tasks': True}
 ```
 
-Both workers read the same list and started at the top. Same effort, half the coverage. Claiming a subtask before starting (a lock here; a lease with an expiry in a distributed system, so a crashed worker's claims are released) gives every subtask one owner.
+Both workers read the same list and started at the top. Same effort, half the coverage.
+
+The fix is to claim a subtask before starting it, so every subtask has one owner:
+
+- Here the claim is a lock.
+- In a distributed system, use a lease with an expiry, so a crashed worker's claims are released.
 
 ### Step 3: runaway spawning
 
@@ -78,7 +98,9 @@ runaway spawning
   guard used: {'budget': 20}
 ```
 
-Each agent made a locally reasonable decision ("this is big, I'll split it in two"). Five levels later, one request cost 63 calls. A budget per request, enforced by the runtime and inherited by every sub-agent (Lesson 4), caps the damage. The run returns what it has and says it ran out.
+Each agent made a locally reasonable decision: "this is big, I'll split it in two". Five levels later, one request cost 63 calls.
+
+A budget per request caps the damage. The runtime enforces it, and every sub-agent inherits it (Lesson 4). The run returns what it has and says it ran out.
 
 ### Step 4: error cascades
 
@@ -98,7 +120,14 @@ error cascade
   guard used: {'require_sources': True}
 ```
 
-The researcher invented a competitor's price. The analyst, reasonably trusting its colleague, built a pricing recommendation on it. In a single agent that's one hallucination; in a pipeline, every later agent launders it into something that looks well-supported. Requiring sources at each handoff stops it at the first boundary. Notice the guard also prevented the dependent recommendation from existing at all.
+Here is how it went wrong without the guard:
+
+1. The researcher invented a competitor's price.
+2. The analyst, reasonably trusting its colleague, built a pricing recommendation on it.
+
+In a single agent, that's one hallucination. In a pipeline, every later agent launders it into something that looks well supported.
+
+Requiring a source at each handoff stops it at the first boundary. The guard also stopped the dependent recommendation from existing at all.
 
 ### Step 5: false completion
 
@@ -120,7 +149,9 @@ deadlock
   guard used: {'wait_timeout': 0.2}
 ```
 
-The writer wanted notes before drafting; the reviewer wanted a draft before writing notes. Each wait is reasonable alone. A timeout with a sensible fallback (draft without notes) breaks the cycle. Better still, catch it at design time: Lesson 10's lint finds mutual dependencies.
+The writer wanted notes before drafting. The reviewer wanted a draft before writing notes. Each wait is reasonable alone.
+
+A timeout with a sensible fallback (draft without notes) breaks the cycle. Better still, catch it at design time: Lesson 10's lint finds mutual dependencies.
 
 ### Run the tests
 
@@ -143,7 +174,12 @@ Trace everything (Phase 11). Most of these failures are obvious in a trace and i
 
 ## Ship It
 
-`outputs/skill-swarm-failure-review.md` is a skill for reviewing a multi-agent system for group failures: a checklist of the failure modes, the guard for each, where in the runtime it goes, and how to spot each one in a trace.
+`outputs/skill-swarm-failure-review.md` is a skill for reviewing a multi-agent system for group failures. It covers:
+
+- a checklist of the failure modes
+- the guard for each
+- where in the runtime each guard goes
+- how to spot each failure in a trace
 
 ## Exercises
 

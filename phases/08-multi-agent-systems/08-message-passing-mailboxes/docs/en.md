@@ -16,9 +16,21 @@
 
 ## The Problem
 
-Lesson 5's blackboard shared one store between agents, so it needed locks and versioned writes. The alternative is to share nothing: each agent owns its state, and the only way to affect it is to send it a message. No locks, no lost updates. Each agent handles its messages in order, so its own code never runs concurrently with itself.
+Lesson 5's blackboard shared one store between agents, so it needed locks and versioned writes. The alternative is to share nothing:
 
-The price shows up the moment agents run in different processes or machines, which is where production multi-agent systems end up. A request is sent and no reply comes. Was the request lost, or the reply? If you resend, the receiver might do the work twice: charge the customer twice, send the email twice. A burst of work arrives faster than an agent can process it, and its queue grows without limit. One malformed message crashes the handler every time it's retried. None of these are model problems, and models don't fix them.
+- Each agent owns its state.
+- The only way to affect it is to send it a message.
+- Each agent handles its messages in order, so its own code never runs concurrently with itself.
+
+No locks. No lost updates.
+
+The price shows up once agents run in different processes or machines, which is where production multi-agent systems end up:
+
+- **No reply.** Was the request lost, or the reply? If you resend, the receiver might do the work twice: charge the customer twice, send the email twice.
+- **A burst.** Work arrives faster than an agent can process it, and its queue grows without limit.
+- **A poison message.** One malformed message crashes the handler every time it's retried.
+
+None of these are model problems, and a better model doesn't fix them.
 
 ## The Concept
 
@@ -39,7 +51,7 @@ The price shows up the moment agents run in different processes or machines, whi
 | A message that always fails | Retry a few times, then move it to a dead-letter queue for a human or a repair job |
 | A message for an agent that doesn't exist | Dead-letter it with the reason, instead of losing it |
 
-"Exactly once" delivery isn't something a network can promise. What you can build is an **exactly-once effect**: at-least-once delivery plus idempotent handling.
+A network can't promise "exactly once" delivery. What you can build is an **exactly-once effect**: at-least-once delivery plus idempotent handling.
 
 ## Build It
 
@@ -48,7 +60,7 @@ cd code
 python3 main.py
 ```
 
-Agents here are plain handlers with no model, so the run is deterministic. The unreliable network is simulated: whether a delivery is dropped or duplicated is decided by a hash of the message id and attempt, so it's identical on every run.
+Agents here are plain handlers with no model, so the run is deterministic. The unreliable network is simulated: a hash of the message id and attempt decides whether a delivery is dropped or duplicated, so every run is identical.
 
 ### Step 1: actors
 
@@ -68,7 +80,7 @@ class Actor:
                     self.mailbox.put(env)
 ```
 
-One thread per actor, one message at a time. A real agent's `handle` calls a model or tools; that's slow, which is exactly why it gets its own queue.
+One thread per actor, one message at a time. A real agent's `handle` calls a model or tools. That's slow, which is exactly why it gets its own queue.
 
 ### Step 2: request/reply over a lossy bus
 
@@ -91,7 +103,12 @@ The planner asks billing to charge for 40 research jobs, over a bus that drops 1
   billing dedupes by message id: 40 jobs, 40 answered, 40 charges for 40 jobs (sends 107, dropped 15, duplicated 8)
 ```
 
-Resending made sure every job got an answer. Without deduplication, 13 jobs were charged twice: some because the network duplicated the request, some because billing charged, the reply was lost, and the planner resent. Billing had no way to know the second request was the same as the first, except by its id.
+Resending got every job an answer. But without deduplication, 13 jobs were charged twice. There were two causes:
+
+- The network duplicated the request.
+- Billing charged, the reply was lost, and the planner resent.
+
+Billing had no way to tell the second request was the same as the first, except by its id.
 
 ### Step 3: backpressure
 
@@ -104,7 +121,11 @@ A burst of 30 messages arrives while the consumer is busy:
   bounded (5), producer waits : accepted 30, rejected  0, processed 30, peak mailbox depth  5, producer had to wait
 ```
 
-An unbounded mailbox accepts everything, and in a long-running system that's how memory and latency grow until something falls over. A bounded mailbox forces a choice: reject (and the producer must handle the rejection), or make the producer wait, which slows it to the consumer's pace. For agents, waiting is usually right for internal work, and rejecting with a "try later" is right at the edge, where users or other systems call in.
+| Policy | What happens | Use it for |
+|--------|--------------|-----------|
+| Unbounded | Accepts everything. Memory and latency grow until something falls over | Almost never |
+| Bounded, reject | The producer must handle the rejection | The edge, where users or other systems call in ("try later") |
+| Bounded, producer waits | The producer slows to the consumer's pace | Internal work between agents |
 
 ### Step 4: dead letters
 
@@ -115,7 +136,9 @@ An unbounded mailbox accepts everything, and in a long-running system that's how
   dead letter: summarise to translator: no such recipient
 ```
 
-The garbage message failed three times and was set aside, and the normal message behind it still got processed. Without a dead-letter queue, a poison message either blocks its mailbox forever or disappears without a trace.
+The garbage message failed three times and was set aside. The normal message behind it still got processed.
+
+Without a dead-letter queue, a poison message either blocks its mailbox forever or disappears without a trace.
 
 ### Run the tests
 
@@ -132,11 +155,17 @@ python3 -m unittest -v
 | Message brokers (RabbitMQ, SQS, Kafka, NATS) | Durable queues with acks, redelivery, dead-letter queues, consumer limits |
 | Agent frameworks' event-driven runtimes | Agents subscribing to topics and publishing messages (for example AutoGen's actor-based core) |
 
-Brokers give you durable mailboxes and redelivery for free. They don't give you idempotent handlers: that's always your code.
+Brokers give you durable mailboxes and redelivery for free. They don't give you idempotent handlers. That's always your code.
 
 ## Ship It
 
-`outputs/skill-agent-messaging-reliability.md` is a skill for making message-passing agents reliable: envelope fields, correlation, timeouts and resend policy, idempotency keys and where to store them, mailbox bounds and backpressure policy per edge, and dead-letter handling with alerting.
+`outputs/skill-agent-messaging-reliability.md` is a skill for making message-passing agents reliable. It covers:
+
+- envelope fields and correlation
+- timeouts and resend policy
+- idempotency keys and where to store them
+- mailbox bounds and backpressure policy per edge
+- dead-letter handling with alerting
 
 ## Exercises
 

@@ -16,9 +16,20 @@
 
 ## The Problem
 
-A single agent with a long task does everything in sequence, in one ever-growing context window. Ask it to research two frameworks, compare them, and list the risks, and you get three jobs in one transcript. The early research crowds out room for the analysis, and nothing runs in parallel.
+A single agent with a long task does everything in sequence, in one ever-growing context window.
 
-The obvious fix is several agents. But "several agents" without structure becomes a group chat: agents talk past each other, repeat work, and burn tokens. You need a shape. The most reliable one is a **manager who plans and delegates, specialists who work independently, and an editor who merges the results.**
+Ask it to research two frameworks, compare them, and list the risks. You get three jobs in one transcript:
+
+- The early research crowds out room for the analysis.
+- Nothing runs in parallel.
+
+The obvious fix is several agents. But "several agents" without structure becomes a group chat. Agents talk past each other, repeat work and burn tokens.
+
+You need a shape. The most reliable one has three roles:
+
+1. A **manager** who plans and delegates.
+2. **Specialists** who work independently.
+3. An **editor** who merges the results.
 
 ## The Concept
 
@@ -32,25 +43,40 @@ The obvious fix is several agents. But "several agents" without structure become
 | **Work** | Workers, in parallel | One subtask each, in a fresh context | Findings |
 | **Synthesize** | Synthesizer | Task + every worker's findings (and failures) | The final answer |
 
-Workers don't talk to each other. That's the point: each gets a small, focused context, and they can run at the same time.
+Workers don't talk to each other. That's the point. Each gets a small, focused context, and they can run at the same time.
 
 ### The plan is a contract
 
-The orchestrator's output is parsed by code, so it must be structured and **validated**:
+Code parses the orchestrator's output, so it must be structured and **validated**:
 
-- JSON only, with `{"subtasks": [{"role": ..., "task": ...}]}`
+- JSON only, shaped like `{"subtasks": [{"role": ..., "task": ...}]}`
 - every role comes from a fixed list (`researcher`, `analyst`, `critic`)
 - between 1 and `max_workers` subtasks
 
-When validation fails, the *reason* goes back to the orchestrator as feedback for one retry ("unknown role 'poet'"). If that fails too, degrade gracefully to a single worker. A bad plan should never crash the run.
+What happens when validation fails:
+
+1. The *reason* goes back to the orchestrator as feedback for one retry ("unknown role 'poet'").
+2. If that fails too, degrade gracefully to a single worker.
+
+A bad plan should never crash the run.
 
 ### Failures are findings
 
-A worker can crash, time out, or return garbage. The orchestrator records the error and passes it to the synthesizer as `FAILED: …`. A good synthesizer then says what's missing instead of quietly pretending the analysis happened.
+A worker can crash, time out, or return garbage.
+
+- The orchestrator records the error and passes it to the synthesizer as `FAILED: …`.
+- A good synthesizer then says what's missing. It doesn't quietly pretend the analysis happened.
 
 ### Coordination has a price
 
-A single call costs 1 model call. Orchestrator–worker with 3 workers costs **5**: plan + 3 workers + synthesis. Each worker also re-reads instructions, and the synthesizer re-reads everything. Use the pattern when subtasks are genuinely independent and parallel speed or focused context pays for the overhead. Otherwise, one good agent wins.
+A single call costs 1 model call. Orchestrator–worker with 3 workers costs **5**: plan + 3 workers + synthesis. Each worker also re-reads instructions, and the synthesizer re-reads everything.
+
+Use the pattern when both of these hold:
+
+- the subtasks are genuinely independent
+- parallel speed or focused context pays for the overhead
+
+Otherwise, one good agent wins.
 
 ## Build It
 
@@ -61,7 +87,11 @@ python3 main.py
 
 ### Step 1: Parse and validate the plan
 
-`parse_plan` finds the JSON object even when the model wraps it in prose ("Here is the plan: {…}"), checks every role and task, and raises `PlanError` with a reason precise enough to send back to the model.
+`parse_plan` does three things:
+
+1. It finds the JSON object even when the model wraps it in prose ("Here is the plan: {…}").
+2. It checks every role and task.
+3. It raises `PlanError` with a reason precise enough to send back to the model.
 
 ### Step 2: Orchestrate
 
@@ -77,7 +107,8 @@ with ThreadPoolExecutor(max_workers=max_workers) as pool:   # 2. fan out
 answer = call(SYNTHESIZER, f"Task: {task}\n\nFindings:\n{findings}")   # 3. fan in
 ```
 
-`work()` wraps each worker in `try/except` and returns a `WorkerResult` with either `output` or `error`. Results stay in plan order so the synthesizer reads them in the sequence the orchestrator intended.
+- `work()` wraps each worker in `try/except` and returns a `WorkerResult` with either `output` or `error`.
+- Results stay in plan order, so the synthesizer reads them in the sequence the orchestrator intended.
 
 ### Step 3: Count the cost
 
@@ -107,7 +138,7 @@ cost: 5 model calls, ~4151 tokens (1 plan + 3 workers + 1 synthesis)
 Three lessons are in that output:
 
 1. **"Parallel" depended on the server.** Ollama processed the three workers one at a time on this machine, so the queued analyst blew through its timeout. Parallelism is a property of your inference backend, not your thread pool.
-2. **Isolation worked.** The run still finished, and the synthesizer's answer said the analyst had timed out and that more research was needed. That's honest degradation.
+2. **Isolation worked.** The run still finished. The synthesizer's answer said the analyst had timed out and that more research was needed. That's honest degradation.
 3. **The cost was real.** About 4,150 tokens, against a few hundred for one direct question. The small model's answer was also vaguer than the scripted one. More agents did not mean a better answer.
 
 ### Run the tests
@@ -116,7 +147,15 @@ Three lessons are in that output:
 python3 -m unittest -v test_main
 ```
 
-Seven tests cover JSON-in-prose, every plan rejection reason, the plan size limit, the full run, an isolated worker failure (and that the synthesizer is told), repair-then-fallback, and real parallelism with order preserved.
+Seven tests cover:
+
+- JSON-in-prose
+- every plan rejection reason
+- the plan size limit
+- the full run
+- an isolated worker failure (and that the synthesizer is told)
+- repair-then-fallback
+- real parallelism with order preserved
 
 ## Use It
 
@@ -131,7 +170,7 @@ Anthropic's multi-agent research system uses this shape. Their write-up reports 
 
 ## Ship It
 
-`outputs/skill-orchestrator-worker.md` is a skill that helps your coding agent decide *whether* a task needs orchestrator–worker, then scaffold it with a validated plan, isolated workers, and cost accounting.
+`outputs/skill-orchestrator-worker.md` is a skill that helps your coding agent decide *whether* a task needs orchestrator–worker. It then scaffolds the pattern with a validated plan, isolated workers, and cost accounting.
 
 ## Exercises
 

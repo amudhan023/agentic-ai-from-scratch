@@ -16,9 +16,18 @@
 
 ## The Problem
 
-An orchestrator (Lesson 2) has to know the plan up front: who does what, in which order. That's fine for "research these three vendors". It's awkward for an investigation, where nobody knows in advance what will turn up. Logs show pool exhaustion, which suggests a hypothesis, which needs a test, whose result might call for a deploy check that wasn't on anyone's plan.
+An orchestrator (Lesson 2) has to know the plan up front: who does what, in which order. That works for "research these three vendors". It's awkward for an investigation, where nobody knows in advance what will turn up.
 
-You could write that as a growing chain of handoffs, or a supervisor that re-plans after every result. Or you could do what incident rooms do: put everything on one shared board, and let each specialist step in when they see something in their area. The last option is a pattern from 1970s AI research (the Hearsay-II speech system), and it fits agents surprisingly well.
+Here is how an incident can unfold:
+
+1. Logs show pool exhaustion.
+2. That suggests a hypothesis.
+3. The hypothesis needs a test.
+4. The test result calls for a deploy check that nobody planned.
+
+You could model this as a growing chain of handoffs, or as a supervisor that re-plans after every result. Or you can do what incident rooms do. Put everything on one shared board, and let each specialist step in when they see something in their area.
+
+This is an old idea. It comes from 1970s AI research (the Hearsay-II speech system), and it fits agents surprisingly well.
 
 ## The Concept
 
@@ -31,9 +40,31 @@ You could write that as a growing chain of handoffs, or a supervisor that re-pla
 | Control loop | Picks which triggered agent runs next (here: a fixed priority order), and decides when to stop |
 | Provenance | Every entry lists the entries it was derived from, so any conclusion can be traced back |
 
-**Compared with an orchestrator:** no one holds the plan, agents don't call each other, and a new agent plugs in by watching the board. The costs: you have to design entry types carefully (they're the interface between agents), the order of work is harder to predict, and termination isn't automatic. A loop with no stop condition will happily keep posting.
+### Blackboard versus orchestrator
 
-**Concurrent writes.** If two agents read an entry, both change it, and both write it back, the second write silently erases the first: a lost update. Versioned writes fix it: each write states the version it read, and fails if the entry has moved on. The loser re-reads and retries.
+| | Orchestrator | Blackboard |
+|---|---|---|
+| Who holds the plan | The orchestrator | Nobody |
+| How agents connect | The orchestrator calls them | They watch the board |
+| Adding an agent | Change the plan | Plug it in with a trigger |
+| Predictability | High | Lower |
+| Stopping | Built in (the plan ends) | You must design it |
+
+The costs are real:
+
+- You have to design entry types carefully. They are the interface between agents.
+- The order of work is harder to predict.
+- Termination isn't automatic. A loop with no stop condition will happily keep posting.
+
+### Concurrent writes
+
+Two agents can read the same entry, change it, and write it back. The second write then silently erases the first. This is a **lost update**.
+
+Versioned writes fix it:
+
+1. Each write states the version it read.
+2. The write fails if the entry has moved on.
+3. The loser re-reads and retries.
 
 ## Build It
 
@@ -42,7 +73,7 @@ cd code
 python3 main.py
 ```
 
-The agents are scripted functions so the run is deterministic. In a real system each would be a model call or a tool-using agent. The board, triggers, loop, provenance and versioning work the same either way.
+The agents are scripted functions, so the run is deterministic. In a real system each would be a model call or a tool-using agent. The board, triggers, loop, provenance and versioning work the same either way.
 
 ### Step 1: the board
 
@@ -71,7 +102,11 @@ def tester(bb):
         return act
 ```
 
-Returning `None` means "nothing for me here". The decider only fires when every hypothesis has been tested, and picks the supported hypothesis that no other supported hypothesis explains: the cause behind the cause.
+How to read it:
+
+- Returning `None` means "nothing for me here".
+- The decider fires only when every hypothesis has been tested.
+- It picks the supported hypothesis that no other supported hypothesis explains: the cause behind the cause.
 
 ### Step 3: run the loop
 
@@ -86,7 +121,10 @@ Incident: checkout is slow. Sources: log_reader, metrics_agent, hypothesizer, te
   conclusion: database connection pool exhausted
 ```
 
-Nobody wrote "read logs, then metrics, then hypothesise". The hypothesizer ran when there were symptoms; the tester ran while there were untested hypotheses.
+Nobody wrote "read logs, then metrics, then hypothesise". The order came from the board:
+
+- The hypothesizer ran once there were symptoms.
+- The tester ran while there were untested hypotheses.
 
 ### Step 4: add a specialist
 
@@ -103,7 +141,15 @@ Add one source (deploy_watcher). Nothing else changes.
   conclusion: bad deploy v3.18 leaks connections
 ```
 
-The first run's answer, "pool exhausted", was true but shallow: it's a symptom. With a deploy on the board, the hypothesizer could propose a deeper cause, the tester confirmed it, and the decider chose it because it explains the pool exhaustion. No other agent's code changed. That's the blackboard's main selling point.
+The first run's answer, "pool exhausted", was true but shallow. It's a symptom.
+
+With a deploy on the board:
+
+1. The hypothesizer could propose a deeper cause.
+2. The tester confirmed it.
+3. The decider chose it, because it explains the pool exhaustion.
+
+No other agent's code changed. That's the blackboard's main selling point.
 
 ### Step 5: why do we believe it?
 
@@ -129,7 +175,10 @@ Two testers add a note to the same hypothesis at the same time
   versioned writes: notes kept ['a', 'b'], conflicts retried: 1
 ```
 
-Both testers read version 1. With blind writes, tester b's write replaced tester a's note. With versioned writes, b's write failed with a conflict, b re-read version 2 and added its note to it.
+Both testers read version 1. Here is what happened next:
+
+- **Blind writes:** tester b's write replaced tester a's note.
+- **Versioned writes:** b's write failed with a conflict. b re-read version 2 and added its note to it.
 
 ### Run the tests
 
@@ -148,7 +197,14 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-blackboard-design.md` is a skill for building a blackboard system: entry types as the contract between agents, provenance on every entry, triggers that can't fire forever, a control loop with stop conditions, versioned writes, and a review of who can write what.
+`outputs/skill-blackboard-design.md` is a skill for building a blackboard system. It covers:
+
+- entry types as the contract between agents
+- provenance on every entry
+- triggers that can't fire forever
+- a control loop with stop conditions
+- versioned writes
+- a review of who can write what
 
 ## Exercises
 
