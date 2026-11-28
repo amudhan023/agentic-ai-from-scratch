@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Lesson 7 checked the answer. That catches a changed number, but if retrieval returned the wrong documents, the best a checked answer can be is "I couldn't verify that". The cheaper place to catch the problem is one step earlier: look at what came back *before* generating.
+Lesson 7 checked the answer. That catches a changed number. But if retrieval returned the wrong documents, the best a checked answer can say is "I couldn't verify that". The cheaper place to catch the problem is one step earlier: look at what came back *before* you generate.
 
 Plain RAG never looks. It sends whatever ranked first to the model:
 
@@ -27,7 +27,7 @@ Plain RAG never looks. It sends whatever ranked first to the model:
 | Which port is the VPN on? | The leave policy; the answer is in the IT wiki, a different source |
 | What is the parental leave policy? | The annual leave policy; parental leave isn't documented anywhere |
 
-Each needs a different correction. Corrective RAG (CRAG; Yan et al., 2024) adds a lightweight retrieval evaluator and a set of actions triggered by its verdict.
+Each case needs a different fix. Corrective RAG (CRAG; Yan et al., 2024) adds a lightweight retrieval evaluator and a set of actions triggered by its verdict.
 
 ## The Concept
 
@@ -39,7 +39,7 @@ Each needs a different correction. Corrective RAG (CRAG; Yan et al., 2024) adds 
 | **Ambiguous** | Between 40% and 60% | Refine what you have, and also search again |
 | **Incorrect** | Below 40% | Discard it; rewrite the query and search again; then try the next source |
 
-The evaluator here is term coverage, a cheap stand-in. CRAG trains a small model for it; a reranker (Lesson 4) or a model-as-judge also works. What matters is that it produces a verdict that code can branch on.
+The evaluator here is term coverage, a cheap stand-in. CRAG trains a small model for this job. A reranker (Lesson 4) or a model-as-judge also works. What matters is that it produces a verdict that code can branch on.
 
 ### Knowledge refinement
 
@@ -47,9 +47,9 @@ Retrieved chunks contain more than the answer. Refinement cleans them before the
 
 1. If a chunk is marked `superseded` and a current one is also present, drop the superseded one.
 2. Split chunks into sentences ("knowledge strips" in CRAG).
-3. Keep strips that are about the question.
+3. Keep the strips that are about the question.
 
-Less text in the prompt means fewer distractors for the model and less to verify afterwards.
+Less text in the prompt means fewer distractors for the model, and less to verify afterwards.
 
 ### Budgets and the exit
 
@@ -108,24 +108,36 @@ Q: What is the parental leave policy?
   corrective: not found, right   plain RAG top chunk: wrong ([hb-leave] Full-time employees get 25 days o...)
 ```
 
-Plain RAG's top chunk is right once out of five. Corrective RAG ends right five times out of five, and each case shows one action:
+Plain RAG's top chunk is right once out of five. Corrective RAG ends right five times out of five. Each case shows one action:
 
-- **Refund:** graded correct; refinement dropped the superseded 2024 policy because the 2026 one was also retrieved.
-- **Fast option:** graded incorrect; one rewrite (a hand-written stand-in, `REWRITES`; live mode asks a model) fixed it, and refinement kept only the two delivery sentences.
-- **VPN:** incorrect in the handbook even after a rewrite; the IT wiki had it. Note the wasted rewrite: the question was fine, it was in the wrong source. Routing by topic would save that call (Exercise 2).
-- **Parental leave:** "leave" matches the annual leave policy, so it covers one of three terms (0.33). In the first version of this lesson the lower threshold was 0.3, which graded it *ambiguous*, and the loop answered a parental-leave question with the annual-leave policy. Raising the lower threshold to 0.4 made it *incorrect* everywhere, and the loop now ends with "not found". Set thresholds from questions like this one, not from the easy ones.
+- **Refund.** Graded correct. Refinement dropped the superseded 2024 policy, because the 2026 one was also retrieved.
+- **Fast option.** Graded incorrect. One rewrite fixed it, and refinement kept only the two delivery sentences. The rewrite is a hand-written stand-in (`REWRITES`). Live mode asks a model.
+- **VPN.** Incorrect in the handbook, even after a rewrite. The IT wiki had the answer. Note the wasted rewrite: the question was fine, it was just in the wrong source. Routing by topic would save that call (Exercise 2).
+- **Parental leave.** "Leave" matches the annual leave policy, so it covers one of three terms (0.33). In the first version of this lesson the lower threshold was 0.3. That graded it *ambiguous*, and the loop answered a parental-leave question with the annual-leave policy. Raising the lower threshold to 0.4 made it *incorrect* everywhere, and the loop now ends with "not found". Set thresholds from questions like this one, not from the easy ones.
 
 ### Step 1: `relevance()` and `grade()`
 
-`relevance()` is the fraction of the question's (stemmed, non-stop-word) terms that appear in a text. `grade()` takes the best chunk's relevance and applies the two thresholds. The tests pin both thresholds.
+`relevance()` is the fraction of the question's terms that appear in a text. The terms are stemmed, and stop words are removed.
+
+`grade()` takes the best chunk's relevance and applies the two thresholds. The tests pin both thresholds.
 
 ### Step 2: `refine()`
 
-Drops superseded chunks only when a current one is present (if the superseded one is all you have, say so in the answer rather than hide it), splits into sentences, and keeps those with relevance of at least 0.5.
+1. Drops superseded chunks, but only when a current one is present. If the superseded chunk is all you have, say so in the answer instead of hiding it.
+2. Splits the rest into sentences.
+3. Keeps sentences with relevance of at least 0.5.
 
 ### Step 3: `corrective_rag()`
 
-For each source in order: search, grade, refine if usable, stop if correct, rewrite and retry within the budget, then move on. Every step goes into `log`, which is what you'll read when a user asks "why did it say that?"
+For each source in order:
+
+1. Search and grade.
+2. If the result is usable, refine it.
+3. If it is correct, stop.
+4. Otherwise rewrite and retry, within the budget.
+5. Then move on to the next source.
+
+Every step goes into `log`. That log is what you read when a user asks "why did it say that?"
 
 ### Step 4: With a real model rewriting
 
@@ -135,7 +147,10 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-Only the rewrites change. Does the model's rewrite of "fast option" contain words the handbook uses? For the parental leave question, does a model rewrite drift toward something the corpus *does* contain ("leave policy"), and does the grader still refuse it?
+Only the rewrites change. Check two things:
+
+1. Does the model's rewrite of "fast option" contain words the handbook uses?
+2. For the parental leave question, does the rewrite drift toward something the corpus *does* contain ("leave policy")? If it does, does the grader still refuse it?
 
 ### Run the tests
 
@@ -143,7 +158,15 @@ Only the rewrites change. Does the model's rewrite of "fast option" contain word
 python3 -m unittest -v test_main
 ```
 
-Nine tests: term extraction, relevance, both thresholds, refinement in three situations, every case ending right while plain RAG is right once, the fallback being logged, and the rewrite budget.
+There are nine tests:
+
+- term extraction
+- relevance
+- both thresholds
+- refinement in three situations
+- every case ending right, while plain RAG is right once
+- the fallback being logged
+- the rewrite budget
 
 ## Use It
 
@@ -154,11 +177,18 @@ Nine tests: term extraction, relevance, both thresholds, refinement in three sit
 | LlamaIndex | `CorrectiveRAGPack`; retriever routers across sources |
 | Search APIs | Tavily, Brave, Bing as a fallback source (with your own trust rules for web text) |
 
-A fallback to the web brings in untrusted text (Phase 4 · Lesson 11). Label its source in the answer, and never let it override your own documents silently.
+A fallback to the web brings in untrusted text (Phase 4 · Lesson 11). Label its source in the answer. Never let it silently override your own documents.
 
 ## Ship It
 
-`outputs/skill-corrective-rag.md` is a skill that adds a corrective loop in front of generation: a retrieval evaluator with thresholds set from hard cases, refinement, a rewrite budget, an ordered list of sources, a "not found" exit, and an action log.
+`outputs/skill-corrective-rag.md` is a skill that adds a corrective loop in front of generation. It covers:
+
+- a retrieval evaluator with thresholds set from hard cases
+- refinement
+- a rewrite budget
+- an ordered list of sources
+- a "not found" exit
+- an action log
 
 ## Exercises
 

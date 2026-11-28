@@ -18,9 +18,16 @@
 
 Lessons 5 to 8 built memory out of databases: vectors, facts, episodes. They work, and they are invisible. You can't open them in an editor, review them in a pull request, or fix a wrong fact by hand without writing code.
 
-Meanwhile the most widely used agent memory in practice is a file. Claude Code reads `CLAUDE.md` at the start of every session. Codex and many other tools read `AGENTS.md` (this repository has one). Long-running agents keep a `progress.md` or a TODO list and re-read it after compaction (Lesson 9). Anthropic's memory tool gives Claude a `/memories` directory with file commands. Files are readable, diffable, editable by people and models alike, and every model already knows how to work with them.
+Meanwhile the most widely used agent memory in practice is a file:
 
-Giving a model file tools is also how you give it a way to overwrite `~/.ssh/authorized_keys`. The tools must be designed for that.
+- Claude Code reads `CLAUDE.md` at the start of every session.
+- Codex and many other tools read `AGENTS.md` (this repository has one).
+- Long-running agents keep a `progress.md` or a TODO list and re-read it after compaction (Lesson 9).
+- Anthropic's memory tool gives Claude a `/memories` directory with file commands.
+
+Files are readable, diffable and editable by people and models alike. Every model already knows how to work with them.
+
+But giving a model file tools is also how you give it a way to overwrite `~/.ssh/authorized_keys`. The tools must be designed for that.
 
 ## The Concept
 
@@ -33,7 +40,7 @@ Giving a model file tools is also how you give it a way to overwrite `~/.ssh/aut
 | `decisions.md` | Decisions and why | When needed |
 | Topic files | Anything else worth keeping | When needed |
 
-The index is progressive disclosure again (Lesson 7): the model always sees what exists, and reads the details only when a task needs them.
+The index is progressive disclosure again (Lesson 7). The model always sees what exists, and reads the details only when a task needs them.
 
 ### The tools
 
@@ -45,7 +52,7 @@ The index is progressive disclosure again (Lesson 7): the model always sees what
 | `insert` | path, line, text | After line `line` (0 = top) |
 | `delete` | path | Never the root |
 
-`str_replace` with "exactly once" is the same design Claude Code and Anthropic's text editor tool use. It forces the model to quote enough context, and it makes an edit to the wrong place fail loudly instead of silently.
+`str_replace` with "exactly once" is the same design Claude Code and Anthropic's text editor tool use. It forces the model to quote enough context. And it makes an edit to the wrong place fail loudly instead of silently.
 
 ### The defences
 
@@ -92,21 +99,43 @@ session 2:
   final: Resumed from memory: fixing dates.py:88 with date.fromisoformat next, then running the tests. progress.md is updated.
 ```
 
-Both sessions are scripted, but session 2's second step is not fixed: `resume()` reads the `progress.md` the tool returned and acts on its "Next" section. Delete that line from session 1's file and session 2 asks what to work on instead. The two failures in session 2 are on purpose: a vague edit (`"- "` appears four times) and a path outside the directory. Both come back as error strings, and the loop carries on.
+Both sessions are scripted, but session 2's second step is not fixed. `resume()` reads the `progress.md` the tool returned and acts on its "Next" section. Delete that line from session 1's file and session 2 asks what to work on instead.
 
-The demo ends by printing `progress.md`: the "Fix dates.py:88" item has moved from "Next" to "In progress (session 2)". Session 2 knew nothing about the bug except what session 1 wrote down.
+The two failures in session 2 are on purpose: a vague edit (`"- "` appears four times) and a path outside the directory. Both come back as error strings, and the loop carries on.
+
+The demo ends by printing `progress.md`. The "Fix dates.py:88" item has moved from "Next" to "In progress (session 2)". Session 2 knew nothing about the bug except what session 1 wrote down.
 
 ### Step 1: `resolve()`
 
-Strips an optional `/memories` prefix, rejects other absolute paths, joins with the root, and calls `Path.resolve()`, which follows symlinks and removes `..`. Then it checks that the result *is* the root or has the root among its parents. Checking the string for `..` instead would miss symlinks and odd encodings; resolve, then compare.
+It does five things:
+
+1. Strips an optional `/memories` prefix.
+2. Rejects other absolute paths.
+3. Joins the path with the root.
+4. Calls `Path.resolve()`, which follows symlinks and removes `..`.
+5. Checks that the result *is* the root, or has the root among its parents.
+
+Checking the string for `..` instead would miss symlinks and odd encodings. Resolve first, then compare.
 
 ### Step 2: The tools
 
-Each tool is a few lines. `check_size()` runs before every write, counting the file's new size and the directory's total (minus the old version of the file, so overwriting with something shorter always works). `call()` dispatches by name and turns `ValueError`, `TypeError` (missing arguments) and `OSError` into `error: ...` strings.
+Each tool is a few lines.
+
+`check_size()` runs before every write. It counts the file's new size and the directory's total, minus the old version of the file. So overwriting with something shorter always works.
+
+`call()` dispatches by name. It turns `ValueError`, `TypeError` (missing arguments) and `OSError` into `error: ...` strings.
 
 ### Step 3: The index in the prompt
 
-`index_text()` returns the first 40 lines of `MEMORY.md`, with a marker if there are more. The system prompt tells the agent to read what is relevant at the start, write progress before it stops, and keep the index short. That instruction is what makes the files useful. Without it, many models never look.
+`index_text()` returns the first 40 lines of `MEMORY.md`, with a marker if there are more.
+
+The system prompt tells the agent to:
+
+1. Read what is relevant at the start.
+2. Write progress before it stops.
+3. Keep the index short.
+
+That instruction is what makes the files useful. Without it, many models never look.
 
 ### Step 4: Try a real model in session 2
 
@@ -116,7 +145,13 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-Session 1 is still scripted, so the files are the same. Session 2 is a real model with the five tool schemas and the index in its prompt. Watch whether it views `progress.md` before acting, whether its `str_replace` calls quote enough context to match once, and whether it updates the file before it stops. The memory directory is printed at the end so you can open the files yourself.
+Session 1 is still scripted, so the files are the same. Session 2 is a real model with the five tool schemas and the index in its prompt. Watch for three things:
+
+1. Does it view `progress.md` before acting?
+2. Do its `str_replace` calls quote enough context to match once?
+3. Does it update the file before it stops?
+
+The memory directory is printed at the end, so you can open the files yourself.
 
 ### Run the tests
 
@@ -124,7 +159,18 @@ Session 1 is still scripted, so the files are the same. Session 2 is a real mode
 python3 -m unittest -v test_main
 ```
 
-Ten tests: four escaping paths, a symlink pointing out, file types, size caps (including overwrite), refusing to delete the root, exactly-once replacement, insert and line numbers, bad arguments as observations, index truncation, and two sessions resuming through files.
+There are ten tests:
+
+- four escaping paths
+- a symlink pointing out
+- file types
+- size caps, including overwrite
+- refusing to delete the root
+- exactly-once replacement
+- insert and line numbers
+- bad arguments as observations
+- index truncation
+- two sessions resuming through files
 
 ## Use It
 
@@ -137,7 +183,14 @@ Ten tests: four escaping paths, a symlink pointing out, file types, size caps (i
 
 ## Ship It
 
-`outputs/skill-file-memory.md` is a skill that gives an agent a safe memory directory: tool definitions, path and symlink checks, type and size limits, exactly-once edits, an index loaded into every prompt, and a two-session resume test.
+`outputs/skill-file-memory.md` is a skill that gives an agent a safe memory directory. It covers:
+
+- tool definitions
+- path and symlink checks
+- type and size limits
+- exactly-once edits
+- an index loaded into every prompt
+- a two-session resume test
 
 ## Exercises
 

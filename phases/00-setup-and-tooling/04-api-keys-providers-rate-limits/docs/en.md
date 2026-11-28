@@ -16,18 +16,20 @@
 
 ## The Problem
 
-A chatbot makes one call per user message. An agent makes 10 to 100 per task: plan, call a tool, observe, call another, retry. That volume turns rare problems into constant ones:
+A chatbot makes one call per user message. An agent makes 10 to 100 calls per task: plan, call a tool, observe, call another, retry. At that volume, rare problems become constant ones:
 
-- **429 Too Many Requests** arrives mid-task, and an agent without retries loses all its work so far.
-- **A naive retry loop** hammers the API in lockstep with every other worker and makes the 429s worse.
-- **A key ends up in a log.** Error messages, request dumps and traces love to include headers. Logs get shared, so the key gets shared.
-- **The provider is hard-coded**, so testing against a local model, or switching when one provider is down, means editing code.
+- **429 Too Many Requests** arrives in the middle of a task. An agent without retries loses all the work it has done so far.
+- **A naive retry loop** hammers the API in step with every other worker. That makes the 429s worse.
+- **A key ends up in a log.** Error messages, request dumps and traces love to include headers. Logs get shared, so the key gets shared too.
+- **The provider is hard-coded.** To test against a local model, or to switch when one provider is down, you have to edit code.
+
+This lesson fixes all four, one small piece at a time.
 
 ## The Concept
 
 ### One interface, many providers
 
-Most providers now accept the OpenAI-style request, `POST {base_url}/chat/completions`. That means switching providers is configuration, not code:
+Most providers now accept the OpenAI-style request: `POST {base_url}/chat/completions`. That means switching providers is a matter of configuration, not code:
 
 | Provider | Base URL | Key variable |
 |----------|----------|--------------|
@@ -38,9 +40,15 @@ Most providers now accept the OpenAI-style request, `POST {base_url}/chat/comple
 | Groq | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 
-The rule here: `AGENT_PROVIDER` picks one explicitly. Otherwise use the first provider whose key is set. Otherwise use local Ollama. `AGENT_MODEL` overrides the model. Default model names go stale fast, so set `AGENT_MODEL` for anything that matters.
+The selection rule has three steps:
 
-Compatibility layers cover the common path (messages, tools, streaming). Provider-specific features, like Anthropic's prompt caching or extended thinking, usually need the native API. You'll build an Anthropic-native client in Lesson 05.
+1. `AGENT_PROVIDER` picks one explicitly.
+2. Otherwise, use the first provider whose key is set.
+3. Otherwise, use local Ollama.
+
+`AGENT_MODEL` overrides the model. Default model names go stale fast, so set `AGENT_MODEL` for anything that matters.
+
+One limit to know about: compatibility layers cover the common path (messages, tools, streaming). Provider-specific features, like Anthropic's prompt caching or extended thinking, usually need the native API. You'll build an Anthropic-native client in Lesson 05.
 
 ### Keys: where they live, where they must never go
 
@@ -52,6 +60,8 @@ Compatibility layers cover the common path (messages, tools, streaming). Provide
 
 ### Retry the right errors, the right way
 
+First, decide *whether* to retry. Retrying a request that is wrong just wastes time:
+
 | Status | Meaning | Retry? |
 |--------|---------|--------|
 | 400, 404 | Your request is wrong | No. Fix it |
@@ -59,15 +69,17 @@ Compatibility layers cover the common path (messages, tools, streaming). Provide
 | 408, 409, 429 | Timeout, conflict, rate limited | Yes |
 | 500, 502, 503, 504, 529 | Server-side trouble or overload | Yes |
 
-**How long to wait:**
+Then decide *how long to wait*:
 
 1. If the response has `Retry-After`, wait exactly that long.
-2. Otherwise use **exponential backoff with full jitter**: a random delay between 0 and `min(cap, base × 2^attempt)`. The randomness stops a fleet of workers from retrying in lockstep (the "thundering herd").
+2. Otherwise use **exponential backoff with full jitter**. That means a random delay between 0 and `min(cap, base × 2^attempt)`. The randomness stops a fleet of workers from retrying at the same moment (the "thundering herd").
 3. Give up after a few attempts, and surface the error.
 
 ### Don't hit the limit in the first place
 
-A **token bucket** holds up to N tokens and refills at N per period. Each request takes one token, and waits if none are left. It allows short bursts and then settles to the steady rate, which is the same shape providers use to enforce limits.
+A **token bucket** holds up to N tokens and refills at N per period. Each request takes one token. If none are left, the request waits.
+
+This allows short bursts, then settles to a steady rate. It is the same shape providers use to enforce their limits, so your client stays just under theirs.
 
 ## Build It
 
@@ -85,15 +97,22 @@ env keys ['AGENT_MODEL', 'AGENT_PROVIDER', 'ANTHROPIC_API_KEY']
                                       -> ResolvedProvider(anthropic, model=claude-sonnet-5-5, key=sk-…yyyy)
 ```
 
-Note the custom `__repr__`. Dataclasses print every field by default, so one `print(config)` in a debug session would leak the key. This one masks it.
+Each line shows a different environment and the provider it picked. With no keys, you get Ollama. With only a Groq key, you get Groq. With explicit settings, you get what you asked for.
+
+Look at the custom `__repr__`. Dataclasses print every field by default, so one `print(config)` in a debug session would leak the key. This one masks it.
 
 ### Step 2: Load `.env` safely
 
-`load_dotenv` handles comments, `export`, quotes and inline comments, and never overrides a variable that's already set in the real environment. Before reading, it asks git: `git check-ignore -q .env`. If git would commit the file, it raises `PermissionError` and tells you to add `.env` to `.gitignore`. The cheapest key-leak prevention there is.
+`load_dotenv` handles comments, `export`, quotes and inline comments. It never overrides a variable that is already set in the real environment.
+
+Before it reads anything, it asks git: `git check-ignore -q .env`. If git would commit the file, it raises `PermissionError` and tells you to add `.env` to `.gitignore`. This is the cheapest key-leak prevention there is.
 
 ### Step 3: Redact
 
-`redact()` replaces known secret values, plus anything shaped like a provider key (`sk-…`, `sk-ant-…`, `gsk_…`, `AIza…`), with a masked form:
+`redact()` replaces two kinds of text with a masked form:
+
+- known secret values
+- anything shaped like a provider key (`sk-…`, `sk-ant-…`, `gsk_…`, `AIza…`)
 
 ```text
 redacted: POST /v1/chat/completions failed, headers={'Authorization': 'Bearer sk-…C3d4'}
@@ -109,7 +128,7 @@ t= 2.00s  503: overloaded  -> retry 2 in 0.32s
 t= 2.32s  200 OK: hello
 ```
 
-The first wait is exactly the server's `Retry-After`. The second is a jittered backoff. A `401` raises immediately with zero retries.
+The first wait is exactly the server's `Retry-After`. The second is a jittered backoff. A `401` raises immediately, with zero retries.
 
 ### Step 5: Token bucket
 
@@ -118,9 +137,9 @@ The first wait is exactly the server's `Retry-After`. The second is a jittered b
 call start times: 0s, 0s, 0s, 0s, 0s, 2s, 4s, 6s, 8s, 10s, 12s, 14s
 ```
 
-Five calls burst through, then one every 2 seconds. That's exactly the 5-per-10s rate.
+Five calls burst through at once. After that, one call goes every 2 seconds. That is exactly the 5-per-10s rate.
 
-The whole demo runs on a virtual `Clock`, so 14 seconds of waiting happens instantly and the tests can assert exact times. In production, pass `time.monotonic` and `time.sleep`.
+The whole demo runs on a virtual `Clock`, so 14 seconds of waiting happens instantly, and the tests can assert exact times. In production, pass `time.monotonic` and `time.sleep` instead.
 
 ### Run the tests
 
@@ -128,18 +147,26 @@ The whole demo runs on a virtual `Clock`, so 14 seconds of waiting happens insta
 python3 -m unittest -v test_main
 ```
 
-The 15 tests include one that creates a real temporary git repo and proves `.env` is refused until it's ignored.
+The 15 tests include one that creates a real temporary git repo. It proves that `.env` is refused until it is ignored.
 
 ## Use It
 
-- The **OpenAI** and **Anthropic** Python SDKs retry 408/409/429/5xx automatically (2 retries by default, `max_retries=` to change) and honor `Retry-After`.
-- **tenacity** is the standard Python library for retry policies; **p-retry** fills that role in TypeScript.
+In real projects, you will often reach for these instead of writing the code yourself:
+
+- The **OpenAI** and **Anthropic** Python SDKs retry 408/409/429/5xx automatically. The default is 2 retries (change it with `max_retries=`), and they honor `Retry-After`.
+- **tenacity** is the standard Python library for retry policies. **p-retry** fills that role in TypeScript.
 - **LiteLLM** and **OpenRouter** put one OpenAI-compatible API in front of many providers, with fallbacks between them.
 - **python-dotenv** and **direnv** load `.env` files. Pair them with **gitleaks** or GitHub secret scanning.
 
 ## Ship It
 
-`outputs/skill-provider-hygiene.md` is a skill that audits an agent codebase for hard-coded keys, unsafe `.env` handling, unredacted logs, retry loops that retry 401s, and missing rate limiting, and fixes them.
+`outputs/skill-provider-hygiene.md` is a skill that audits an agent codebase for these problems, and fixes them:
+
+- hard-coded keys
+- unsafe `.env` handling
+- unredacted logs
+- retry loops that retry 401s
+- missing rate limiting
 
 ## Exercises
 

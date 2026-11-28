@@ -16,11 +16,17 @@
 
 ## The Problem
 
-"What's the weather in Pune, Oslo and Lima?" needs three lookups. If each takes 300 ms and you run them one after another, the user waits almost a second before the model even starts answering. Run them together and it's 300 ms.
+"What's the weather in Pune, Oslo and Lima?" needs three lookups. If each takes 300 ms and you run them one after another, the user waits almost a second before the model even starts answering. Run them together and it takes 300 ms.
 
-APIs support this: a single assistant message can contain several `tool_calls`, each with its own id. Your loop has to run them, keep the results apart, and send every result back under the right id. And it has to be careful: running "send email" and "update record" in parallel can do them in the wrong order.
+APIs support this. One assistant message can hold several `tool_calls`, each with its own id. Your loop must:
 
-There's also a surprise from the live run: the model doesn't always split work into parallel calls in the first place.
+1. Run them.
+2. Keep the results apart.
+3. Send every result back under the right id.
+
+It must also be careful. If you run "send email" and "update record" in parallel, they may happen in the wrong order.
+
+There is one more surprise from the live run: the model doesn't always split the work into parallel calls in the first place.
 
 ## The Concept
 
@@ -33,15 +39,15 @@ There's also a surprise from the live run: the model doesn't always split work i
 | Several writes | One at a time, in the model's order |
 | A call that needs another call's result | Not in the same turn: the model must wait for the first result |
 
-APIs only put calls in the same turn when the model thinks they're independent. The model can't use one call's result in another call's arguments before it has seen it.
+The model only puts calls in one turn when it thinks they are independent. It can't use one call's result in another call's arguments before it has seen that result.
 
 ### Results must match ids
 
-Each `tool` message carries the `tool_call_id` of the call it answers. Return them in the order the model asked, even if they finished in a different order. Some providers reject a turn where any call is missing a result.
+Each `tool` message carries the `tool_call_id` of the call it answers. Return the results in the order the model asked, even if they finished in a different order. Some providers reject a turn if any call has no result.
 
 ### Fan-out
 
-If a tool takes one city but the model sends `city: "['Pune', 'Oslo', 'Lima']"`, the intent is clear: run the tool once per city. Splitting such a call into parallel sub-calls and joining their results under the original id is a lossless repair (Phase 3 · Lesson 5), as long as the tool has no side effects.
+Say a tool takes one city, but the model sends `city: "['Pune', 'Oslo', 'Lima']"`. The intent is clear: run the tool once per city. Splitting such a call into parallel sub-calls, and joining the results under the original id, is a lossless repair (Phase 3 · Lesson 5). It is only safe when the tool has no side effects.
 
 ## Build It
 
@@ -68,15 +74,22 @@ one call with a list crammed into 'city' -> fan-out to 3 parallel calls in 0.31s
 
 ### Step 1: `run_one`
 
-Runs a single call and *always* returns a `tool` message: the result, or `error: …` on any exception. That's what makes failures independent: Atlantis fails, and the other six calls are unaffected.
+It runs a single call and *always* returns a `tool` message: the result, or `error: …` on any exception. This is what makes failures independent. Atlantis fails, and the other six calls are not affected.
 
 ### Step 2: `run_parallel`
 
-Read-only calls (`parallel_safe=True`) go to a thread pool; `cf.wait(..., timeout=deadline)` bounds the whole batch, and any unfinished call gets a timeout result. Then side-effecting calls run one by one in the model's order: the ledger shows `first`, then `second`. Finally the results are put back in the order of the original calls.
+1. Read-only calls (`parallel_safe=True`) go to a thread pool. `cf.wait(..., timeout=deadline)` bounds the whole batch. Any unfinished call gets a timeout result.
+2. Side-effecting calls then run one by one, in the model's order. The ledger shows `first`, then `second`.
+3. The results are put back in the order of the original calls.
 
 ### Step 3: `run_async`
 
-The same with asyncio: blocking tools run in threads via `asyncio.to_thread`, each with `wait_for`, and `gather` returns results in input order. Use this form when your tools are async (HTTP clients like `httpx`).
+This is the same idea with asyncio:
+
+- Blocking tools run in threads via `asyncio.to_thread`, each with `wait_for`.
+- `gather` returns the results in input order.
+
+Use this form when your tools are async (HTTP clients like `httpx`).
 
 ### Step 4: What llama3.2 actually did
 
@@ -103,12 +116,14 @@ Compare the weather in Delhi and Mumbai.
   fan-out + parallel   0.31s -> ['Delhi: 23C | Mumbai: 24C']
 ```
 
-1. **When the calls were to different tools, the model made real parallel calls**, and running them together halved the time (0.60 s → 0.30 s).
-2. **When it needed the same tool several times, it never made several calls.** In three of four prompts it stuffed a Python-style list into a string argument, even though every tool description says "ONE city" or "ONE currency code".
-3. **The tools silently returned nonsense.** `get_weather` happily reported weather for a city called `['Pune', 'Oslo', 'Lima']`. No error, so nothing would warn the model or you. A tool that accepts any string has to watch for this.
-4. **Fan-out fixed all three**: one sub-call per item, run in parallel, results joined under the model's original call id, so the model gets exactly one result per call it made.
+What this shows:
 
-Fan-out only applies to `parallel_safe` tools. Splitting `append_note(text="['a', 'b']")` into two writes would be a guess about intent and a doubled side effect, so it's left alone.
+1. **When the calls were to different tools, the model made real parallel calls.** Running them together halved the time (0.60 s → 0.30 s).
+2. **When it needed the same tool several times, it never made several calls.** In three of four prompts it stuffed a Python-style list into a string argument. Every tool description says "ONE city" or "ONE currency code", and it did it anyway.
+3. **The tools silently returned nonsense.** `get_weather` happily reported weather for a city called `['Pune', 'Oslo', 'Lima']`. There was no error, so nothing warned the model or you. A tool that accepts any string has to watch for this.
+4. **Fan-out fixed all three.** It makes one sub-call per item, runs them in parallel, and joins the results under the model's original call id. So the model gets exactly one result for each call it made.
+
+Fan-out only applies to `parallel_safe` tools. Splitting `append_note(text="['a', 'b']")` into two writes would guess the intent and double the side effect, so it is left alone.
 
 ### Run the tests
 
@@ -116,7 +131,17 @@ Fan-out only applies to `parallel_safe` tools. Splitting `append_note(text="['a'
 python3 -m unittest -v test_main
 ```
 
-Nine tests: parallel equals sequential but faster, results in the model's order, isolated failures, ordered side effects, the batch deadline, the asyncio variant, list detection (including that list strings are never evaluated as code), fan-out splitting and regrouping, and side-effect tools never fanned out.
+There are nine tests:
+
+- parallel equals sequential, but faster
+- results in the model's order
+- isolated failures
+- ordered side effects
+- the batch deadline
+- the asyncio variant
+- list detection (list strings are never evaluated as code)
+- fan-out splitting and regrouping
+- side-effect tools never fanned out
 
 ## Use It
 
@@ -127,18 +152,24 @@ Nine tests: parallel equals sequential but faster, results in the model's order,
 | LangGraph `ToolNode` | Runs a message's tool calls concurrently |
 | OpenAI Agents SDK | Runs function tools from one turn concurrently |
 
-For a tool that's usually called for many items, also consider a batch version that takes a list (`get_weather(cities: list[str])`). Lesson 6 covers that design choice.
+If a tool is usually called for many items, also consider a batch version that takes a list (`get_weather(cities: list[str])`). Lesson 6 covers that design choice.
 
 ## Ship It
 
-`outputs/skill-parallel-tool-execution.md` is a skill that adds concurrent execution to an agent's tool step: classifies tools as parallel-safe or not, runs reads concurrently with a deadline, keeps writes ordered, returns results by id in order, and adds fan-out for list-crammed arguments.
+`outputs/skill-parallel-tool-execution.md` is a skill that adds concurrent execution to an agent's tool step. It:
+
+1. Classifies tools as parallel-safe or not.
+2. Runs reads concurrently with a deadline.
+3. Keeps writes ordered.
+4. Returns results by id, in order.
+5. Adds fan-out for list-crammed arguments.
 
 ## Exercises
 
 1. **Easy.** Set `max_workers=2` and run 5 calls. Predict the time, then measure it.
 2. **Medium.** Instead of fan-out, make `get_weather` reject list-looking strings with "call get_weather once per city". Run the live prompts with a second round trip. Does llama3.2 make separate calls after the error?
 3. **Medium.** Add a batch tool `get_weather_many(cities: list[str])` next to `get_weather`. Which one does llama3.2 pick for "Pune, Oslo and Lima"?
-4. **Hard.** Give side-effecting tools a `resource` key (e.g. the record they write) and run writes to *different* resources in parallel, while keeping writes to the same resource ordered.
+4. **Hard.** Give side-effecting tools a `resource` key (for example, the record they write). Run writes to *different* resources in parallel, and keep writes to the same resource ordered.
 
 ## Key Terms
 

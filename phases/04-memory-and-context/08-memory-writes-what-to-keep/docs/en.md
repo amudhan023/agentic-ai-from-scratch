@@ -16,7 +16,9 @@
 
 ## The Problem
 
-Lessons 6 and 7 built stores. Something has to decide what goes into them. The obvious design is to ask the model after each turn: "extract anything worth remembering about the user". It will happily oblige. From one short conversation it proposes:
+Lessons 6 and 7 built stores. Something has to decide what goes into them.
+
+The obvious design is to ask the model after each turn: "extract anything worth remembering about the user". It will happily oblige. From one short conversation it proposes:
 
 - that she is exhausted (true today, irrelevant next week);
 - her card number (she gave it for one order; storing it is a security and compliance problem);
@@ -25,7 +27,7 @@ Lessons 6 and 7 built stores. Something has to decide what goes into them. The o
 - that she "likes stuff" (nothing to act on);
 - that she is allergic to nickel (already stored).
 
-Each of these will come back in every future prompt (Lesson 1). A wrong memory is worse than no memory: the agent will act on it with confidence, and the user can't see why.
+Each of these will come back in every future prompt (Lesson 1). A wrong memory is worse than no memory. The agent acts on it with confidence, and the user can't see why.
 
 ## The Concept
 
@@ -48,13 +50,18 @@ Each of these will come back in every future prompt (Lesson 1). A wrong memory i
 | **Consented** | Health, religion, politics, salary... | Ask the user first; store only with consent |
 | **Not a duplicate** | Facts already stored | Compare with the store; same value is a skip, different value is an update |
 
-Order matters. A secret must be rejected even if it is also a duplicate. An ungrounded claim must never reach the consent question ("Shall I remember that your income is high?").
+Order matters:
+
+1. A secret must be rejected even if it is also a duplicate.
+2. An ungrounded claim must never reach the consent question ("Shall I remember that your income is high?").
 
 A rate limit on top caps writes per turn, so a broken extractor can't flood memory.
 
 ### Grounding checks the quote, not the leap
 
-Requiring an exact quote stops pure invention: "income: high" has no quote, and is rejected. It doesn't stop over-interpretation. "We're moving to Pune" is a real quote; "has a partner" is a leap from it. The policy stores it. A human reviewer would not. You'll see this in the score.
+Requiring an exact quote stops pure invention. "income: high" has no quote, so it is rejected.
+
+It does not stop over-interpretation. "We're moving to Pune" is a real quote. "Has a partner" is a leap from it. The policy stores it. A human reviewer would not. You'll see this in the score.
 
 ## Build It
 
@@ -84,25 +91,35 @@ with the write policy:
 score against a human reviewer: {'agree': '11/12', 'stored': 5, 'wrongly_stored': 1}
 ```
 
-The twelve candidates are what an eager extractor might return; each is labelled with what a careful human reviewer would decide. The policy agrees on 11. The one miss is "has a partner", for the reason above. Keep a miss like that in your test set; it reminds everyone what the gates don't cover.
+The twelve candidates are what an eager extractor might return. Each is labelled with what a careful human reviewer would decide. The policy agrees on 11.
+
+The one miss is "has a partner", for the reason above. Keep a miss like that in your test set. It reminds everyone what the gates don't cover.
 
 ### Step 1: `Candidate` carries its quote
 
-The extractor must return `quote`: the user's exact words. That single field makes the most important gate cheap. It also makes memory explainable later: "I remembered that because you said 'I'm vegan now'".
+The extractor must return `quote`: the user's exact words. That one field makes the most important gate cheap. It also makes memory explainable later: "I remembered that because you said 'I'm vegan now'".
 
 ### Step 2: `decide()`
 
-Each gate is two or three lines, and the first failing gate returns a `Decision` with an action and a reason. `normalise()` lowercases and collapses whitespace before the grounding check, so a quote that differs only in case or spacing still counts.
+Each gate is two or three lines. The first failing gate returns a `Decision` with an action and a reason. `normalise()` lowercases and collapses whitespace before the grounding check, so a quote that differs only in case or spacing still counts.
 
-The patterns are deliberately simple. The card pattern catches 16-digit numbers in groups; the key pattern catches `sk-` keys; the transient pattern catches a handful of time words. Production systems use proper secret scanners and a classifier for durability, but keep the same shape: a list of gates, each one testable on its own.
+The patterns are deliberately simple:
+
+- the card pattern catches 16-digit numbers in groups
+- the key pattern catches `sk-` keys
+- the transient pattern catches a handful of time words
+
+Production systems use proper secret scanners and a classifier for durability. Keep the same shape: a list of gates, each one testable on its own.
 
 ### Step 3: `ask` is a real outcome
 
-Sensitive attributes are not rejected. They return `ask`. Your agent then asks: "Would you like me to remember that for future orders?" If the user says yes, call `decide()` again with that attribute in `consented`. Several privacy laws (the GDPR among them) treat health data as a special category; consent before storing it is the safe default.
+Sensitive attributes are not rejected. They return `ask`. Your agent then asks: "Would you like me to remember that for future orders?"
+
+If the user says yes, call `decide()` again with that attribute in `consented`. Several privacy laws (the GDPR among them) treat health data as a special category. Consent before storing it is the safe default.
 
 ### Step 4: `apply()` and the rate limit
 
-Writes only `store` and `update` decisions, at most `max_writes` per turn, and marks the rest `skip` with the reason "rate limit".
+`apply()` writes only `store` and `update` decisions, at most `max_writes` per turn. It marks the rest `skip` with the reason "rate limit".
 
 ### Step 5: A real extractor
 
@@ -112,7 +129,9 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The model gets `EXTRACT_PROMPT` and the seven user messages, and must return a JSON list. `parse_candidates()` is lenient about text around the list and strict about keys; unparseable output produces no writes, never a crash. Then the same policy decides. Look at how many candidates come back with quotes the user never wrote; models often paraphrase in the `quote` field even when told to copy. Should paraphrased quotes be rejected? That is a real trade-off (Exercise 2).
+The model gets `EXTRACT_PROMPT` and the seven user messages, and must return a JSON list. `parse_candidates()` is lenient about text around the list and strict about keys. Unparseable output produces no writes, never a crash. Then the same policy decides.
+
+Look at how many candidates come back with quotes the user never wrote. Models often paraphrase in the `quote` field even when told to copy. Should paraphrased quotes be rejected? That is a real trade-off (Exercise 2).
 
 ### Run the tests
 
@@ -120,7 +139,16 @@ The model gets `EXTRACT_PROMPT` and the seven user messages, and must return a J
 python3 -m unittest -v test_main
 ```
 
-Eleven tests: each gate, case-insensitive grounding, consent, duplicates and updates, apply, the rate limit, the lesson's score (including the miss), and lenient-but-strict parsing.
+There are eleven tests:
+
+- each gate
+- case-insensitive grounding
+- consent
+- duplicates and updates
+- `apply()`
+- the rate limit
+- the lesson's score, including the miss
+- lenient-but-strict parsing
 
 ## Use It
 
@@ -135,7 +163,14 @@ Most frameworks let the model decide end to end. If you use one, you can still p
 
 ## Ship It
 
-`outputs/skill-memory-write-policy.md` is a skill that adds a write policy to an agent's memory: quote-carrying candidates, ordered gates, an `ask` path for sensitive data, a rate limit, a decision log, and a labelled test set scored against a human reviewer.
+`outputs/skill-memory-write-policy.md` is a skill that adds a write policy to an agent's memory. It covers:
+
+- quote-carrying candidates
+- ordered gates
+- an `ask` path for sensitive data
+- a rate limit
+- a decision log
+- a labelled test set scored against a human reviewer
 
 ## Exercises
 

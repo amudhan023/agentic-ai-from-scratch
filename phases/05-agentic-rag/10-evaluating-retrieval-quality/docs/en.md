@@ -16,13 +16,17 @@
 
 ## The Problem
 
-Lessons 1 to 9 each changed how retrieval works and showed it helped on a handful of hand-picked questions. That is how you learn a technique. It's not how you decide to ship one. Hand-picked questions favour the technique being demonstrated, and five questions can't distinguish a real improvement from luck.
+Lessons 1 to 9 each changed how retrieval works, and showed it helped on a handful of hand-picked questions. That is how you learn a technique. It is not how you decide to ship one. Hand-picked questions favour the technique being demonstrated. And five questions can't tell a real improvement from luck.
 
-Teams that skip measurement end up changing chunk sizes, embedders and rerankers by feel, and can't say whether last month's change helped. Retrieval evaluation is cheap compared with end-to-end evaluation: no model call is needed to score a ranking, so you can run it on every change.
+Teams that skip measurement end up changing chunk sizes, embedders and rerankers by feel. They can't say whether last month's change helped.
+
+Retrieval evaluation is cheap compared with end-to-end evaluation. Scoring a ranking needs no model call, so you can run it on every change.
 
 ## The Concept
 
 ### Qrels: what "relevant" means for each query
+
+"Qrels" is short for query relevance judgements: for each query, which documents are relevant, and how much.
 
 | Query | Kind | Relevance |
 |-------|------|-----------|
@@ -30,7 +34,9 @@ Teams that skip measurement end up changing chunk sizes, embedders and rerankers
 | time off when my baby is born | paraphrase | parental: 2, leave: 1 |
 | WireGuard port | keyword | vpn: 2 |
 
-2 means "answers the query", 1 means "related, useful context". Graded labels let metrics reward putting the answer above merely related text. Label the kind too, because averages hide where a retriever fails.
+A grade of 2 means "answers the query". A grade of 1 means "related, useful context". Graded labels let metrics reward putting the answer above merely related text.
+
+Label the kind too, because averages hide where a retriever fails.
 
 ### The metrics
 
@@ -42,11 +48,19 @@ Teams that skip measurement end up changing chunk sizes, embedders and rerankers
 | **MRR** | 1 / rank of the first answer | Answers near the top |
 | **nDCG@k** | Graded gain, discounted by position, normalised by the best possible | Answers first, related docs next, everything in order |
 
-nDCG is the usual single number for graded relevance. Read it next to recall@k: nDCG tells you about order, recall tells you whether the reader got what it needed at all.
+nDCG is the usual single number for graded relevance. Read it next to recall@k. nDCG tells you about order. Recall tells you whether the reader got what it needed at all.
 
 ### Is the difference real?
 
-With 16 queries, one query flipping changes the mean a lot. A **paired bootstrap** resamples the queries with replacement 2,000 times, recomputes the mean difference between two retrievers each time, and takes the middle 95% as an interval. If the interval contains 0, this test set can't tell them apart. "Paired" means both systems are always scored on the same resampled queries, which removes the variation that comes from some queries simply being harder.
+With 16 queries, one query flipping changes the mean a lot. A **paired bootstrap** checks whether a gap is bigger than that noise:
+
+1. Resample the queries with replacement, 2,000 times.
+2. Each time, recompute the mean difference between the two retrievers.
+3. Take the middle 95% of those differences as an interval.
+
+If the interval contains 0, this test set can't tell the two retrievers apart.
+
+"Paired" means both systems are always scored on the same resampled queries. That removes the variation that comes from some queries simply being harder.
 
 ## Build It
 
@@ -73,28 +87,41 @@ paired bootstrap on nDCG@3 (16 queries, 2000 resamples):
   vectors - bm25: -0.039  95% interval [-0.158, +0.081]  -> can't tell apart
 ```
 
-Sixteen documents, sixteen labelled queries (eight keyword, eight paraphrase), three retrievers: BM25 (Lesson 3), character-3-gram vectors (offline; `--live` swaps in a real embedder), and their RRF hybrid.
+The setup is 16 documents and 16 labelled queries (eight keyword, eight paraphrase). There are three retrievers:
 
-- **The averages hide the story.** Every retriever is near perfect on keyword queries and weak on paraphrases. All the differences between them live in the paraphrase rows. If your users mostly paraphrase, the "all" row overstates every one of them.
-- **Hybrid wins on the averages** (nDCG 0.766 against 0.725 and 0.685), mostly by raising paraphrase recall@3 from 0.56 to 0.69.
-- **Only one difference is distinguishable.** Hybrid versus vectors: the interval excludes 0. Hybrid versus BM25: +0.042, with an interval reaching down to 0. Sixteen queries aren't enough to claim it. That's not a reason to reject hybrid search; it's a reason to label more queries before you cite a number.
-- **precision@3 looks low everywhere** because most queries have only one or two relevant documents; a perfect retriever would score at most 0.33 on a query with one relevant document, and 0.67 on a query with two. Compare it between systems, never against 1.0.
+- BM25 (Lesson 3)
+- character-3-gram vectors (offline; `--live` swaps in a real embedder)
+- their RRF hybrid
+
+What the numbers show:
+
+- **The averages hide the story.** Every retriever is near perfect on keyword queries and weak on paraphrases. All the differences between them live in the paraphrase rows. If your users mostly paraphrase, the "all" row overstates every retriever.
+- **Hybrid wins on the averages** (nDCG 0.766, against 0.725 and 0.685). Most of that comes from raising paraphrase recall@3 from 0.56 to 0.69.
+- **Only one difference is distinguishable.** Hybrid versus vectors has an interval that excludes 0. Hybrid versus BM25 is +0.042, with an interval reaching down to 0. Sixteen queries aren't enough to claim it. That is not a reason to reject hybrid search. It is a reason to label more queries before you cite a number.
+- **precision@3 looks low everywhere.** Most queries have only one or two relevant documents. A perfect retriever scores at most 0.33 on a query with one relevant document, and 0.67 on a query with two. Compare precision between systems. Never compare it against 1.0.
 
 ### Step 1: The qrels
 
-`QRELS` is the test set: query, kind, and a dict of relevant documents with grades. Everything else in the lesson is scored against it. Writing it is the expensive part, and the part that encodes what your users actually need.
+`QRELS` is the test set: each query, its kind, and a dict of relevant documents with grades. Everything else in the lesson is scored against it.
+
+Writing it is the expensive part. It is also the part that encodes what your users actually need.
 
 ### Step 2: `metrics()`
 
-One ranking, one set of labels, five numbers. The tests pin each one: a perfect ranking scores 1 on everything but precision, an answer at rank 2 gives MRR 0.5, swapping a related document above the answer lowers nDCG, and MRR ignores related-but-not-answering documents.
+One ranking and one set of labels go in. Five numbers come out. The tests pin each one:
+
+- A perfect ranking scores 1 on everything except precision.
+- An answer at rank 2 gives MRR 0.5.
+- Swapping a related document above the answer lowers nDCG.
+- MRR ignores related-but-not-answering documents.
 
 ### Step 3: `evaluate()`
 
-Runs a retriever on every query (optionally of one kind) and averages. It also returns the per-query nDCG list, which the bootstrap needs.
+It runs a retriever on every query (optionally only one kind) and averages the scores. It also returns the per-query nDCG list, which the bootstrap needs.
 
 ### Step 4: `paired_bootstrap()`
 
-2,000 resamples of query indices with a fixed seed, so the output is reproducible. Returns the observed mean difference and the 2.5th and 97.5th percentiles.
+It does 2,000 resamples of query indices, with a fixed seed so the output is reproducible. It returns the observed mean difference, and the 2.5th and 97.5th percentiles.
 
 ### Step 5: Evaluate a real embedder
 
@@ -104,7 +131,10 @@ export AGENT_EMBED_MODEL=nomic-embed-text
 python3 main.py --live
 ```
 
-The vector rows now use a neural embedder. Expect the paraphrase rows to change most. Then read the bootstrap lines again: is "vectors versus BM25" now a real difference, and does hybrid still beat the better of the two?
+The vector rows now use a neural embedder. Expect the paraphrase rows to change most. Then read the bootstrap lines again:
+
+1. Is "vectors versus BM25" now a real difference?
+2. Does hybrid still beat the better of the two?
 
 ### Run the tests
 
@@ -112,7 +142,14 @@ The vector rows now use a neural embedder. Expect the paraphrase rows to change 
 python3 -m unittest -v test_main
 ```
 
-Eleven tests: the five metrics on hand-checkable rankings, the bootstrap on identical and consistently different systems, its determinism, the test set's balance, the scoreboard, and paraphrases being the weak spot.
+There are eleven tests:
+
+- the five metrics, on rankings you can check by hand
+- the bootstrap on identical systems and on consistently different systems
+- the bootstrap's determinism
+- the test set's balance
+- the scoreboard
+- paraphrases being the weak spot
 
 ## Use It
 
@@ -125,14 +162,19 @@ Eleven tests: the five metrics on hand-checkable rankings, the bootstrap on iden
 
 ## Ship It
 
-`outputs/skill-retrieval-eval.md` is a skill that builds and maintains a retrieval test set: real queries labelled with graded relevance and kind, standard metrics per kind, a paired bootstrap before claiming a win, and a regression check on every retrieval change.
+`outputs/skill-retrieval-eval.md` is a skill that builds and maintains a retrieval test set. It covers:
+
+- real queries labelled with graded relevance and kind
+- standard metrics per kind
+- a paired bootstrap before you claim a win
+- a regression check on every retrieval change
 
 ## Exercises
 
 1. **Easy.** Change `k` to 5. Which metric changes most, and why does precision@5 drop for every retriever?
 2. **Medium.** Add eight more paraphrase queries with labels. Re-run the bootstrap. Does "hybrid versus BM25" become a real difference?
-3. **Medium.** Add Lesson 4's reranker on top of hybrid's top 5. Report nDCG@3 per kind and the bootstrap against plain hybrid.
-4. **Hard.** Generate 20 questions from the documents with a model (`--live`), label them yourself, and compare the retrievers' scores on generated versus hand-written questions. Generated questions often copy the document's wording. What does that do to BM25's score?
+3. **Medium.** Add Lesson 4's reranker on top of hybrid's top 5. Report nDCG@3 per kind, and the bootstrap against plain hybrid.
+4. **Hard.** Generate 20 questions from the documents with a model (`--live`), and label them yourself. Compare the retrievers' scores on generated and hand-written questions. Generated questions often copy the document's wording. What does that do to BM25's score?
 
 ## Key Terms
 

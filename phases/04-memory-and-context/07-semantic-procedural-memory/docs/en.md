@@ -18,9 +18,14 @@
 
 Lesson 6 stored episodes and searched them by similarity. That works for "has something like this happened before?". It works badly for two other kinds of memory every agent needs.
 
-**Facts.** "What is Priya's diet?" has one current answer. If you store "Priya is vegetarian" in January and "Priya is now vegan" in March as two memories in a vector store, a similarity search for "Priya diet" returns both, scored almost the same. Which one does the model believe? And if a background job *guesses* her city from a delivery address, should that guess overwrite what she told you herself?
+**Facts.** "What is Priya's diet?" has one current answer. Say you store "Priya is vegetarian" in January and "Priya is now vegan" in March as two memories in a vector store. A search for "Priya diet" returns both, with almost the same score. Which one does the model believe?
 
-**Procedures.** Your agent knows how to export reports, refund orders, rotate passwords, triage incidents and twenty other things. Put every procedure in every prompt and you pay for all of them on every call, and the model has to find the right one among all the others (Lesson 1). Leave them out and it improvises.
+And suppose a background job *guesses* her city from a delivery address. Should that guess overwrite what she told you herself?
+
+**Procedures.** Your agent knows how to export reports, refund orders, rotate passwords, triage incidents and twenty other things. You have two bad options:
+
+- Put every procedure in every prompt. You pay for all of them on every call, and the model has to find the right one among the rest (Lesson 1).
+- Leave them out. The model improvises.
 
 ## The Concept
 
@@ -35,7 +40,7 @@ Lesson 6 stored episodes and searched them by similarity. That works for "has so
 | `at` | t=5 | When we learned it |
 | `history` | vegetarian (t=1) | Previous values, kept for audit and "you used to..." |
 
-The key makes updates possible: a new value for (priya, diet) **replaces** the old one instead of sitting next to it. That is the same idea as the structured summary in Lesson 3, made permanent.
+The key makes updates possible. A new value for (priya, diet) **replaces** the old one instead of sitting next to it. It is the structured summary from Lesson 3, made permanent.
 
 ### Rules for change
 
@@ -46,9 +51,9 @@ Every write returns one of four results, and the rules are explicit:
 | `added` | No fact with this key yet |
 | `same` | Same value; refresh the time, keep the stronger source |
 | `rejected` | The new source is weaker than the stored one (an inference cannot overwrite what the user said) |
-| `superseded` | Otherwise: the new value wins, the old one moves to history |
+| `superseded` | Otherwise: the new value wins, and the old one moves to history |
 
-Source strength here is `user_stated > tool_verified > inferred`. Your domain may need a different order; what matters is that there is one, written down and tested.
+Source strength here is `user_stated > tool_verified > inferred`. Your domain may need a different order. What matters is that there is one, written down and tested.
 
 ### Procedural memory: progressive disclosure
 
@@ -57,7 +62,9 @@ Source strength here is `user_stated > tool_verified > inferred`. Your domain ma
 | Index: name + one-line description of every procedure | Yes | One line each |
 | Body: the full steps of one procedure | Only when the task triggers it | As long as it needs to be |
 
-This is how Claude's Agent Skills work: the model always sees each skill's name and description, and reads the full `SKILL.md` only when a task needs it. The `outputs/` artifact of every lesson in this course is a skill built this way. Here, selection is by trigger words. It could equally be an embedding search (Lesson 5), or a tool the model calls to load a procedure by name.
+This is how Claude's Agent Skills work. The model always sees each skill's name and description, and reads the full `SKILL.md` only when a task needs it. The `outputs/` artifact of every lesson in this course is a skill built this way.
+
+Here, selection is by trigger words. It could equally be an embedding search (Lesson 5), or a tool the model calls to load a procedure by name.
 
 ### Where procedures come from
 
@@ -94,21 +101,27 @@ procedural memory for task: 'Can you suggest a dinner recipe for me?'
 
 The demo then prints the full system prompt the model would receive: the four current facts, the six-line procedure index, and the body of `recommend_recipe`.
 
-Read the write log line by line. The inferred city "Pune" was **rejected**: Priya said Mumbai herself. Her diet was **superseded** when she said "vegan", and the old value went to history. A later inference that she is vegan was **same**: it agrees, so it only refreshes the time.
+Read the write log line by line:
 
-With six procedures, disclosure halves the procedure tokens. With sixty, the index grows by one line per procedure and the body cost stays the same; loading every body would grow tenfold.
+- The inferred city "Pune" was **rejected**. Priya said Mumbai herself.
+- Her diet was **superseded** when she said "vegan", and the old value went to history.
+- A later inference that she is vegan was **same**. It agrees, so it only refreshes the time.
+
+With six procedures, disclosure halves the procedure tokens. With sixty, the index grows by one line per procedure, but the body cost stays the same. Loading every body would grow tenfold.
 
 ### Step 1: `FactStore.write()`
 
-Lowercases the key, then applies the four rules in order. It logs every write with its result. That log is your audit trail when someone asks "why does the agent think I live in Mumbai?"
+It lowercases the key, then applies the four rules in order. It logs every write with its result. That log is your audit trail when someone asks "why does the agent think I live in Mumbai?"
 
 ### Step 2: `FactStore.render()`
 
-Renders facts about the subjects in this conversation, with their source, under "Known facts". It takes subjects, not a query: facts are looked up by key. Notice that it also renders the phone number for a recipe question. The task did not need it, and personal data that the task doesn't need should not be in the prompt. Exercise 1 fixes that.
+It renders facts about the subjects in this conversation, with their source, under "Known facts". It takes subjects, not a query, because facts are looked up by key.
+
+Notice that it also renders the phone number for a recipe question. The task did not need it, and personal data the task doesn't need should not be in the prompt. Exercise 1 fixes that.
 
 ### Step 3: `ProcedureStore`
 
-`select()` matches the task's words against each procedure's triggers. `render(task)` returns the index plus the selected bodies; `render(task, disclose=False)` returns every body, for comparison. The token counts in the output come from these two calls.
+`select()` matches the task's words against each procedure's triggers. `render(task)` returns the index plus the selected bodies. `render(task, disclose=False)` returns every body, for comparison. The token counts in the output come from these two calls.
 
 ### Step 4: Ask a real model
 
@@ -118,7 +131,13 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-This sends the assembled prompt and prints the answer. Check it against the procedure: does the recipe respect "vegan" (not the old "vegetarian")? Does it say which constraint it respects (step 2 of the procedure)? Does it mention cookware, and if so, avoid nickel? Then delete the procedure body from the prompt and compare.
+This sends the assembled prompt and prints the answer. Check it against the procedure:
+
+1. Does the recipe respect "vegan", not the old "vegetarian"?
+2. Does it say which constraint it respects (step 2 of the procedure)?
+3. Does it mention cookware, and if so, avoid nickel?
+
+Then delete the procedure body from the prompt and compare.
 
 ### Run the tests
 
@@ -126,7 +145,18 @@ This sends the assembled prompt and prints the answer. Check it against the proc
 python3 -m unittest -v test_main
 ```
 
-Ten tests: added, same and superseded with history; a weaker source rejected; a stronger or equal source winning; a same-value write upgrading the source; rendering only the requested subjects; trigger selection; index always and bodies only when selected; the token saving; replacing a procedure by name; and the full prompt.
+There are ten tests:
+
+- added, same and superseded with history
+- a weaker source rejected
+- a stronger or equal source winning
+- a same-value write upgrading the source
+- rendering only the requested subjects
+- trigger selection
+- index always, bodies only when selected
+- the token saving
+- replacing a procedure by name
+- the full prompt
 
 ## Use It
 
@@ -140,14 +170,18 @@ Ten tests: added, same and superseded with history; a weaker source rejected; a 
 
 ## Ship It
 
-`outputs/skill-fact-and-procedure-memory.md` is a skill that sets up a keyed fact store with source ranks and supersede rules, an audit log, and a procedure library with an always-visible index and bodies loaded on demand.
+`outputs/skill-fact-and-procedure-memory.md` is a skill that sets up:
+
+- a keyed fact store with source ranks and supersede rules
+- an audit log
+- a procedure library with an always-visible index and bodies loaded on demand
 
 ## Exercises
 
-1. **Easy.** Give `render()` an `attributes` argument and let each procedure declare which attributes it needs (`recommend_recipe` needs diet and allergy). Rebuild the prompt. Is the phone number gone?
-2. **Medium.** Priya really did move to Pune and says so a month later. Trace what `write()` does. Now an inference says she lives in Delhi. What should happen? Add an expiry for inferred facts.
+1. **Easy.** Give `render()` an `attributes` argument, and let each procedure declare which attributes it needs (`recommend_recipe` needs diet and allergy). Rebuild the prompt. Is the phone number gone?
+2. **Medium.** Priya really did move to Pune, and says so a month later. Trace what `write()` does. Now an inference says she lives in Delhi. What should happen? Add an expiry for inferred facts.
 3. **Medium.** Replace trigger words with an embedding search over procedure descriptions (Lesson 5). Which tasks does each method get wrong?
-4. **Hard.** Write `distill(episodes)`: when the same lesson appears in three or more successful episodes of one task, add it as a step to that task's procedure (or create one). How do you stop one bad lesson from becoming a permanent rule?
+4. **Hard.** Write `distill(episodes)`. When the same lesson appears in three or more successful episodes of one task, add it as a step to that task's procedure (or create one). How do you stop one bad lesson from becoming a permanent rule?
 
 ## Key Terms
 

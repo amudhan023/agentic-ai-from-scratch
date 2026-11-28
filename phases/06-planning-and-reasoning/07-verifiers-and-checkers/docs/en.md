@@ -16,9 +16,20 @@
 
 ## The Problem
 
-"Find a one-hour slot that fits Ana, Ben and Ravi." Ravi works from India; his 09:30–17:30 is about 04:00–12:00 UTC. A model that reads the calendars and forgets the time zone proposes 16:00 UTC: free for everyone on paper, and Ravi is asleep.
+Take this request: "Find a one-hour slot that fits Ana, Ben and Ravi."
 
-Proposing a slot is where models slip. *Checking* a slot is a loop over three calendars. Many agent tasks have this shape: code that compiles and passes tests, a SQL query that returns the expected columns, a plan that satisfies preconditions (Lesson 2), an answer whose numbers match its source (Phase 5 · Lesson 7). When checking is cheaper and more reliable than generating, the winning move is to generate several candidates and let the checker choose.
+Ravi works from India. His 09:30–17:30 is about 04:00–12:00 UTC. A model that reads the calendars and forgets the time zone proposes 16:00 UTC. It is free for everyone on paper, and Ravi is asleep.
+
+Proposing a slot is where models slip. *Checking* a slot is a loop over three calendars.
+
+Many agent tasks have this shape:
+
+- code that compiles and passes tests
+- a SQL query that returns the expected columns
+- a plan that satisfies preconditions (Lesson 2)
+- an answer whose numbers match its source (Phase 5 · Lesson 7)
+
+When checking is cheaper and more reliable than generating, the winning move is simple. Generate several candidates and let the checker choose.
 
 ## The Concept
 
@@ -33,15 +44,33 @@ Proposing a slot is where models slip. *Checking* a slot is a loop over three ca
 
 ### Why majority vote can fail
 
-Majority vote assumes the right answer is the most common one. That's true when errors are scattered. It's false when the model has a *systematic* error, one wrong answer it gives over and over. Here the time-zone mistake (one slot, 40%) outnumbers the correct answers (35%, split across two valid slots). More samples just make the mistake's majority more certain.
+Majority vote assumes the right answer is the most common one. That is true when errors are scattered. It is false when the model has a *systematic* error: one wrong answer it gives over and over.
+
+Here the time-zone mistake (one slot, 40%) outnumbers the correct answers (35%, split across two valid slots). More samples just make the mistake's majority more certain.
 
 ### The verified curve
 
-If each sample is valid with probability p and the checker is exact, the chance that at least one of N samples is valid is **1 − (1 − p)^N**. With p = 0.35: 35%, 72.5%, 88.4%, 98.7% for N = 1, 3, 5, 10. Cost grows linearly in N; failure shrinks exponentially.
+Say each sample is valid with probability p, and the checker is exact. Then the chance that at least one of N samples is valid is **1 − (1 − p)^N**.
+
+With p = 0.35:
+
+| N | Chance of at least one valid |
+|---|------------------------------|
+| 1 | 35% |
+| 3 | 72.5% |
+| 5 | 88.4% |
+| 10 | 98.7% |
+
+Cost grows linearly in N. Failure shrinks exponentially.
 
 ### The judge's ceiling
 
-A judge that wrongly accepts invalid answers 30% of the time accepts the first invalid sample it sees 30% of the time. More samples don't fix that; the accuracy flattens out well below the exact checker's. Use code checkers wherever you can, and measure a model judge's false-accept rate before trusting it.
+Say a judge wrongly accepts invalid answers 30% of the time. Then it accepts the first invalid sample it sees 30% of the time. More samples don't fix that. The accuracy flattens out well below the exact checker's.
+
+So:
+
+- Use code checkers wherever you can.
+- Measure a model judge's false-accept rate before you trust it.
 
 ## Build It
 
@@ -63,24 +92,32 @@ samples N          single   majority vote        verified          judged
 expected for 'verified': 1 - (1 - 0.35)^N = 35.0%, 72.5%, 88.4%, 98.7%
 ```
 
-Read the header line carefully: offline, the proposer is a **simulation** with error rates I chose to show the effect (35% valid, 40% time-zone mistake, 25% other mistakes), not a measured model. Each cell is the success rate over 2,000 seeded trials.
+Read the header line carefully. Offline, the proposer is a **simulation**. The error rates were chosen to show the effect (35% valid, 40% time-zone mistake, 25% other mistakes). They are not a measured model. Each cell is the success rate over 2,000 seeded trials.
+
+What the table shows:
 
 - **Single** doesn't change with N, by definition.
-- **Majority vote** gets *worse* with N: 36% → 26%. The systematic mistake is the most common single answer, and more samples make it win more reliably.
-- **Verified** follows the formula within sampling noise: 98.2% at N = 10.
-- **Judged** improves at first and plateaus near 66%. The judge's false accepts set a ceiling that more samples can't break.
+- **Majority vote** gets *worse* with N: 36% → 26%. The systematic mistake is the most common single answer, so more samples make it win more reliably.
+- **Verified** follows the formula within sampling noise. It reaches 98.2% at N = 10.
+- **Judged** improves at first, then plateaus near 66%. The judge's false accepts set a ceiling that more samples can't break.
 
 ### Step 1: `verify()`
 
-Returns every reason a slot fails: outside someone's working hours, or during a busy hour. Reasons, not a boolean, so the same checker can give feedback to a reviser (Lesson 5) or a planner (Lesson 2).
+It returns every reason a slot fails: outside someone's working hours, or during a busy hour.
+
+It returns reasons, not a boolean. That way the same checker can give feedback to a reviser (Lesson 5) or a planner (Lesson 2).
 
 ### Step 2: The simulation
 
-`simulated_proposer()` draws from the stated distribution with a seeded random generator. `simulated_judge()` accepts every valid slot and 30% of invalid ones. A test checks that the proposer's empirical rates match the stated ones within 2 points.
+- `simulated_proposer()` draws from the stated distribution with a seeded random generator.
+- `simulated_judge()` accepts every valid slot and 30% of invalid ones.
+- A test checks that the proposer's empirical rates match the stated ones within 2 points.
 
 ### Step 3: The strategies
 
-Each is one or two lines. `first_accepted()` returns `None` when nothing passes; that counts as a failure, and in a real agent it's the moment to say "I couldn't find a slot" rather than guess.
+Each one is one or two lines.
+
+`first_accepted()` returns `None` when nothing passes. That counts as a failure. In a real agent, it is the moment to say "I couldn't find a slot" instead of guessing.
 
 ### Step 4: Sample from a real model
 
@@ -90,7 +127,14 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live 8
 ```
 
-The model gets the calendars (working hours already converted to UTC) and is sampled 8 times at temperature 0.8. The script prints the samples and what each strategy picks. Do you see a systematic answer? Does majority vote pick it? Then make the prompt harder: give Ravi's hours in IST and let the model convert. That's where the time-zone mistake comes from.
+The model gets the calendars, with working hours already converted to UTC. It is sampled 8 times at temperature 0.8. The script prints the samples and what each strategy picks.
+
+Then ask:
+
+1. Do you see a systematic answer?
+2. Does majority vote pick it?
+
+Next, make the prompt harder: give Ravi's hours in IST and let the model convert. That is where the time-zone mistake comes from.
 
 ### Run the tests
 
@@ -98,7 +142,15 @@ The model gets the calendars (working hours already converted to UTC) and is sam
 python3 -m unittest -v test_main
 ```
 
-Seven tests: the valid slots, the verifier's reasons, majority and first-accepted on fixed samples, the simulated rates, the table at N = 1 and 10, the verified curve matching the formula, and majority vote getting worse.
+There are seven tests:
+
+- the valid slots
+- the verifier's reasons
+- majority and first-accepted on fixed samples
+- the simulated rates
+- the table at N = 1 and 10
+- the verified curve matching the formula
+- majority vote getting worse
 
 ## Use It
 
@@ -112,14 +164,20 @@ Seven tests: the valid slots, the verifier's reasons, majority and first-accepte
 
 ## Ship It
 
-`outputs/skill-verifier-selection.md` is a skill that adds sample-and-verify to an agent step: find what can be checked exactly, return failure reasons, choose N from the observed valid rate, avoid majority vote when errors are systematic, and measure any judge's false-accept rate.
+`outputs/skill-verifier-selection.md` is a skill that adds sample-and-verify to an agent step. It covers:
+
+- finding what can be checked exactly
+- returning failure reasons
+- choosing N from the observed valid rate
+- avoiding majority vote when errors are systematic
+- measuring any judge's false-accept rate
 
 ## Exercises
 
 1. **Easy.** Set `P_SYSTEMATIC = 0.15`. Does majority vote start improving with N? At what systematic rate does it switch?
 2. **Medium.** Add a cost model: each sample costs 1, each judge call 1, each exact check 0. Plot accuracy against cost for each strategy. Where does verified-with-N=3 sit?
-3. **Medium.** Make the judge's false-accept rate depend on the slot (it's fooled by the time-zone mistake 80% of the time, others 10%). What happens to the judged column?
-4. **Hard.** Implement "verify, then repair": when no sample passes, send the best sample and the checker's reasons back for one fix. Compare success at N = 3 with plain verified at N = 5.
+3. **Medium.** Make the judge's false-accept rate depend on the slot: it is fooled by the time-zone mistake 80% of the time, and by others 10%. What happens to the judged column?
+4. **Hard.** Implement "verify, then repair". When no sample passes, send the best sample and the checker's reasons back for one fix. Compare success at N = 3 with plain verified at N = 5.
 
 ## Key Terms
 

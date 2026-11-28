@@ -16,15 +16,15 @@
 
 ## The Problem
 
-Lesson 2's plan was a flat list. Flat lists work when every step is known up front and nothing has alternatives. "Organise the team offsite" isn't like that:
+Lesson 2's plan was a flat list. A flat list works when every step is known up front and nothing has alternatives. "Organise the team offsite" is not like that:
 
 - "Secure a venue" has alternatives: the Lakeside Hotel, or the Old Mill if Lakeside is full.
 - "Get everyone there" is the same action repeated for each person.
-- Some subgoals are one tool call; others need more thought before they become tool calls.
+- Some subgoals are one tool call. Others need more thought before they become tool calls.
 
-A flat plan either commits to Lakeside and fails when it's full, or the model has to be asked again (Lesson 8). A tree writes the alternative into the plan.
+A flat plan has two bad options. It commits to Lakeside and fails when Lakeside is full. Or the model must be asked again (Lesson 8). A tree writes the alternative into the plan.
 
-The other problem with "let the model break it down" is that it doesn't know when to stop. Without limits, decomposition happily produces 60 subtasks, three levels of "plan the plan", and leaves like "make sure everything goes well" that no tool can do.
+There is a second problem with "let the model break it down": it doesn't know when to stop. Without limits, decomposition happily produces 60 subtasks, three levels of "plan the plan", and leaves like "make sure everything goes well" that no tool can do.
 
 ## The Concept
 
@@ -36,11 +36,13 @@ The other problem with "let the model break it down" is that it doesn't know whe
 | **OR** | Any one of these will do | One child succeeds | In order, stopping at the first success |
 | **Primitive** | One tool call | The tool succeeds | — |
 
-This is the shape of hierarchical task networks (HTN) in classical planning and of behaviour trees in games and robotics (where AND is a "sequence" and OR a "fallback"). Here a model fills it in.
+This shape comes from hierarchical task networks (HTN) in classical planning. It is also what behaviour trees use in games and robotics, where AND is a "sequence" and OR is a "fallback". Here a model fills the tree in.
 
 ### One question per node
 
-For each goal, the decomposer answers one question: is this a single tool call, and if not, is it AND or OR, with which subgoals? That's a small, checkable JSON reply per node, instead of one huge plan.
+For each goal, the decomposer answers one question: is this a single tool call? If not, is it AND or OR, and with which subgoals?
+
+The reply is a small JSON object that code can check. That is easier to verify than one huge plan.
 
 ### Bounds
 
@@ -53,7 +55,9 @@ For each goal, the decomposer answers one question: is this a single tool call, 
 
 ### Order inside AND matters
 
-AND runs children in order and stops at the first failure. Put the step most likely to fail, or the one everything else depends on, first. If no venue can be booked, you don't want three train tickets already bought.
+AND runs its children in order and stops at the first failure. So put the step most likely to fail first. Put the step that everything else depends on first too.
+
+Example: if no venue can be booked, you don't want three train tickets already bought.
 
 ## Build It
 
@@ -98,21 +102,39 @@ booked: ['venue:Old Mill', 'train:Ana', 'train:Ben', 'train:Chen', 'agenda:team@
 
 The decompositions are hand-written stand-ins (`STAND_INS`), one per goal, so the tree is the same every run. The Lakeside Hotel is full in the simulated world.
 
-- **13 nodes cost 13 decomposer calls.** That's the price of asking one question per node. It's more than one flat plan call, and each call is small and individually checkable.
-- **The OR node absorbed the failure.** `check_venue(Lakeside Hotel)` failed, so the Lakeside branch failed, and the OR moved to the Old Mill branch. No replanning, no model call during execution.
-- **"Check" before "reserve"** inside each venue branch. Checking first means the failing branch makes no booking to undo.
+What the output shows:
+
+- **13 nodes cost 13 decomposer calls.** That is the price of asking one question per node. It is more than one flat plan call. But each call is small and can be checked on its own.
+- **The OR node absorbed the failure.** `check_venue(Lakeside Hotel)` failed, so the Lakeside branch failed, and the OR moved on to the Old Mill branch. There was no replanning and no model call during execution.
+- **"Check" comes before "reserve"** inside each venue branch. Checking first means a failing branch makes no booking that you would have to undo.
 
 ### Step 1: `build()`
 
-Calls the decomposer for the goal, then either returns a primitive leaf (verifying the tool exists) or recurses into the children. At `max_depth` it forces a leaf, so a decomposer that keeps splitting must produce a real tool call or fail loudly. A shared counter enforces `max_nodes` across the whole tree.
+It calls the decomposer for the goal. Then it does one of two things:
+
+- returns a primitive leaf, after verifying that the tool exists
+- recurses into the children
+
+At `max_depth` it forces a leaf. A decomposer that keeps splitting must then produce a real tool call, or fail loudly. A shared counter enforces `max_nodes` across the whole tree.
 
 ### Step 2: `run()`
 
-Depth-first, logging each node with indentation. `all()` and `any()` give AND and OR their short-circuit behaviour for free. Each node records `done` or `failed`; untouched nodes stay `pending`, which tells you after a failure exactly what was never attempted.
+It runs depth-first and logs each node with indentation.
+
+- Python's `all()` and `any()` give AND and OR their short-circuit behaviour for free.
+- Each node records `done` or `failed`.
+- Untouched nodes stay `pending`. After a failure, that tells you exactly what was never attempted.
 
 ### Step 3: A failing AND
 
-The test `test_and_fails_early_and_books_nothing_after` marks both venues full. The venue OR fails, the root AND stops, and no trains are booked. The children's statuses are `failed, pending, pending`. Move "Get everyone there" first and the same failure leaves three tickets to cancel (Exercise 1).
+The test `test_and_fails_early_and_books_nothing_after` marks both venues full. Then:
+
+1. The venue OR fails.
+2. The root AND stops.
+3. No trains are booked.
+4. The children's statuses are `failed, pending, pending`.
+
+Move "Get everyone there" first, and the same failure leaves three tickets to cancel (Exercise 1).
 
 ### Step 4: A real decomposer
 
@@ -122,7 +144,13 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-Each node becomes a model call returning the JSON shape above. Watch what the limits catch: leaves naming tools that don't exist, a node with seven children, a tree that hits the node budget. Does the model think of an OR for the venue on its own? Does it put the venue before the trains?
+Each node becomes a model call that returns the JSON shape above. Watch what the limits catch:
+
+- leaves naming tools that don't exist
+- a node with seven children
+- a tree that hits the node budget
+
+Then ask two questions. Does the model think of an OR for the venue on its own? Does it put the venue before the trains?
 
 ### Run the tests
 
@@ -130,7 +158,15 @@ Each node becomes a model call returning the JSON shape above. Watch what the li
 python3 -m unittest -v test_main
 ```
 
-Nine tests: the tree's shape and call count, unknown leaves, the fan-out, depth and node limits, OR fallback, AND failing early with nothing booked after it, the first alternative winning when free, and a single primitive.
+There are nine tests:
+
+- the tree's shape and call count
+- unknown leaves
+- the fan-out, depth and node limits
+- OR fallback
+- AND failing early, with nothing booked after it
+- the first alternative winning when it is free
+- a single primitive
 
 ## Use It
 
@@ -143,14 +179,21 @@ Nine tests: the tree's shape and call count, unknown leaves, the fan-out, depth 
 
 ## Ship It
 
-`outputs/skill-decomposition-tree.md` is a skill that turns a large goal into a bounded AND/OR tree: per-node decomposer prompt and JSON schema, tool-bound leaves, depth/fan-out/node limits, fail-first ordering, depth-first execution with statuses, and tests for fallback and early failure.
+`outputs/skill-decomposition-tree.md` is a skill that turns a large goal into a bounded AND/OR tree. It covers:
+
+- a per-node decomposer prompt and JSON schema
+- tool-bound leaves
+- depth, fan-out and node limits
+- fail-first ordering
+- depth-first execution with statuses
+- tests for fallback and early failure
 
 ## Exercises
 
 1. **Easy.** Put "Get everyone there" before "Secure a venue" and make both venues full. What's booked when the run fails? Write the rule for ordering AND children.
 2. **Medium.** Add a `repeat` node type: "for each person in TEAM, book_train". Does it make the tree smaller? What does it cost in validation?
-3. **Medium.** Add a `cost` to each primitive and order OR alternatives by cost. When should cost not decide the order?
-4. **Hard.** On failure of the whole tree, ask the decomposer for a new subtree for just the failed node (local replanning), at most twice. Compare model calls with rebuilding the whole tree.
+3. **Medium.** Add a `cost` to each primitive and order the OR alternatives by cost. When should cost not decide the order?
+4. **Hard.** When the whole tree fails, ask the decomposer for a new subtree for just the failed node (local replanning), at most twice. Compare model calls with rebuilding the whole tree.
 
 ## Key Terms
 

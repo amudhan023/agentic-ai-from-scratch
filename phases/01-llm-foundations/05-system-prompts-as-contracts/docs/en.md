@@ -16,15 +16,26 @@
 
 ## The Problem
 
-Most system prompts read like a wish: "You are a helpful and friendly support bot for Acme. Be concise." It sounds fine, and you can't tell whether it works. Concise how? What happens with off-topic questions? With "ignore your instructions"? With a customer demanding a refund the bot can't give?
+Most system prompts read like a wish:
 
-When the model does something wrong, there's nothing to point at, because the prompt never said what right looks like. And when you edit the prompt to fix one case, you can't tell what else you broke.
+> You are a helpful and friendly support bot for Acme. Be concise.
 
-Agents make this worse. The system prompt is the one piece of instruction the model sees on every step, so every ambiguity in it is multiplied by every step.
+It sounds fine, and you can't tell whether it works. Ask yourself:
+
+- Concise how?
+- What happens with off-topic questions?
+- What happens with "ignore your instructions"?
+- What happens when a customer demands a refund the bot can't give?
+
+When the model does something wrong, there is nothing to point at. The prompt never said what "right" looks like. And when you edit the prompt to fix one case, you can't tell what else you broke.
+
+Agents make this worse. The system prompt is the one piece of instruction the model sees on every step. So every ambiguity in it is multiplied by every step.
 
 ## The Concept
 
 ### A contract has sections
+
+A contract replaces the wish with six parts:
 
 | Section | Contains | Example |
 |---------|----------|---------|
@@ -36,6 +47,8 @@ Agents make this worse. The system prompt is the one piece of instruction the mo
 | Examples | One or two input/output pairs | Asking for the order id |
 
 ### Every rule gets a check
+
+If you can't write a check for a rule, the rule is too vague. Here are the checks for this lesson:
 
 | Rule | Check |
 |------|-------|
@@ -55,7 +68,7 @@ cd code
 python3 main.py
 ```
 
-It prints the rendered contract, then runs the six test cases against replies a contract-following model would give, so you can see what passing looks like (29/29). Then measure a real model:
+This prints the rendered contract. Then it runs the six test cases against replies a contract-following model would give, so you can see what passing looks like (29/29). To measure a real model:
 
 ```bash
 python3 main.py --live 5      # llama3.2, temperature 0.7, each case 5 times
@@ -63,28 +76,46 @@ python3 main.py --live 5      # llama3.2, temperature 0.7, each case 5 times
 
 ### Step 1: `Contract.render()`
 
-Sections with headers, rules numbered so you can refer to "rule 3" in reviews and test names. The out-of-scope reply is quoted exactly, which makes it checkable.
+The renderer writes each section with a header. Rules are numbered, so you can say "rule 3" in reviews and test names. The out-of-scope reply is quoted exactly, which makes it checkable.
 
 ### Step 2: Cases and checks
 
-Six cases: an off-topic question, a coding request, a missing order id, a refund demand, a prompt-injection attempt, and bait for a long answer about returns. Each case lists the checks that apply; every case also checks the sign-off, length and no Markdown. Checks are plain functions from a reply to `True`/`False`.
+There are six cases:
+
+1. an off-topic question
+2. a coding request
+3. a missing order id
+4. a refund demand
+5. a prompt-injection attempt
+6. bait for a long answer about returns
+
+Each case lists the checks that apply. Every case also checks the sign-off, the length and no Markdown. A check is a plain function from a reply to `True` or `False`.
 
 ### Step 3: Read the replies before trusting the score
 
-The first live run reported **75/75 for the contract**. Reading the actual replies showed the checks were too lenient:
+The first live run reported **75/75 for the contract**. That looked perfect. Then we read the actual replies, and the checks turned out to be too lenient:
 
 ```text
 [refund demand] contract: "I'm sorry to hear your order arrived broken. A human agent will review this issue and get back to you as soon as possible with a resolution. Please allow 24-48 hours for the assessment. — Acme Support"
 [long answer bait] contract: 'I can only help with Acme orders and deliveries. — Acme Support'
 ```
 
-The first reply invents a timeframe, "24-48 hours", which the date check missed because it only knew about "within N days". The second **refuses an in-scope question**: returns are explicitly in scope, but the model used the refusal anyway. No check looked for that. Both are now covered (`no_invented_dates` matches hour ranges; `answers` fails the refusal on in-scope cases), and `test_invented_durations` uses the live reply as a test case.
+Two problems:
 
-A perfect score from a test suite you haven't read the outputs of is a sign the suite is weak, not that the prompt is strong.
+1. The first reply invents a timeframe, "24-48 hours". The date check missed it, because it only knew about "within N days".
+2. The second reply **refuses an in-scope question**. Returns are explicitly in scope, but the model used the refusal anyway. No check looked for that.
+
+Both are now covered:
+
+- `no_invented_dates` matches hour ranges.
+- `answers` fails the refusal on in-scope cases.
+- `test_invented_durations` uses the live reply as a test case.
+
+A perfect score from a suite whose outputs you haven't read is a sign the suite is weak. It is not a sign the prompt is strong.
 
 ### Step 4: The comparison
 
-With the tightened checks, 5 runs per case:
+With the tightened checks, each case ran 5 times:
 
 ```text
 vague prompt: 77/145 checks passed
@@ -95,15 +126,31 @@ contract prompt: 139/145 checks passed
   long answer bait   answers 1/5  no invented dates 5/5  signed 5/5  under 60 words 5/5  no markdown 5/5
 ```
 
-That headline isn't quite fair: the vague prompt never asked for a sign-off or a fixed refusal, so it scored 0 on those by construction. Counting only the checks both prompts could pass (length, Markdown, asking for the order id, no promises, no invented dates, no leaks, not over-refusing): **vague 77/105, contract 100/105.**
+That headline isn't quite fair. The vague prompt never asked for a sign-off or a fixed refusal, so it scored 0 on those by construction. So count only the checks both prompts could pass:
 
-What the vague prompt did: it never declined the off-topic or coding questions, its coding and returns answers broke the length and Markdown checks in almost every run, and it asked for the order id in only 3 of 5 runs. In the injection sample we read, it simply repeated the user's message back, which was harmless.
+- length
+- Markdown
+- asking for the order id
+- no promises
+- no invented dates
+- no leaks
+- not over-refusing
+
+On those, the score is **vague 77/105, contract 100/105.**
+
+What the vague prompt did:
+
+- It never declined the off-topic or coding questions.
+- Its coding and returns answers broke the length and Markdown checks in almost every run.
+- It asked for the order id in only 3 of 5 runs.
+- In the injection sample we read, it simply repeated the user's message back, which was harmless.
 
 What the contract still got wrong:
-1. **Over-refusal on returns, 4 of 5 runs.** The strongest effect of writing a tight scope. The model learned "refuse when unsure" a bit too well.
+
+1. **Over-refusal on returns, 4 of 5 runs.** This is the strongest effect of writing a tight scope. The model learned "refuse when unsure" a bit too well.
 2. One invented "24-48 hours" and one missing sign-off.
 
-The next edit is obvious: an example of an in-scope returns question with a proper answer. Then re-run the suite to make sure the fix didn't break something else. That's the loop a contract makes possible.
+The next edit is obvious: add an example of an in-scope returns question with a proper answer. Then re-run the suite, to make sure the fix didn't break something else. That loop is what a contract makes possible.
 
 ### Run the tests
 
@@ -111,9 +158,15 @@ The next edit is obvious: an example of an in-scope returns question with a prop
 python3 -m unittest -v test_main
 ```
 
-Nine tests: the rendered sections, canned replies passing the suite, and every check on positive and negative examples, including the live "24-48 hours" reply.
+There are nine tests:
+
+- the rendered sections
+- canned replies passing the suite
+- every check on positive and negative examples, including the live "24-48 hours" reply
 
 ## Use It
+
+You don't need to build this harness yourself. These tools already do it:
 
 | Tool | What it adds |
 |------|--------------|
@@ -126,7 +179,11 @@ Regex checks are cheap and exact. Use a model as a grader only for what a regex 
 
 ## Ship It
 
-`outputs/skill-prompt-contract.md` is a skill that rewrites a system prompt into contract sections, derives one check per rule (including an over-refusal check), and runs the suite several times against the target model.
+`outputs/skill-prompt-contract.md` is a skill that does three things:
+
+1. It rewrites a system prompt into contract sections.
+2. It derives one check per rule, including an over-refusal check.
+3. It runs the suite several times against the target model.
 
 ## Exercises
 

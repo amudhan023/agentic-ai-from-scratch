@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Lesson 1's pipeline has one fixed shape: search with the question, answer from the top chunk. That shape is wrong for most of the conversation a real assistant has:
+Lesson 1's pipeline has one fixed shape: search with the question, answer from the top chunk. That shape is wrong for much of what a real assistant hears.
 
 | User says | Pipeline does | Should do |
 |-----------|---------------|-----------|
@@ -24,28 +24,33 @@ Lesson 1's pipeline has one fixed shape: search with the question, answer from t
 | "Who would stand in for the payments escalation contact?" | One search; finds Dana, never Dana's deputy | Search, read the name, search again |
 | "Is there a student discount on kettles?" | Answers with the kettle warranty | Say it isn't documented |
 
-Lesson 5 fixed some of this with query transformations, still in a fixed pipeline. The more general fix is to stop deciding the retrieval steps in code and let the model decide, with retrieval as one of its tools. This is what people usually mean by **agentic RAG**.
+Lesson 5 fixed some of this with query transformations, but still inside a fixed pipeline. The more general fix is to stop deciding the retrieval steps in code. Give the model retrieval as one of its tools, and let it decide. This is what people usually mean by **agentic RAG**.
 
 ## The Concept
 
 ### Retrieval in the loop
 
-The agent loop from Phase 3, with two tools:
+This is the agent loop from Phase 3, with two tools:
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
 | `search_docs` | `query`, optional `k` | `[id] (score) text` lines, or "No results above 0.35 (best was 0.26)..." |
 | `read_doc` | `doc` | The whole document, for when a chunk isn't enough |
 
-The model chooses the query (its own rewrite, Lesson 5), reads the results, and decides: answer, search again with new words, read a full document, or say it isn't documented.
+The model chooses the query (its own rewrite, as in Lesson 5) and reads the results. Then it picks one of four moves:
+
+1. Answer.
+2. Search again with new words.
+3. Read a full document.
+4. Say it isn't documented.
 
 ### A search tool for a model, not a person
 
 | Design choice | Why |
 |---------------|-----|
 | Chunk ids in brackets | The model can cite them, and you can check the citations |
-| Scores shown | The model can see a weak match is weak |
-| A threshold, with an explicit "no results" message | "Nothing relevant" becomes an observation it can act on, instead of three irrelevant chunks it feels obliged to use |
+| Scores shown | The model can see that a weak match is weak |
+| A threshold, with an explicit "no results" message | "Nothing relevant" becomes an observation the model can act on, instead of three irrelevant chunks it feels obliged to use |
 | Short snippets, `read_doc` for more | Results fit the context (Phase 2 · Lesson 9) |
 | Errors as strings | A bad id is something to fix, not a crash (Phase 2 · Lesson 5) |
 
@@ -57,7 +62,7 @@ The model chooses the query (its own rewrite, Lesson 5), reads the results, and 
 | Latency | Predictable | Varies with the number of steps |
 | Small talk | Searches anyway | Can skip |
 | Multi-hop | Fails | Can chain searches |
-| New failure | | Not searching when it should; searching in circles |
+| New failure | None | Not searching when it should; searching in circles |
 
 ## Build It
 
@@ -87,21 +92,37 @@ python3 main.py
            calls: search_docs('Is there a student discount on kettles')
 ```
 
-The offline agent is `scripted()`, a deterministic policy that reads the messages like a tool-using model would: skip search for small talk, search with the question, follow up with a name it found when the question asks who stands in for someone, say "not documented" when the tool reports no results, otherwise answer from the top result. Be clear about its limits: the follow-up rule is written for this kind of question. Deciding *when* a follow-up search is needed is exactly the judgement a real model has to make, and the live run tests it.
+The offline agent is `scripted()`, a deterministic policy. It reads the messages the way a tool-using model would:
 
-The agent's context is smaller on single-hop and undocumented questions: the threshold dropped weak results, so it read one line instead of three.
+1. Skip search for small talk.
+2. Search with the question.
+3. Follow up with a name it found, when the question asks who stands in for someone.
+4. Say "not documented" when the tool reports no results.
+5. Otherwise, answer from the top result.
+
+Know its limits. The follow-up rule is written for this kind of question. Deciding *when* a follow-up search is needed is exactly the judgement a real model has to make, and the live run tests it.
+
+Look at the context sizes too. The agent reads less on the single-hop and undocumented questions, because the threshold dropped weak results. It read one line instead of three.
 
 ### Step 1: `search_docs()`
 
-Scores every chunk, keeps the top `k` with a score of at least `min_score`, and formats them for a model. When nothing passes, it says so and reports the best score, so the model (and you, in the logs) can see how close it was.
+It scores every chunk and keeps the top `k` with a score of at least `min_score`. Then it formats them for a model.
+
+When nothing passes, it says so and reports the best score. That way the model, and you in the logs, can see how close it was.
 
 ### Step 2: `agent()`
 
-The Phase 3 loop: call the model; if it returns tool calls, run them and append the results; stop when it answers or after `max_steps`. Unknown tools come back as error strings. It records every call and how many characters of tool output the model read.
+This is the Phase 3 loop:
+
+1. Call the model.
+2. If it returns tool calls, run them and append the results.
+3. Stop when it answers or after `max_steps`.
+
+Unknown tools come back as error strings. The loop records every call and how many characters of tool output the model read.
 
 ### Step 3: `pipeline()`
 
-Lesson 1 in four lines, using the same `search_docs` without a threshold, so the comparison is only about who decides.
+This is Lesson 1 in four lines. It uses the same `search_docs` without a threshold, so the comparison is only about who decides.
 
 ### Step 4: With a real model
 
@@ -111,7 +132,14 @@ export AGENT_MODEL=llama3.2       # needs native tool calling
 python3 main.py --live
 ```
 
-Four things to check in the calls line: does it skip search on "Thanks"? What query does it write (your words or its own)? On the multi-hop question, does it search a second time with the name, or answer "Dana Okafor"? On the discount question, does it trust "No results" or answer from general knowledge? Small models often fail the second and fourth; that is the new failure mode in the table above.
+Check four things in the `calls` line:
+
+1. Does it skip search on "Thanks"?
+2. What query does it write: your words, or its own?
+3. On the multi-hop question, does it search a second time with the name, or just answer "Dana Okafor"?
+4. On the discount question, does it trust "No results", or answer from general knowledge?
+
+Small models often fail the second search and the "no results" case. That is the new failure mode from the table above.
 
 ### Run the tests
 
@@ -119,7 +147,16 @@ Four things to check in the calls line: does it skip search on "Thanks"? What qu
 python3 -m unittest -v test_main
 ```
 
-Eight tests: search output format, the no-results message, `read_doc`, unknown tools as observations, the step limit, correctness of agent vs pipeline, search counts per case, and the second query using the first result.
+There are eight tests:
+
+- search output format
+- the no-results message
+- `read_doc`
+- unknown tools as observations
+- the step limit
+- correctness of agent against pipeline
+- search counts per case
+- the second query using the first result
 
 ## Use It
 
@@ -133,14 +170,21 @@ Eight tests: search output format, the no-results message, `read_doc`, unknown t
 
 ## Ship It
 
-`outputs/skill-retrieval-tool.md` is a skill that exposes retrieval to an agent: tool schemas and descriptions, model-readable results with ids and scores, a threshold with an explicit no-results message, a read-more tool, a step cap, and tests for small talk, multi-hop and undocumented questions.
+`outputs/skill-retrieval-tool.md` is a skill that exposes retrieval to an agent. It covers:
+
+- tool schemas and descriptions
+- model-readable results with ids and scores
+- a threshold with an explicit no-results message
+- a read-more tool
+- a step cap
+- tests for small talk, multi-hop and undocumented questions
 
 ## Exercises
 
 1. **Easy.** Set `min_score=0` in `search_docs`. What does the scripted agent answer for the discount question now? What would a real model do?
-2. **Medium.** Add a `filters` argument to `search_docs` (e.g. `{"doc": "teams.md"}`) and describe it in the schema. Does a live model use it?
-3. **Medium.** Make the agent cite every chunk id it used, and write a check that every cited id was actually returned by a tool call in this run.
-4. **Hard.** Add a question whose answer needs three hops. Run `--live` ten times and count: answered right, gave up early, searched in circles until the step limit. What changes when you add "you may search several times" to the tool description instead of the system prompt?
+2. **Medium.** Add a `filters` argument to `search_docs` (for example `{"doc": "teams.md"}`) and describe it in the schema. Does a live model use it?
+3. **Medium.** Make the agent cite every chunk id it used. Write a check that every cited id was actually returned by a tool call in this run.
+4. **Hard.** Add a question whose answer needs three hops. Run `--live` ten times and count three outcomes: answered right, gave up early, and searched in circles until the step limit. Then add "you may search several times" to the tool description instead of the system prompt. What changes?
 
 ## Key Terms
 

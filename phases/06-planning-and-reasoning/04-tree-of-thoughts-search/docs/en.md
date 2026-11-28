@@ -16,11 +16,19 @@
 
 ## The Problem
 
-Some problems can't be solved left to right. In the Game of 24 (combine 4, 9, 10 and 13 with + − × ÷ to make 24), the first step that looks good often leads nowhere, and you only find out two steps later. A model generating an answer token by token is doing greedy search: it commits to each step and can't take it back.
+Some problems can't be solved left to right. Take the Game of 24: combine 4, 9, 10 and 13 with + − × ÷ to make 24. The first step that looks good often leads nowhere, and you only find out two steps later.
 
-Tree of Thoughts (Yao et al., 2023) makes the search explicit. The model proposes a few candidate steps, the model (or code) rates the states they lead to, and a search algorithm decides what to explore. On the Game of 24, the paper reported GPT-4 going from 4% with chain-of-thought to 74% with ToT. The cost was many more model calls per puzzle.
+A model that writes an answer token by token is doing greedy search. It commits to each step and can't take it back.
 
-This lesson builds the search with an exact proposer and a cheap heuristic evaluator, so you can see what the search strategy alone contributes, and what it costs.
+Tree of Thoughts (Yao et al., 2023) makes the search explicit:
+
+1. The model proposes a few candidate steps.
+2. The model (or code) rates the states they lead to.
+3. A search algorithm decides what to explore next.
+
+On the Game of 24, the paper reported GPT-4 going from 4% with chain-of-thought to 74% with ToT. The price was many more model calls per puzzle.
+
+This lesson uses an exact proposer and a cheap heuristic evaluator. That way you can see what the search strategy alone contributes, and what it costs.
 
 ## The Concept
 
@@ -43,7 +51,13 @@ This lesson builds the search with an exact proposer and a cheap heuristic evalu
 
 ### The evaluator decides everything
 
-Each strategy trusts the evaluator differently. Greedy follows it blindly: if the top-rated first step is a dead end, it's over. Beam search hedges with width. DFS uses the evaluator only to *order* the children and to prune hopeless ones, and recovers from bad orderings by backtracking. A weak evaluator hurts greedy most.
+Each strategy trusts the evaluator differently:
+
+- **Greedy** follows it blindly. If the top-rated first step is a dead end, it's over.
+- **Beam search** hedges with width.
+- **DFS** uses the evaluator only to *order* the children and to prune hopeless ones. When the ordering is bad, it backtracks.
+
+So a weak evaluator hurts greedy search most.
 
 ## Build It
 
@@ -69,26 +83,37 @@ some solutions found by dfs:
 
 ![Greedy, beam search and DFS on the same tree with a misleading evaluator, and the results on the 10 puzzles: greedy 0, beam 5 3, beam 20 9, DFS 10](assets/search-strategies.svg)
 
-Ten puzzles, all solvable (an exhaustive search checks). The evaluator is deliberately weak at depth 1: it prefers states where two numbers multiply to something near 24, which is often the wrong idea.
+The setup is ten puzzles, all solvable (an exhaustive search checks this). The evaluator is weak on purpose at depth 1. It prefers states where two numbers multiply to something near 24, which is often the wrong idea.
 
-- **Greedy: 0/10.** It follows the heuristic's first choice on every puzzle, and the heuristic's first choice is never right here.
-- **Beam 5: 3/10; beam 20: 9/10.** Width compensates for a weak evaluator, at a price: beam 20 costs nearly 600 evaluator calls per puzzle.
-- **DFS: 10/10 at 267 calls per puzzle.** It uses the same evaluator, but only to decide what to try first and what to prune; when a path dies, it backs up. Less than half of beam 20's cost, and it solved more.
-- The three solutions shown are the classic hard ones: they need fractions (`5 × (5 − 1/5)`), which a left-to-right "looks close to 24" approach never reaches.
+What the numbers show:
 
-With a model as evaluator, every one of these calls is a model call. 267 calls per puzzle is affordable for a puzzle benchmark and not for most production requests. That's the real lesson: search is for problems where being right matters more than the cost of many calls, and where a good evaluator exists.
+- **Greedy: 0/10.** It follows the heuristic's first choice on every puzzle. Here that first choice is never right.
+- **Beam 5: 3/10. Beam 20: 9/10.** Width makes up for a weak evaluator, but it costs a lot. Beam 20 needs nearly 600 evaluator calls per puzzle.
+- **DFS: 10/10 at 267 calls per puzzle.** It uses the same evaluator. But it only uses it to decide what to try first and what to prune. When a path dies, it backs up. That is less than half of beam 20's cost, and it solved more.
+- **The three solutions shown are the classic hard ones.** They need fractions (`5 × (5 − 1/5)`). A left-to-right "looks close to 24" approach never reaches them.
+
+With a model as the evaluator, every one of these calls is a model call. 267 calls per puzzle is fine for a puzzle benchmark. It is too much for most production requests.
+
+That is the real lesson. Use search when being right matters more than the cost of many calls, and when a good evaluator exists.
 
 ### Step 1: States and `propose()`
 
-A state is a tuple of `(Fraction, expression)`. `propose()` returns every state reachable by combining two numbers, skipping mirrored duplicates like `a+b` / `b+a`. Fractions keep `8/3` exact; with floats, `8 / (3 − 8/3)` comes out as 23.99999999999999.
+A state is a tuple of `(Fraction, expression)`. `propose()` returns every state reachable by combining two numbers. It skips mirrored duplicates like `a+b` and `b+a`.
+
+Fractions keep `8/3` exact. With floats, `8 / (3 − 8/3)` comes out as 23.99999999999999.
 
 ### Step 2: `heuristic()`
 
-With two numbers left, it looks one step ahead exactly (1.0 if 24 is reachable, else 0.0), like the paper's "sure / impossible". With three or four, it scores how close the best pairwise product gets to 24. That's cheap and often misleading, which is the point.
+- **Two numbers left:** it looks one step ahead exactly. It returns 1.0 if 24 is reachable, else 0.0. This is like the paper's "sure / impossible".
+- **Three or four numbers left:** it scores how close the best pairwise product gets to 24.
+
+That is cheap, and often misleading. Misleading is the point here.
 
 ### Step 3: `beam()` and `dfs()`
 
-`beam()` expands every state in the frontier, scores all children, and keeps the top `width`. `dfs()` scores the children of a state, tries them best-first, skips those under the pruning threshold, and returns the first solution it finds. `Counter` wraps the evaluator and counts calls, which is how the cost column is produced.
+- `beam()` expands every state in the frontier, scores all children, and keeps the top `width`.
+- `dfs()` scores the children of a state and tries them best-first. It skips any below the pruning threshold, and returns the first solution it finds.
+- `Counter` wraps the evaluator and counts calls. That is how the cost column is produced.
 
 ### Step 4: A model as the evaluator
 
@@ -98,7 +123,12 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-`model_value()` asks the model whether three numbers can make 24 and maps "sure / likely / impossible" to 1.0 / 0.5 / 0. (Two-number states still use the exact check.) It's slow: hundreds of calls per strategy. Compare the solved column with the offline heuristic. Is a model a better evaluator than "close to 24"? Does DFS still win if the model rates good states "impossible" and prunes them?
+`model_value()` asks the model whether three numbers can make 24. It maps "sure / likely / impossible" to 1.0 / 0.5 / 0. Two-number states still use the exact check.
+
+It is slow: hundreds of calls per strategy. Compare the solved column with the offline heuristic:
+
+1. Is a model a better evaluator than "close to 24"?
+2. Does DFS still win if the model rates good states "impossible" and prunes them?
 
 ### Run the tests
 
@@ -106,7 +136,15 @@ python3 main.py --live
 python3 -m unittest -v test_main
 ```
 
-Seven tests: proposals reduce the state by one number, exact fractions and no division by zero, the goal test, the exact two-number evaluation, all puzzles solvable, the scoreboard, and a found solution evaluating to exactly 24.
+There are seven tests:
+
+- proposals reduce the state by one number
+- exact fractions, and no division by zero
+- the goal test
+- the exact two-number evaluation
+- all puzzles being solvable
+- the scoreboard
+- a found solution evaluating to exactly 24
 
 ## Use It
 
@@ -119,13 +157,18 @@ Seven tests: proposals reduce the state by one number, exact fractions and no di
 
 ## Ship It
 
-`outputs/skill-thought-search.md` is a skill that decides whether a task needs search, then sets it up: state, proposer, evaluator and goal test; strategy choice; a call budget; and a measurement of success against evaluator calls.
+`outputs/skill-thought-search.md` is a skill that decides whether a task needs search, then sets it up. It covers:
+
+- the state, proposer, evaluator and goal test
+- strategy choice
+- a call budget
+- a measurement of success against evaluator calls
 
 ## Exercises
 
-1. **Easy.** Change the DFS pruning threshold to 0 and to 0.2. How do solved count and calls change?
+1. **Easy.** Change the DFS pruning threshold to 0 and to 0.2. How do the solved count and the calls change?
 2. **Medium.** Make the proposer return only the 4 children with the highest heuristic, like a model proposing a few ideas. Which strategies lose puzzles?
-3. **Medium.** Write a better heuristic for three-number states (try: can any pair combine to a number that, with the third, makes 24 in one step?). Re-run all strategies.
+3. **Medium.** Write a better heuristic for three-number states. Try this: can any pair combine to a number that, with the third, makes 24 in one step? Re-run all strategies.
 4. **Hard.** Implement best-first search with a priority queue over all open states, capped at 100 evaluator calls per puzzle. Compare it with DFS at the same budget.
 
 ## Key Terms

@@ -18,9 +18,11 @@
 
 A customer told your support agent last week that she is allergic to nickel. Today she asks which kettle to buy. The agent recommends the stainless-steel one.
 
-Nothing is wrong with the model. The allergy was in last week's conversation, and last week's conversation is not in today's request. A model has no memory between calls. Each call sees one window of tokens, and nothing else: no database, no "previous session", no user profile, unless your code put it there.
+Nothing is wrong with the model. The allergy was in last week's conversation, and last week's conversation is not in today's request. A model has no memory between calls. Each call sees one window of tokens and nothing else: no database, no "previous session", no user profile, unless your code put it there.
 
-The same failure happens inside a single session. Phase 3 · Lesson 11 trimmed old tool output to save tokens. If the fact you needed was in the part you trimmed, the agent has forgotten it. Every memory technique in this phase answers the same question: **what goes into the window for this call?**
+The same failure happens inside one session. Phase 3 · Lesson 11 trimmed old tool output to save tokens. If the fact you needed was in the part you trimmed, the agent has forgotten it.
+
+Every memory technique in this phase answers one question: **what goes into the window for this call?**
 
 ## The Concept
 
@@ -30,11 +32,11 @@ The same failure happens inside a single session. Phase 3 · Lesson 11 trimmed o
 |------|------------------|------------|
 | **Write** | After a turn: decide what is worth keeping, and store it | Lessons 6, 7, 8, 10 |
 | **Store** | Outside the model: a list, a file, a vector store, a database | Lessons 4, 5, 10 |
-| **Read** | Before a call: pick what is relevant, and put it into the context | Lessons 5, 6, 7 |
+| **Read** | Before a call: pick what is relevant and put it into the context | Lessons 5, 6, 7 |
 | **Fit** | Before a call: make everything fit the budget | Lessons 1, 2, 3, 9 |
 | **Protect** | Everywhere: keep wrong or hostile content out | Lesson 11 |
 
-The model never touches the store directly. Your code reads from it and writes text into the prompt. That is why this phase is called *context engineering*.
+The model never touches the store. Your code reads from it and writes text into the prompt. That is why this phase is called *context engineering*.
 
 ### Sections, priorities, positions
 
@@ -43,17 +45,22 @@ A prompt is not one string. It is a stack of sections with different jobs:
 | Section | Job | If dropped |
 |---------|-----|-----------|
 | Instructions | Who the agent is, the rules | Behaviour drifts |
-| Memory | Facts about this user or this task from earlier | Personalisation and safety constraints vanish |
+| Memory | Facts about this user or task from earlier | Personalisation and safety constraints vanish |
 | Retrieved facts | Documents relevant to this question | The model guesses |
-| History | The conversation so far | It repeats itself, loses the thread |
+| History | The conversation so far | It repeats itself and loses the thread |
 | Filler | Everything that "might be useful" | Usually nothing |
 | Task | The current request | There is no request |
 
-Each section has two numbers. **Priority** decides what survives when the budget is tight. **Order** decides where it sits in the prompt. They are separate on purpose: the most important section is not always the one that should come first.
+Each section has two numbers:
+
+- **Priority** decides what survives when the budget is tight.
+- **Order** decides where the section sits in the prompt.
+
+They are separate on purpose. The most important section is not always the one that should come first.
 
 ### Position matters too
 
-Models do not read a long context evenly. Liu et al. found that facts in the middle of a long context are used less reliably than facts near the start or the end ("lost in the middle"). That is why the builder lets you move a section, not just keep or drop it.
+Models do not read a long context evenly. Liu et al. found that facts in the middle of a long context are used less reliably than facts near the start or the end ("lost in the middle"). That is why the builder lets you *move* a section, not just keep or drop it.
 
 ## Build It
 
@@ -70,22 +77,33 @@ tight budget (catalogue dropped)   ~ 122 tokens  dropped=['Catalogue']  answers=
 very tight budget                  ~  72 tokens  dropped=['Catalogue', 'Product facts']  answers=['nordic']
 ```
 
-The offline answers come from `scripted()`, a stand-in model that can only use what is in its window. It is deterministic so the tests can rely on it. The interesting rows are the first and the last:
+The offline answers come from `scripted()`, a stand-in model that can only use what is in its window. It is deterministic, so the tests can rely on it. Two rows matter most:
 
-- **No memory:** the allergy is not in the window, so the "model" recommends the best seller.
-- **Very tight budget:** the memory survives (priority 90), but the product facts (priority 80) are dropped. The model knows she is allergic to nickel, but not which kettle contains nickel. Keeping the memory was not enough; it needed the fact that makes the memory useful.
+- **No memory.** The allergy is not in the window, so the "model" recommends the best seller.
+- **Very tight budget.** The memory survives (priority 90), but the product facts (priority 80) are dropped. The model knows she is allergic to nickel, but not which kettle contains nickel. Keeping the memory was not enough. It needed the fact that makes the memory useful.
 
 ### Step 1: `Section` and `ContextBuilder`
 
-`add(name, text, priority, order, role)` records a section and skips empty ones, so optional sections (no memory for a new user) cost nothing. `build()` sorts by priority, pops the lowest until the total fits, then re-sorts the survivors by order. System sections become one system message with `## Name` headers; user sections become the user message. It returns the messages and a report of what was kept and dropped. Log that report: when an agent misbehaves, the first question is "what did it actually see?"
+`add(name, text, priority, order, role)` records a section. It skips empty ones, so optional sections (no memory for a new user) cost nothing.
+
+`build()` does four things:
+
+1. Sort the sections by priority.
+2. Pop the lowest until the total fits the budget.
+3. Re-sort the survivors by order.
+4. Make the messages: system sections become one system message with `## Name` headers, and user sections become the user message.
+
+It also returns a report of what was kept and dropped. Log that report. When an agent misbehaves, the first question is "what did it actually see?"
 
 ### Step 2: One request, five contexts
 
-`assemble()` builds the same request with or without memory, with the memory early or last, and at three budgets. Print the budget-200 prompt at the end of the output and read it as the model would. The 60-line catalogue is gone, and nothing of value went with it.
+`assemble()` builds the same request five ways: with and without memory, with the memory early or last, and at three budgets. Print the budget-200 prompt at the end of the output and read it as the model would. The 60-line catalogue is gone, and nothing of value went with it.
 
 ### Step 3: Whole-section dropping is crude
 
-The builder drops a section entirely or keeps it entirely. That is the simplest policy that works, and it makes priorities easy to reason about. Its weakness shows in the last row: two related sections with different priorities get separated. Lessons 2, 3 and 9 add finer tools: truncating within a section, summarising it, compacting it.
+The builder drops a section entirely or keeps it entirely. That is the simplest policy that works, and it makes priorities easy to reason about.
+
+Its weakness shows in the last row: two related sections with different priorities get separated. Lessons 2, 3 and 9 add finer tools: truncating inside a section, summarising it, compacting it.
 
 ### Step 4: Measure with a real model
 
@@ -98,10 +116,10 @@ python3 main.py --live 3
 This sends each of the five contexts three times at temperature 0.7 and classifies each answer with `judge()`. Before you run it, write down your predictions:
 
 1. How often does "no memory" pick the Copper kettle anyway?
-2. Does "memory, last" beat "memory, early"? With only about 1,100 tokens, "lost in the middle" may not show at all; try making the catalogue ten times longer.
-3. In "very tight budget", does the model guess that stainless steel contains nickel from its own training, or does it need the product facts?
+2. Does "memory, last" beat "memory, early"? With about 1,100 tokens, "lost in the middle" may not show at all. Try a catalogue ten times longer.
+3. In "very tight budget", does the model guess that stainless steel contains nickel from its training, or does it need the product facts?
 
-Real models are not as tidy as `scripted()`. Record what actually happens, including the runs where it ignores the memory. Those are the cases this phase is about.
+Real models are not as tidy as `scripted()`. Record what actually happens, including the runs where the model ignores the memory. Those are the cases this phase is about.
 
 ### Run the tests
 
@@ -109,7 +127,15 @@ Real models are not as tidy as `scripted()`. Record what actually happens, inclu
 python3 -m unittest -v test_main
 ```
 
-Nine tests: the token estimate, drop order, layout by order, empty sections, which sections each budget drops, memory position, and that the scripted answer changes with the context.
+There are nine tests:
+
+- the token estimate
+- drop order
+- layout by order
+- empty sections
+- which sections each budget drops
+- memory position
+- the scripted answer changing with the context
 
 ## Use It
 
@@ -121,17 +147,17 @@ Nine tests: the token estimate, drop order, layout by order, empty sections, whi
 | Claude Code | `CLAUDE.md` files and auto-compaction decide what each request contains |
 | Letta (MemGPT) | Explicit "core memory" blocks in the prompt, edited by the agent through tools |
 
-Every one of these is a context builder with opinions. Knowing that, you can ask any of them the same question: show me the exact messages you sent.
+Every one of these is a context builder with opinions. So you can ask any of them the same question: show me the exact messages you sent.
 
 ## Ship It
 
-`outputs/skill-context-audit.md` is a skill that audits what an agent puts in its window: it lists every section with its size, priority and position, checks that constraints and the facts they depend on survive tight budgets together, and adds a "what did the model see" log line.
+`outputs/skill-context-audit.md` is a skill that audits what an agent puts in its window. It lists every section with its size, priority and position. It checks that constraints and the facts they depend on survive tight budgets together. It adds a "what did the model see" log line.
 
 ## Exercises
 
 1. **Easy.** Add a "Recent orders" section with priority 85. At budget 90, which sections survive now?
-2. **Medium.** Make the builder truncate the lowest-priority section to fit instead of dropping it whole. Keep the head of the text and add a `[... truncated ...]` marker.
-3. **Medium.** Give sections a `requires` field (`Customer memory` requires `Product facts`), so that a section is dropped when something it depends on is dropped. Does that fix the last row, or make it worse?
+2. **Medium.** Make the builder truncate the lowest-priority section to fit, instead of dropping it whole. Keep the head of the text and add a `[... truncated ...]` marker.
+3. **Medium.** Give sections a `requires` field (`Customer memory` requires `Product facts`), so a section is dropped when something it depends on is dropped. Does that fix the last row, or make it worse?
 4. **Hard.** Run `--live 10` with the catalogue repeated 10, 50 and 200 times, with the memory at order 10, 50 and 90. Plot how often the answer is "copper, says why". Do you see a "lost in the middle" curve with your model?
 
 ## Key Terms

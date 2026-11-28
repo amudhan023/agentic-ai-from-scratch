@@ -16,11 +16,11 @@
 
 ## The Problem
 
-An agent's long-term memory is useless if it can't find the right memory. The user asks to "see a doctor"; the note that matters says "the physician has a clinic on weekdays". Search by keyword and you get nothing: the two texts share no words.
+An agent's long-term memory is useless if it can't find the right memory. The user asks to "see a doctor". The note that matters says "the physician has a clinic on weekdays". A keyword search finds nothing, because the two texts share no words.
 
-Lessons 5 to 7 store memories and retrieve them by similarity. "Similarity" there means similarity between **embeddings**: lists of numbers computed from text. Most people use an embedding API and treat it as magic. When retrieval then fails ("why didn't it find the obvious note?"), they have no idea where to look.
+Lessons 5 to 7 store memories and retrieve them by similarity. "Similarity" there means similarity between **embeddings**: lists of numbers computed from text. Most people call an embedding API and treat it as magic. When retrieval then fails ("why didn't it find the obvious note?"), they have no idea where to look.
 
-So in this lesson you build embeddings yourself, three times, each fixing a failure of the last. Then you run the same test against a real embedding model and see what it fixes that yours can't.
+So in this lesson you build embeddings yourself, three times. Each one fixes a failure of the last. Then you run the same test against a real embedding model and see what it fixes that yours can't.
 
 ## The Concept
 
@@ -37,17 +37,30 @@ An embedding maps a text to a vector. You compare two vectors by the angle betwe
 
 ### TF-IDF
 
-Each word is a dimension. Its weight is how often it appears in this text (term frequency) times how rare it is across all documents (inverse document frequency). "the" appears everywhere and gets weight near zero; "physician" is rare and gets weight. No shared words, similarity 0.
+Each word is a dimension. Its weight is how often it appears in this text (term frequency), times how rare it is across all documents (inverse document frequency).
+
+"the" appears everywhere and gets a weight near zero. "physician" is rare, so it gets weight. If two texts share no words, the similarity is 0.
 
 ### Hashed character n-grams
 
-Split each word into overlapping 3-letter pieces: `<restaurant>` gives `<re`, `res`, `est`, ... A typo like `restaurnt` keeps most of those pieces. Instead of a vocabulary, each piece is hashed into one of 512 buckets (the **hashing trick**), so unseen words still get a vector. Spelling is not meaning, though: "cheap" and "inexpensive" share nothing.
+Split each word into overlapping 3-letter pieces: `<restaurant>` gives `<re`, `res`, `est`, and so on. A typo like `restaurnt` keeps most of those pieces.
+
+Instead of a vocabulary, each piece is hashed into one of 512 buckets (the **hashing trick**), so unseen words still get a vector.
+
+Spelling is not meaning, though. "cheap" and "inexpensive" share nothing.
 
 ### PPMI: meaning from neighbours
 
-"You shall know a word by the company it keeps" (Firth, 1957). Count how often each word appears within a few words of each other word. **Pointwise mutual information** asks whether a pair appears together more often than chance would predict; **positive** PMI keeps only the pairs that do. A word's vector is its row of PPMI scores. If "car" and "automobile" both keep company with "engine", "mechanic" and "drive", their vectors point the same way. A text's vector is the average of its words' vectors.
+"You shall know a word by the company it keeps" (Firth, 1957). The method:
 
-Neural embedding models (word2vec, then transformer encoders) learn the same signal far better. Levy and Goldberg showed that word2vec's skip-gram is closely related to factorising a PMI matrix, so PPMI is a fair, small-scale picture of what those models learn.
+1. Count how often each word appears within a few words of each other word.
+2. Ask, with **pointwise mutual information**, whether a pair appears together more often than chance predicts.
+3. Keep only the pairs that do. That is the **positive** part.
+4. A word's vector is its row of PPMI scores.
+
+If "car" and "automobile" both keep company with "engine", "mechanic" and "drive", their vectors point the same way. A text's vector is the average of its words' vectors.
+
+Neural embedding models (word2vec, then transformer encoders) learn the same signal far better. Levy and Goldberg showed that word2vec's skip-gram is closely related to factorising a PMI matrix. So PPMI is a fair, small-scale picture of what those models learn.
 
 ## Build It
 
@@ -78,26 +91,32 @@ ppmi nearest neighbours:
 Read it column by column:
 
 - **TF-IDF** only finds the query that shares words with its document.
-- **Char 3-grams** fix the typo and `training`/`train`. "see a doctor" is marked ok, but for the wrong reason: `see` shares pieces with `sees` in "The physician sees patients". A score of 0.11 is a weak signal; with more documents it would lose.
-- **PPMI** finds all three synonym queries and misses the typo, because `restaurnt` is not a word it has ever seen.
+- **Char 3-grams** fix the typo and `training`/`train`. "see a doctor" is marked ok, but for the wrong reason: `see` shares pieces with `sees` in "The physician sees patients". A score of 0.11 is a weak signal. With more documents it would lose.
+- **PPMI** finds all three synonym queries. It misses the typo, because `restaurnt` is not a word it has ever seen.
 
 No single embedder wins. That is why production search often combines a keyword method and an embedding method ("hybrid search", Phase 5).
 
 ### Step 1: `words()` and `cosine()`
 
-`words()` lowercases, keeps letters, and drops stop words. `cosine()` works on both sparse vectors (dicts, for TF-IDF and PPMI) and dense ones (lists, for n-grams and APIs).
+`words()` lowercases, keeps letters, and drops stop words. `cosine()` works on sparse vectors (dicts, for TF-IDF and PPMI) and on dense ones (lists, for n-grams and APIs).
 
 ### Step 2: `TfIdf`
 
-`fit` happens in `__init__`: count, for every word, how many documents contain it. `embed()` returns `{word: count x idf}`. Note that the IDF is computed from the documents you search, so adding documents changes every vector. Real embedding models don't have this property; their vectors are fixed once the model is trained.
+"Fitting" happens in `__init__`: for every word, count how many documents contain it. `embed()` returns `{word: count x idf}`.
+
+The IDF comes from the documents you search, so adding documents changes every vector. Real embedding models don't work this way. Their vectors are fixed once the model is trained.
 
 ### Step 3: `char_ngrams()`
 
-Pads each word with `<` and `>`, takes every 3-character piece, and adds 1 to bucket `crc32(piece) % 512`. It uses `crc32` rather than Python's `hash()`, which is randomised per process; an embedding that changes between runs cannot be stored.
+It pads each word with `<` and `>`, takes every 3-character piece, and adds 1 to bucket `crc32(piece) % 512`.
+
+It uses `crc32` rather than Python's `hash()`. `hash()` is randomised per process, and an embedding that changes between runs can't be stored.
 
 ### Step 4: `PPMI`
 
-Counts `(word, context)` pairs within 4 words, computes `log(P(w,c) / (P(w) P(c)))`, and keeps positive values. The training corpus `TRAIN` is 21 sentences written so that some synonyms share contexts. That is the honest limitation of this embedder: it only knows what its corpus taught it. Exercise 2 removes the helpful sentences.
+It counts `(word, context)` pairs within 4 words, computes `log(P(w,c) / (P(w) P(c)))`, and keeps positive values.
+
+The training corpus `TRAIN` is 21 sentences, written so that some synonyms share contexts. That is the honest limit of this embedder: it only knows what its corpus taught it. Exercise 2 removes the helpful sentences.
 
 ### Step 5: Test a real embedding model
 
@@ -107,7 +126,9 @@ export AGENT_EMBED_MODEL=nomic-embed-text         # ollama pull nomic-embed-text
 python3 main.py --live
 ```
 
-This adds a fourth column with the same six queries. Before running, predict: will a model trained on the web fix the typo *and* the synonyms? Look at the scores too, not just ok/MISS. Neural embeddings rarely give 0 for unrelated text; the gap between the right document and the next one is what matters. Six queries is far too few to choose a model with; Exercise 4 builds a bigger test.
+This adds a fourth column with the same six queries. Before running, predict: will a model trained on the web fix the typo *and* the synonyms?
+
+Look at the scores too, not just ok/MISS. Neural embeddings rarely give 0 for unrelated text. What matters is the gap between the right document and the next one. Six queries is far too few to choose a model with. Exercise 4 builds a bigger test.
 
 ### Run the tests
 
@@ -115,7 +136,17 @@ This adds a fourth column with the same six queries. Before running, predict: wi
 python3 -m unittest -v test_main
 ```
 
-Ten tests: tokenising, cosine on both vector types, IDF weighting, TF-IDF's blindness to synonyms, n-gram typo tolerance and stability, PPMI neighbours, PPMI failing without shared contexts, ranking order, and the exact scoreboard.
+There are ten tests:
+
+- tokenising
+- cosine on both vector types
+- IDF weighting
+- TF-IDF's blindness to synonyms
+- n-gram typo tolerance and stability
+- PPMI neighbours
+- PPMI failing without shared contexts
+- ranking order
+- the exact scoreboard
 
 ## Use It
 
@@ -127,11 +158,15 @@ Ten tests: tokenising, cosine on both vector types, IDF weighting, TF-IDF's blin
 | scikit-learn `TfidfVectorizer`, `HashingVectorizer` | Production versions of Steps 2 and 3 |
 | MTEB leaderboard | Benchmarks for choosing a model; still test on your own data |
 
-Rules that carry over from this lesson: embed queries and documents with the **same** model, store which model made each vector, and re-embed everything when you change it.
+Three rules carry over from this lesson:
+
+1. Embed queries and documents with the **same** model.
+2. Store which model made each vector.
+3. Re-embed everything when you change the model.
 
 ## Ship It
 
-`outputs/skill-embedding-eval.md` is a skill that builds a small labelled retrieval test from your own data (queries with typos, word forms and synonyms), runs it against candidate embedders, and reports hits and the score gap to the runner-up.
+`outputs/skill-embedding-eval.md` is a skill that builds a small labelled retrieval test from your own data (queries with typos, word forms and synonyms). It runs the test against candidate embedders and reports hits and the score gap to the runner-up.
 
 ## Exercises
 

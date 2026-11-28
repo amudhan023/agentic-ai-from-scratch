@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Lesson 2's plan for a release was correct for the world the planner imagined. The real world had three differences:
+Lesson 2's release plan was correct for the world the planner imagined. The real world differed in three ways:
 
 | Surprise | What the plan assumed | What happened |
 |----------|-----------------------|---------------|
@@ -24,7 +24,9 @@ Lesson 2's plan for a release was correct for the world the planner imagined. Th
 | **Expired** | The registry token is valid | `publish` needs a fresh token |
 | **Drift** | The version needs bumping | Someone already bumped it to 1.5.0 |
 
-Plan-and-execute without replanning stops at the first one. A naive fix, "if something fails, plan again", can be worse: if the new plan starts from the same assumptions, it repeats the same steps and the same failures, and some steps aren't safe to repeat. Bumping the version twice would ship 1.6.0 and skip a release number.
+Plan-and-execute without replanning stops at the first one.
+
+The naive fix is "if something fails, plan again". It can be worse. If the new plan starts from the same assumptions, it repeats the same steps and hits the same failures. Some steps are not safe to repeat. Bumping the version twice would ship 1.6.0 and skip a release number.
 
 ## The Concept
 
@@ -36,7 +38,7 @@ Plan-and-execute without replanning stops at the first one. A naive fix, "if som
 | Starts as | Assumptions (`token_valid`) | Whatever is true |
 | Updated by | Observations | Actions |
 
-The planner only ever sees the belief. Every surprise is a gap between the two, and the only way to close it is to learn from observations.
+The planner only ever sees the belief. Every surprise is a gap between the two. The only way to close the gap is to learn from observations.
 
 ### Turning observations into facts
 
@@ -46,17 +48,22 @@ The planner only ever sees the belief. Every surprise is a gap between the two, 
 | `error: publish needs ['token_valid']` | remove `token_valid` |
 | `error: version is already 1.5.0` | add `version_bumped` |
 
-Tools that return specific errors (Phase 2 · Lesson 5) make this possible. "Error: failed" teaches the planner nothing.
+This works because tools return specific errors (Phase 2 · Lesson 5). "Error: failed" teaches the planner nothing.
 
 ### Three responses
 
 | Strategy | On a surprise | Problem |
 |----------|---------------|---------|
-| **Stop** | Report and stop | Safe; never finishes when anything is unexpected |
-| **Restart** | Plan again from the original belief | Repeats finished steps; repeats the same mistake |
+| **Stop** | Report and stop | Safe, but never finishes when anything is unexpected |
+| **Restart** | Plan again from the original belief | Repeats finished steps and the same mistake |
 | **Replan** | Update the belief, plan the rest from the current state | Needs good observations; costs a planner call per surprise |
 
-Before replanning, decide whether the failure is **transient** (a timeout, a flaky test: retry once, as in Phase 3 · Lesson 6) or **lasting** (expired credentials, a changed world: replan). Retrying a lasting failure wastes steps; replanning a transient one wastes a model call.
+Before replanning, decide what kind of failure you have:
+
+- **Transient** (a timeout, a flaky test): retry once, as in Phase 3 · Lesson 6.
+- **Lasting** (expired credentials, a changed world): replan.
+
+Retrying a lasting failure wastes steps. Replanning a transient one wastes a model call.
 
 ## Build It
 
@@ -88,23 +95,45 @@ replan, all three surprises:
   released version 1.5.0
 ```
 
-Offline, the planner is `forward_planner()`: a simple forward search that produces a correct plan *for whatever belief it is given*. That makes the comparison about the strategies, not the planner's skill. "recov." counts recoveries: retries and replans.
+Offline, the planner is `forward_planner()`. It is a simple forward search that produces a correct plan *for whatever belief it is given*. So the comparison is about the strategies, not the planner's skill. "recov." counts recoveries: retries and replans.
+
+What the table shows:
 
 - **Stop** finishes only when nothing goes wrong.
-- **Restart** handles the flaky test (the retry does the work) and fails the lasting surprises: it replans from the original belief, so it assumes the token is valid again, rebuilds, republishes, fails again, and runs out of its recovery budget after 13 steps.
-- **Replan** handles all of them. With all three surprises: retry the test, learn the version is already bumped (and skip bumping), learn the token is invalid (and add `refresh_token`, which wasn't in the original plan), then finish. 9 steps, version 1.5.0, exactly one bump attempt.
+- **Restart** handles the flaky test, because the retry does the work. It fails the lasting surprises. It replans from the original belief, so it assumes the token is valid again, rebuilds, republishes, fails again, and runs out of its recovery budget after 13 steps.
+- **Replan** handles all of them.
+
+With all three surprises, replan does this:
+
+1. Retries the test.
+2. Learns the version is already bumped, and skips the bump.
+3. Learns the token is invalid, and adds `refresh_token`, which wasn't in the original plan.
+4. Finishes: 9 steps, version 1.5.0, exactly one bump attempt.
 
 ### Step 1: `World`
 
-The release world with surprises switched on per run. `bump_version` refuses to bump twice, the way an idempotent release tool should (Phase 2 · Lesson 7). Without that guard, drift would silently ship 1.6.0.
+This is the release world, with surprises switched on per run.
+
+`bump_version` refuses to bump twice, the way an idempotent release tool should (Phase 2 · Lesson 7). Without that guard, drift would silently ship 1.6.0.
 
 ### Step 2: `update_belief()`
 
-Three rules: success adds effects, "needs [...]" removes those facts, "already" adds `version_bumped`. Small, and specific to these tools' error messages. Make your tools' errors say which fact is wrong, and this function stays small.
+It has three rules:
+
+1. Success adds the tool's effects.
+2. "needs [...]" removes those facts.
+3. "already" adds `version_bumped`.
+
+It is small and specific to these tools' error messages. If your tools' errors say which fact is wrong, this function stays small.
 
 ### Step 3: `run()`
 
-Executes the plan one step at a time. On success, update the belief and continue. On an error: stop (strategy `stop` or budget spent); retry `run_tests` once as a transient failure; otherwise set the belief (updated for `replan`, original for `restart`) and ask the planner for a new plan from the current history.
+It executes the plan one step at a time.
+
+1. On success, update the belief and continue.
+2. On an error, stop if the strategy is `stop` or the budget is spent.
+3. Otherwise retry `run_tests` once as a transient failure.
+4. For anything else, set the belief (updated for `replan`, original for `restart`). Then ask the planner for a new plan from the current history.
 
 ### Step 4: A real model replanning
 
@@ -114,7 +143,20 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-`live_planner()` gets the goal, the tools with needs and gives, the current belief and everything that has happened, and returns the next steps. Watch the "all three" case. Does it add `refresh_token` after the publish error? Does it try `bump_version` again after being told it's already 1.5.0? Does it re-run steps that already succeeded?
+`live_planner()` gets:
+
+- the goal
+- the tools, with what each needs and gives
+- the current belief
+- everything that has happened
+
+It returns the next steps.
+
+Watch the "all three" case and ask:
+
+1. Does it add `refresh_token` after the publish error?
+2. Does it try `bump_version` again after being told it's already 1.5.0?
+3. Does it re-run steps that already succeeded?
 
 ### Run the tests
 
@@ -122,7 +164,15 @@ python3 main.py --live
 python3 -m unittest -v test_main
 ```
 
-Ten tests: the three belief rules, plans from the initial and updated beliefs, no-surprise runs, stop failing, restart's wasted steps, replan handling everything with a single bump, and the world's double-bump guard.
+There are ten tests:
+
+- the three belief rules
+- plans from the initial and the updated belief
+- no-surprise runs
+- stop failing
+- restart's wasted steps
+- replan handling everything with a single bump
+- the world's double-bump guard
 
 ## Use It
 
@@ -135,14 +185,21 @@ Ten tests: the three belief rules, plans from the initial and updated beliefs, n
 
 ## Ship It
 
-`outputs/skill-replanning.md` is a skill that adds replanning to a plan-and-execute agent: an explicit belief, observation-to-fact rules, transient-versus-lasting error classification, replanning from the current state with history, recovery budgets, and idempotency guards on steps that must not repeat.
+`outputs/skill-replanning.md` is a skill that adds replanning to a plan-and-execute agent. It covers:
+
+- an explicit belief
+- observation-to-fact rules
+- transient-versus-lasting error classification
+- replanning from the current state, with history
+- recovery budgets
+- idempotency guards on steps that must not repeat
 
 ## Exercises
 
 1. **Easy.** Make `run_tests` flaky twice in a row. What happens with one retry? Should the retry count be configurable per tool?
 2. **Medium.** Add a surprise where `build` succeeds but produces the wrong version (an observation that says "ok" but isn't). How would the agent notice? Add a check step.
 3. **Medium.** Pass only the last error to `live_planner()` instead of the full history. Does the model repeat earlier mistakes?
-4. **Hard.** Add compensation: if publishing fails after the version was bumped by *this* run, and the run gives up, revert the bump. Which steps need a compensating action, and which are safe to leave?
+4. **Hard.** Add compensation: if publishing fails after *this* run bumped the version, and the run gives up, revert the bump. Which steps need a compensating action, and which are safe to leave?
 
 ## Key Terms
 

@@ -16,11 +16,13 @@
 
 ## The Problem
 
-After nine lessons of planning, decomposition, search, reflection and verification, it's tempting to put all of it in front of every request. A user asks "what's the difference between a list and a tuple?" and the agent writes a plan, executes a one-step plan, and reflects on it. Two or three model calls, several seconds, for an answer one call gives.
+After nine lessons on planning, decomposition, search, reflection and verification, it is tempting to put all of it in front of every request.
 
-The opposite mistake is just as common. "Why is checkout slow since this morning?" can't be planned up front: the second step depends on what the first one finds. A fixed plan written before looking at any data is a guess with extra steps.
+Say a user asks "what's the difference between a list and a tuple?" The agent writes a plan, executes a one-step plan, and reflects on it. That is two or three model calls and several seconds, for an answer one call gives.
 
-Anthropic's guidance on building agents makes the same point: start with the simplest thing that works, a single call or a fixed workflow, and add agentic loops only when the task needs them.
+The opposite mistake is just as common. "Why is checkout slow since this morning?" can't be planned up front. The second step depends on what the first one finds. A fixed plan written before looking at any data is a guess with extra steps.
+
+Anthropic's guidance on building agents makes the same point. Start with the simplest thing that works, a single call or a fixed workflow. Add agentic loops only when the task needs them.
 
 ## The Concept
 
@@ -45,7 +47,7 @@ Anthropic's guidance on building agents makes the same point: start with the sim
 | ...and irreversible | ...plus validation and approval before running | 2 + a human |
 | ...and checkable | Verify results (Lesson 7) rather than adding reasoning | — |
 
-The order matters: "path not known" wins over "irreversible". You can't approve a plan you can't write; an exploratory task with risky steps needs approval at those steps, inside the loop (Phase 2 · Lesson 8).
+The order matters. "Path not known" wins over "irreversible". You can't approve a plan you can't write. An exploratory task with risky steps needs approval at those steps, inside the loop (Phase 2 · Lesson 8).
 
 ## Build It
 
@@ -90,23 +92,29 @@ total, all 8 tasks                                              27            35
 total, the 6 tasks a fixed plan can do                          10            18           12
 ```
 
-The task properties are hand-labelled; the call counts assume every run goes as planned (no repairs, retries or replans, which would add to every column).
+The task properties are hand-labelled. The call counts assume every run goes as planned: no repairs, retries or replans. Those would add to every column.
 
-- **Routing** uses 27 calls for all eight tasks; **always ReAct** uses 35, mostly by spending a call per step on tasks whose steps were known in advance (the release: 7 calls instead of 2).
-- **Always plan** can't do two of the tasks: the investigation and the research have no knowable path. On the six it can do, it uses 12 calls to routing's 10, because it plans even when there's nothing to plan (the Python question and the email summary).
-- Every route comes with reasons. When a task is routed wrongly, the reasons tell you which property was mislabelled.
+What the table shows:
+
+- **Routing** uses 27 calls for all eight tasks. **Always ReAct** uses 35. It spends a call per step on tasks whose steps were known in advance (the release: 7 calls instead of 2).
+- **Always plan** can't do two of the tasks. The investigation and the research have no knowable path.
+- On the six tasks a fixed plan can do, always-plan uses 12 calls to routing's 10. It plans even when there is nothing to plan (the Python question and the email summary).
+- **Every route comes with reasons.** When a task is routed wrongly, the reasons tell you which property was mislabelled.
 
 ### Step 1: `Task`
 
-Five fields. The hard one is `path_known`: "could you write the steps down before seeing any result?" Releases, migrations and form-filling: yes. Debugging, research and anything that starts with "why": usually no.
+It has five fields. The hard one is `path_known`: "could you write the steps down before seeing any result?"
+
+- Releases, migrations and form-filling: yes.
+- Debugging, research and anything that starts with "why": usually no.
 
 ### Step 2: `route()`
 
-Five rules in order, each one line, each returning a reason. They're meant to be argued with. Your product may need a sixth (for example "latency budget under 2 seconds → direct answer or single tool call only").
+It has five rules in order. Each is one line and returns a reason. They are meant to be argued with. Your product may need a sixth, for example "latency budget under 2 seconds → direct answer or single tool call only".
 
 ### Step 3: `compare()`
 
-Calls per approach for one task, `None` where the approach can't do the task. The last line of the output compares like with like: only the tasks every approach can do.
+It gives calls per approach for one task, and `None` where the approach can't do the task. The last line of the output compares like with like: only the tasks every approach can do.
 
 ### Step 4: Let a model label the tasks
 
@@ -116,7 +124,9 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The model labels each request's properties as JSON, and the same rules route it. The output marks where its route differs from the hand-labelled one. Which property does it get wrong most often? A router is only as good as its labels, and `path_known` is the hardest to judge from a request alone.
+The model labels each request's properties as JSON. The same rules then route it. The output marks where its route differs from the hand-labelled one.
+
+Ask which property it gets wrong most often. A router is only as good as its labels, and `path_known` is the hardest to judge from a request alone.
 
 ### Run the tests
 
@@ -124,7 +134,14 @@ The model labels each request's properties as JSON, and the same rules route it.
 python3 -m unittest -v test_main
 ```
 
-Six tests: each routing rule, reasons for every route, unknown path winning over irreversible, call counts per approach, impossible plans marked, and the totals.
+There are six tests:
+
+- each routing rule
+- reasons for every route
+- unknown path winning over irreversible
+- call counts per approach
+- impossible plans marked
+- the totals
 
 ## Use It
 
@@ -138,11 +155,16 @@ Six tests: each routing rule, reasons for every route, unknown path winning over
 
 ## Ship It
 
-`outputs/skill-approach-router.md` is a skill that chooses the lightest approach for each task type in an agent product: label task properties, route by explicit rules with reasons, count calls like for like, and review misroutes by which property was wrong.
+`outputs/skill-approach-router.md` is a skill that chooses the lightest approach for each task type in an agent product. It covers:
+
+- labelling task properties
+- routing by explicit rules, with reasons
+- counting calls like for like
+- reviewing misroutes by which property was wrong
 
 ## Exercises
 
-1. **Easy.** Add a task: "Cancel my 3 pm meeting." How do you label it, and what does it route to?
+1. **Easy.** Add a task: "Cancel my 3 pm meeting." How do you label it, and where does it route?
 2. **Medium.** Add a latency rule: if the user is waiting in a chat UI and the task isn't irreversible, cap the approach at 3 model calls. Which tasks change, and what do they lose?
 3. **Medium.** Add repairs and replans to the counts (for example, one repair for 30% of plans, one replan for 20% of runs). Do the totals change the ranking?
 4. **Hard.** Collect 30 real requests from a product you know. Label them by hand, route them, then run `--live` labelling. Report agreement per property and the call cost of each disagreement.
