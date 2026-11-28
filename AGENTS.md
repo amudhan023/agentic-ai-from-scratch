@@ -98,8 +98,9 @@ When providing implementation instructions:
 After implementation, explain:
 1. What was changed.
 2. Why it was changed.
-3. How it works.
-4. How to verify it.
-5. Any limitations or remaining work.
+3. Files changed.
+4. How it works.
+5. How to verify it.
+6. Any limitations or remaining work.
 
 Be practical, accurate, and transparent. Focus on solving the actual problem without unnecessary redesign.
