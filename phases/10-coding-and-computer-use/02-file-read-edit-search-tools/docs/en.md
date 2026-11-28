@@ -16,9 +16,14 @@
 
 ## The Problem
 
-Give a model `open(path).read()` and `path.write_text(content)` and watch what happens. It reads a 4,000-line file into its context and forgets the top. It rewrites a whole file to change one line and drops a function it never saw. It edits `config.py` after another process changed it, and silently reverts that change. It searches for `get(` and drowns in 3,000 matches from `node_modules`.
+Give a model `open(path).read()` and `path.write_text(content)` and watch what happens:
 
-None of these are model failures. They're tool design failures. The model can only be as careful as the tools let it be.
+- It reads a 4,000-line file into its context and forgets the top.
+- It rewrites a whole file to change one line and drops a function it never saw.
+- It edits `config.py` after another process changed it, and silently reverts that change.
+- It searches for `get(` and drowns in 3,000 matches from `node_modules`.
+
+None of these are model failures. They are tool design failures. The model can only be as careful as the tools let it be.
 
 ## The Concept
 
@@ -49,7 +54,7 @@ cd code
 python3 main.py
 ```
 
-The demo replays a scripted session that renames `calc_total` to `order_total` across a small package, hitting every guard on the way.
+The demo replays a scripted session that renames `calc_total` to `order_total` across a small package. It hits every guard on the way.
 
 ### Step 1: paged reads
 
@@ -60,7 +65,7 @@ if end < len(lines):
     out.append(f"… {len(lines) - end} more lines. Call read_file with offset={end + 1} to continue.")
 ```
 
-Reading also records a hash of the file, which `edit_file` checks.
+Reading also records a hash of the file. `edit_file` checks that hash later.
 
 ### Step 2: the read-before-edit guard
 
@@ -71,11 +76,16 @@ if self.seen[path] != _digest(text):
     return f"error: {path} changed since you last read it. Read it again before editing."
 ```
 
-Claude Code's `Edit` tool enforces the same two rules. They stop the model editing from memory or from a stale view.
+Claude Code's `Edit` tool enforces the same two rules. They stop the model from editing from memory or from a stale view.
 
 ### Step 3: unique match, with hints
 
-When `old` isn't found, `_hint` checks whether it matches with indentation ignored, then looks for the closest line with `difflib`. When it matches more than once, the error lists the line numbers.
+When `old` isn't found, `_hint` does two checks:
+
+1. Does it match with indentation ignored?
+2. If not, which line is closest, using `difflib`?
+
+When `old` matches more than once, the error lists the line numbers.
 
 ### Step 4: run it
 
@@ -107,11 +117,17 @@ When `old` isn't found, `_hint` checks whether it matches with indentation ignor
   no matches for 'calc_total' in *
 ```
 
-(Output trimmed; run it for the full session.) The final search confirms the rename, and `node_modules/lib/index.js`, which also says `calc_total`, was correctly skipped and left alone.
+(Output trimmed; run it for the full session.)
+
+The final search confirms the rename. `node_modules/lib/index.js` also says `calc_total`. It was correctly skipped and left alone.
 
 ### Step 5: a pitfall we hit while writing the tests
 
-Our first test used `old="  return sum"` (two spaces), expecting "not found". Instead the edit **succeeded**: two spaces plus `return sum` is a substring of the real line's four spaces plus `return sum`. The result was `  return 0(i['price'] …`, broken indentation and broken code. Exact matching doesn't protect against an `old` that's too short. Good habits, for models and the prompts you give them:
+Our first test used `old="  return sum"` (two spaces), expecting "not found". Instead the edit **succeeded**.
+
+Why: two spaces plus `return sum` is a substring of the real line's four spaces plus `return sum`. The result was `  return 0(i['price'] …`, with broken indentation and broken code.
+
+Exact matching doesn't protect against an `old` that's too short. Good habits, for models and for the prompts you give them:
 
 - Include whole lines in `old`, from the first character of the line.
 - Include a line of context above or below when the text is common.
@@ -132,11 +148,25 @@ python3 -m unittest -v
 | Aider | whole files added to the chat | repo map (Lesson 5) | search/replace blocks or unified diffs |
 | OpenAI Codex CLI | shell commands | shell (`rg`) | `apply_patch` with a patch format |
 
-Two broad edit styles exist: **exact replace** (this lesson, Claude Code) and **patch/diff** formats (Aider's diffs, Codex's `apply_patch`). Both need the same guards: target text must match exactly and uniquely, and failures must say why.
+Two broad edit styles exist:
+
+- **Exact replace** (this lesson, Claude Code).
+- **Patch/diff** formats (Aider's diffs, Codex's `apply_patch`).
+
+Both need the same guards: target text must match exactly and uniquely, and failures must say why.
 
 ## Ship It
 
-`outputs/skill-file-tool-design.md` is a checklist for designing or reviewing file tools for an agent: paging, caps with counts, skip lists, exact-and-unique edits, read-before-edit, diffs, undo, and failure messages that name the next action.
+`outputs/skill-file-tool-design.md` is a checklist for designing or reviewing file tools for an agent. It covers:
+
+- paging
+- caps with counts
+- skip lists
+- exact-and-unique edits
+- read-before-edit
+- diffs
+- undo
+- failure messages that name the next action
 
 ## Exercises
 

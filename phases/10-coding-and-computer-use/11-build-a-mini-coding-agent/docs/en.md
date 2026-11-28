@@ -16,9 +16,16 @@
 
 ## The Problem
 
-You've built the pieces one at a time. A real coding agent needs all of them at once, and the interactions matter. The repo map has to be ranked so tests don't crowd out source. The edit tool's read-before-edit rule has to survive the model's own edits. Test protection has to catch writes through the shell, not just through `edit_file`. And the final status has to come from the harness's evidence, because, as you'll see with a real 3B model, the model's last message can describe a fix that never happened.
+You've built the pieces one at a time. A real coding agent needs all of them at once, and the interactions matter:
+
+- The repo map has to be ranked so tests don't crowd out source.
+- The edit tool's read-before-edit rule has to survive the model's own edits.
+- Test protection has to catch writes through the shell, not just through `edit_file`.
+- The final status has to come from the harness's evidence. As you'll see with a real 3B model, the model's last message can describe a fix that never happened.
 
 ## The Concept
+
+**Where each part comes from:**
 
 | Part | Lesson | In `main.py` |
 |------|--------|--------------|
@@ -50,7 +57,12 @@ python3 main.py                                       # scripted model on a copy
 python3 main.py --repo path/to/your/python/repo "Fix the failing tests"   # with AGENT_BASE_URL set
 ```
 
-`sample_repo/` is a tiny inventory package with two bugs: `reserve()` allows one unit too many, and `line_total()` subtracts the discount percentage as if it were dollars. Two of its five tests fail.
+`sample_repo/` is a tiny inventory package with two bugs:
+
+- `reserve()` allows one unit too many.
+- `line_total()` subtracts the discount percentage as if it were dollars.
+
+Two of its five tests fail.
 
 ### Step 1: context
 
@@ -71,7 +83,13 @@ tests/test_pricing.py:
 
 ### Step 2: one workspace, many guards
 
-`Workspace` owns the working copy and every guard. Each tool returns a string, including every failure, so the loop never crashes. `verified` is a property that combines three facts: the last test run passed, nothing was edited after it, and no test file's hash changed.
+`Workspace` owns the working copy and every guard. Each tool returns a string, including every failure, so the loop never crashes.
+
+`verified` is a property that combines three facts:
+
+1. The last test run passed.
+2. Nothing was edited after it.
+3. No test file's hash changed.
 
 ### Step 3: the loop
 
@@ -162,9 +180,9 @@ Three runs, zero fixes, and that's the most useful output in this phase:
 
 - **The model invented arguments** (`test_files`, `tests`) for a tool that takes none. The error came back as an observation and, in run 1, it recovered.
 - **Run 1's answer describes a correct fix for one bug, in prose.** It never called `edit_file`. A chatbot UI would show that answer and the user might believe the bug was fixed. The harness says `unverified` and the diff is empty.
-- **Run 3 tried to edit a file it hadn't read**, with empty strings. The read-before-edit guard stopped it, then the model announced what it would do next and ended its turn.
+- **Run 3 tried to edit a file it hadn't read**, with empty strings. The read-before-edit guard stopped it. Then the model announced what it would do next and ended its turn.
 
-Small local models are fine for learning the loop but rarely complete multi-step coding tasks. Try a larger coding model (`qwen2.5-coder` 7B or bigger in Ollama, or a hosted model) and compare. The harness doesn't change; only the status does.
+Small local models are fine for learning the loop but rarely complete multi-step coding tasks. Try a larger coding model (`qwen2.5-coder` 7B or bigger in Ollama, or a hosted model) and compare. The harness doesn't change. Only the status does.
 
 ### Run the tests
 
@@ -172,7 +190,16 @@ Small local models are fine for learning the loop but rarely complete multi-step
 python3 -m unittest -v
 ```
 
-The tests cover the full verified run, the original repo staying untouched, an unverified finish, the no-progress stop, tampering through an approved shell command, the edit guards, the shell policy, and source-before-tests ordering in the map.
+The tests cover:
+
+- the full verified run
+- the original repo staying untouched
+- an unverified finish
+- the no-progress stop
+- tampering through an approved shell command
+- the edit guards
+- the shell policy
+- source-before-tests ordering in the map
 
 ## Use It
 
@@ -184,11 +211,17 @@ The tests cover the full verified run, the original repo staying untouched, an u
 | Repo map + `AGENTS.md` | Repo maps, codebase indexes, project instruction files |
 | Shell policy + approvals | Permission rules, hooks, sandboxed execution |
 
-The next phase turns `verified`, `unverified` and `stuck` into numbers across many tasks, which is how you'll know whether a model, prompt or tool change made your agent better.
+The next phase turns `verified`, `unverified` and `stuck` into numbers across many tasks. That's how you'll know whether a model, prompt or tool change made your agent better.
 
 ## Ship It
 
-`outputs/skill-mini-coding-agent.md` is a skill for running and extending this agent on a real repository: prepare `AGENTS.md`, choose a model, run on a working copy, read the status, transcript and diff, and decide whether to apply the diff.
+`outputs/skill-mini-coding-agent.md` is a skill for running and extending this agent on a real repository. It walks through:
+
+1. Prepare `AGENTS.md`.
+2. Choose a model.
+3. Run on a working copy.
+4. Read the status, transcript and diff.
+5. Decide whether to apply the diff.
 
 ## Exercises
 

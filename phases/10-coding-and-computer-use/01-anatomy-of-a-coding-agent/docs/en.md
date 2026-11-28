@@ -16,9 +16,16 @@
 
 ## The Problem
 
-You ask an agent to fix a failing test. It reads the file, makes an edit, and says "Fixed! All tests should pass now." You merge it. They don't pass. The agent never ran them, or it ran them before its final edit.
+You ask an agent to fix a failing test. Here is what happens:
 
-"Should pass" is the most expensive phrase in coding agents. Models are fluent at describing success. The only thing that separates a coding agent from a code-flavoured chatbot is that it **checks**, and that the harness, not the model, decides whether the check counts.
+1. It reads the file.
+2. It makes an edit.
+3. It says "Fixed! All tests should pass now."
+4. You merge it, and the tests don't pass.
+
+The agent either never ran them, or ran them before its final edit.
+
+"Should pass" is the most expensive phrase in coding agents. Models are fluent at describing success. What separates a coding agent from a code-flavoured chatbot is that it **checks**. And the harness, not the model, decides whether the check counts.
 
 ## The Concept
 
@@ -33,7 +40,10 @@ You ask an agent to fix a failing test. It reads the file, makes an edit, and sa
 | 5 | Permissions | Which actions need a human | `approve("edit", ...)` | 3, 9 |
 | 6 | Verification | Evidence the task is done | last test run after last edit passed | 4 |
 
-**The verification rule:** every edit invalidates earlier test results. The run is verified only if the most recent `run_tests` came *after* the most recent successful edit and reported PASSED.
+**The verification rule:** every edit invalidates earlier test results. A run is verified only if both are true:
+
+- the most recent `run_tests` came *after* the most recent successful edit
+- that run reported PASSED
 
 ## Build It
 
@@ -54,7 +64,11 @@ def _path(self, rel):
     return p
 ```
 
-`read_file` adds line numbers, so the model can talk about line 3. `edit_file` replaces exactly one occurrence of `old` and refuses otherwise (Lesson 2 explains why). `run_tests` returns PASSED or FAILED plus the last lines of output.
+Each tool does one small thing:
+
+- `read_file` adds line numbers, so the model can talk about line 3.
+- `edit_file` replaces exactly one occurrence of `old` and refuses otherwise (Lesson 2 explains why).
+- `run_tests` returns PASSED or FAILED plus the last lines of output.
 
 ### Step 2: permissions in the tool, not the prompt
 
@@ -63,7 +77,9 @@ if not self.approve("edit", f"{path}: {old!r} -> {new!r}"):
     return "error: the user declined this edit"
 ```
 
-The prompt asks the model to behave. The approval check *makes* it behave. A declined edit becomes an observation, so the model can try something else or explain.
+The prompt *asks* the model to behave. The approval check *makes* it behave.
+
+A declined edit becomes an observation. The model can then try something else or explain.
 
 ### Step 3: the loop tracks verification
 
@@ -94,7 +110,7 @@ answer: Fixed mean(): it divided by len(xs) - 1. Tests pass.
 verified by a passing test run after the last edit: True · steps: 5
 ```
 
-The scripted model starts by running the tests, which reproduces the bug before touching code. Good human engineers work the same way.
+The scripted model starts by running the tests. That reproduces the bug before touching any code. Good human engineers work the same way.
 
 ### Run the tests
 
@@ -102,7 +118,10 @@ The scripted model starts by running the tests, which reproduces the bug before 
 python3 -m unittest -v
 ```
 
-One test has the model edit and then declare victory without running tests. The answer says "Fixed it!" and `verified` is `False`. Another edits the README after the tests passed, which also makes `verified` `False`.
+Two tests guard the verification rule:
+
+- The model edits, then declares victory without running tests. The answer says "Fixed it!" and `verified` is `False`.
+- The model edits the README after the tests passed. `verified` is also `False`.
 
 ## Use It
 
@@ -117,7 +136,11 @@ The six parts are always there. What differs is how much of each the tool builds
 
 ## Ship It
 
-`outputs/skill-coding-agent-anatomy.md` is a skill for reviewing a coding agent setup: find each of the six parts, check that verification is enforced in code, and list gaps such as no path jail, no step budget, or edits without approval.
+`outputs/skill-coding-agent-anatomy.md` is a skill for reviewing a coding agent setup. It will:
+
+1. Find each of the six parts.
+2. Check that verification is enforced in code.
+3. List gaps such as no path jail, no step budget, or edits without approval.
 
 ## Exercises
 

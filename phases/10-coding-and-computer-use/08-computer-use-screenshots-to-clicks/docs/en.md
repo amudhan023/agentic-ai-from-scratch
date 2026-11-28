@@ -16,9 +16,22 @@
 
 ## The Problem
 
-Some software has no API and no DOM: a legacy desktop app, a remote desktop, a canvas-based design tool, a PDF form. For those, an agent has to do what people do: look at the screen and click.
+Some software has no API and no DOM:
 
-Computer-use models can do this. But the first time you wire one up on a high-resolution laptop, something strange happens. The model says "I've turned on dark mode and saved", every step looks plausible in the transcript, and nothing has changed. The model was looking at a 1280×800 screenshot and saying "click (560, 280)". Your code clicked (560, 280) on a 2560×1600 screen, a quarter of the way to the target, on empty background.
+- a legacy desktop app
+- a remote desktop
+- a canvas-based design tool
+- a PDF form
+
+For those, an agent has to do what people do: look at the screen and click.
+
+Computer-use models can do this. But the first time you wire one up on a high-resolution laptop, something strange happens.
+
+1. The model says "I've turned on dark mode and saved".
+2. Every step looks plausible in the transcript.
+3. Nothing has changed.
+
+The model was looking at a 1280×800 screenshot and saying "click (560, 280)". Your code clicked (560, 280) on a 2560×1600 screen. That's a quarter of the way to the target, on empty background.
 
 ## The Concept
 
@@ -39,7 +52,9 @@ Computer-use models can do this. But the first time you wire one up on a high-re
 | Screen | 2560 × 1600 (physical pixels on a high-DPI panel) | The OS, the mouse |
 | Screenshot | 1280 × 800 | The model |
 
-`screen_x = shot_x × screen_width / shot_width`. Providers advise sending screenshots at a modest resolution, both for cost and because models locate targets more reliably at the sizes they were trained on. You do the scaling, both ways, every time.
+The formula: `screen_x = shot_x × screen_width / shot_width`.
+
+Providers advise sending screenshots at a modest resolution, for two reasons: cost, and because models locate targets more reliably at the sizes they were trained on. You do the scaling, both ways, every time.
 
 **Verification:** every action returns a new screenshot, and the controller compares state before and after. "Nothing on screen changed" goes back to the model explicitly. A missed click that produces no visible change is the most common silent failure.
 
@@ -52,11 +67,21 @@ python3 main.py
 
 ### Step 1: a desktop to control
 
-`Desktop.settings_app()` is a settings dialog on a 2560×1600 screen: a title, a "Dark mode" checkbox, a "Display name" field, a "Save" button and a red "Delete account" button marked `sensitive`. `hit(x, y)` finds the widget under a point, which is how the OS decides what you clicked.
+`Desktop.settings_app()` is a settings dialog on a 2560×1600 screen. It has:
+
+- a title
+- a "Dark mode" checkbox
+- a "Display name" field
+- a "Save" button
+- a red "Delete account" button marked `sensitive`
+
+`hit(x, y)` finds the widget under a point. That's how the OS decides what you clicked.
 
 ### Step 2: screenshots
 
-`render_rgb` rasterises the desktop at the screenshot size and `write_png` encodes it with `zlib` and `struct`. That's a real PNG you can open; the demo writes one per step to a temp folder. For models without vision, `text_screenshot` draws the same screen as a character grid:
+- `render_rgb` rasterises the desktop at the screenshot size.
+- `write_png` encodes it with `zlib` and `struct`. That's a real PNG you can open; the demo writes one per step to a temp folder.
+- For models without vision, `text_screenshot` draws the same screen as a character grid:
 
 ```text
                     Account settings........
@@ -80,7 +105,13 @@ def to_screen(self, x, y):
     return round(x * self.desktop.width / self.shot_w), round(y * self.desktop.height / self.shot_h)
 ```
 
-`act()` scales, checks `sensitive` widgets against `approve()`, performs the action, compares state, logs `[no change]` when nothing changed, and returns the result plus a fresh screenshot.
+`act()` does five things:
+
+1. Scales the coordinates.
+2. Checks `sensitive` widgets against `approve()`.
+3. Performs the action.
+4. Compares state, and logs `[no change]` when nothing changed.
+5. Returns the result plus a fresh screenshot.
 
 ### Step 4: run it twice
 
@@ -109,7 +140,10 @@ WITH coordinate scaling (screen 2560x1600, screenshot 1280x800):
   actually saved: {'dark': True, 'name': 'Ada'} · account deleted: False
 ```
 
-Same model replies, same final message, opposite outcomes. Without scaling, every action is `[no change]`. A real model would see that in its screenshots and should stop. The scripted one doesn't, which is why the harness must check outcomes and never trust the final message. With scaling, the task completes, and the misclick on "Delete account" (an easy mistake when two buttons sit side by side) is stopped by the approval gate.
+Same model replies, same final message, opposite outcomes.
+
+- **Without scaling**, every action is `[no change]`. A real model would see that in its screenshots and should stop. The scripted one doesn't, which is why the harness must check outcomes and never trust the final message.
+- **With scaling**, the task completes. The misclick on "Delete account" (an easy mistake when two buttons sit side by side) is stopped by the approval gate.
 
 ### Run the tests
 
@@ -130,7 +164,13 @@ Run computer-use agents in a virtual machine or container with a virtual display
 
 ## Ship It
 
-`outputs/skill-computer-use-controller.md` is a checklist for building a computer-use controller: screenshot size and scaling, action allow-list, verification after each action, sensitive-region gating, and running in an isolated VM.
+`outputs/skill-computer-use-controller.md` is a checklist for building a computer-use controller. It covers:
+
+- screenshot size and scaling
+- an action allow-list
+- verification after each action
+- sensitive-region gating
+- running in an isolated VM
 
 ## Exercises
 

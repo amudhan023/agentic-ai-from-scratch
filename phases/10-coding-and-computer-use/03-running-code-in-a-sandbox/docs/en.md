@@ -16,7 +16,12 @@
 
 ## The Problem
 
-Your coding agent runs the tests it just wrote. One test has `while True:`. Another prints a 2 GB log. A third was suggested by a README the agent read, and it does `print(os.environ)`, which sends your `OPENAI_API_KEY` into the transcript and on to wherever transcripts go. A fourth starts a background server and exits, leaving a process running on your laptop for days.
+Your coding agent runs the tests it just wrote. Four things can go wrong:
+
+1. One test has `while True:`.
+2. Another prints a 2 GB log.
+3. A third was suggested by a README the agent read, and it does `print(os.environ)`. That sends your `OPENAI_API_KEY` into the transcript, and on to wherever transcripts go.
+4. A fourth starts a background server and exits, leaving a process running on your laptop for days.
 
 `subprocess.run(code, timeout=10)` handles exactly one of these, and not fully (see Step 4).
 
@@ -53,7 +58,9 @@ def scrubbed_env(workdir, extra=None):
     env.update({"HOME": str(workdir), "TMPDIR": str(workdir), "PYTHONDONTWRITEBYTECODE": "1"})
 ```
 
-A deny-list (`del env["OPENAI_API_KEY"]`) fails the day someone adds `STRIPE_KEY`. An allow-list fails safe. `python -I` (isolated mode) also ignores `PYTHON*` variables and the user's site-packages.
+A deny-list (`del env["OPENAI_API_KEY"]`) fails the day someone adds `STRIPE_KEY`. An allow-list fails safe.
+
+`python -I` (isolated mode) also ignores `PYTHON*` variables and the user's site-packages.
 
 ### Step 2: own process group, limits in the child
 
@@ -62,7 +69,8 @@ proc = subprocess.Popen([sys.executable, "-I", "snippet.py"], cwd=workdir, env=s
                         start_new_session=True, preexec_fn=_apply_limits(limits, applied))
 ```
 
-`start_new_session=True` puts the snippet and everything it spawns in a new process group. `preexec_fn` sets `RLIMIT_CPU`, `RLIMIT_FSIZE` and `RLIMIT_AS` in the child just before Python starts.
+- `start_new_session=True` puts the snippet and everything it spawns in a new process group.
+- `preexec_fn` sets `RLIMIT_CPU`, `RLIMIT_FSIZE` and `RLIMIT_AS` in the child, just before Python starts.
 
 ### Step 3: kill the group, cap and redact the output
 
@@ -112,8 +120,8 @@ leaves a child running (naive kill):
 
 - **The secret is gone.** The parent process had `OPENAI_API_KEY`; the snippet saw `None`.
 - **The file limit shows up as an exception, not a kill.** Python ignores `SIGXFSZ`, so the oversized write fails with `OSError: File too large`. The agent gets a readable error.
-- **The naive kill's timeout didn't hold.** With `proc.kill()` (parent only), the orphaned `sleep 6` kept the output pipe open, so `communicate()` waited for it: a 2-second timeout took 6 seconds. With a 30-second child, our first draft hung for 30 seconds. Killing the process group fixed both the orphan and the hang.
-- On this macOS machine the CPU limit works too: a test runs a busy loop with `cpu_s=1` and a 10-second timeout, and the process is killed by `SIGXCPU` after about a second.
+- **The naive kill's timeout didn't hold.** With `proc.kill()` (parent only), the orphaned `sleep 6` kept the output pipe open, so `communicate()` waited for it. A 2-second timeout took 6 seconds. With a 30-second child, our first draft hung for 30 seconds. Killing the process group fixed both the orphan and the hang.
+- **The CPU limit works too**, on this macOS machine. A test runs a busy loop with `cpu_s=1` and a 10-second timeout. The process is killed by `SIGXCPU` after about a second.
 
 ### Step 5: the container command
 
@@ -123,7 +131,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,size=64m -v /path/to/
   --pids-limit 128 python:3.12-slim python snippet.py
 ```
 
-`main.py` builds this but doesn't run it; the tests check every flag is present. Each flag closes a row from the table above.
+`main.py` builds this command but doesn't run it. The tests check that every flag is present. Each flag closes a row from the table above.
 
 ### Run the tests
 
@@ -146,7 +154,13 @@ Claude Code and OpenAI's Codex CLI both offer sandboxed command execution on the
 
 ## Ship It
 
-`outputs/skill-sandbox-policy.md` is a skill that writes a sandbox policy for an agent's code execution: classify the code's trust level, pick guard vs container vs VM, set limits, list mounts and network rules, and test each threat with a hostile snippet like the six in this lesson.
+`outputs/skill-sandbox-policy.md` is a skill that writes a sandbox policy for an agent's code execution. It will:
+
+1. Classify the code's trust level.
+2. Pick guard, container or VM.
+3. Set limits.
+4. List mounts and network rules.
+5. Test each threat with a hostile snippet, like the six in this lesson.
 
 ## Exercises
 
