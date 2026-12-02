@@ -16,9 +16,12 @@
 
 ## The Problem
 
-An agent answers: "Unused items can be returned within 30 days for a full refund [policy#returns]." It cites a real source, and it says it's 95% sure. Both the citation and the number look trustworthy, and the claim is wrong: the policy gives 30 days only for *damaged* items, and 14 for unused ones.
+An agent answers: "Unused items can be returned within 30 days for a full refund [policy#returns]."
 
-Users can't check everything, so they rely on signals: citations, confidence and explanations. Each signal is only worth something if it's honest:
+It cites a real source. It says it's 95% sure. Both the citation and the number look trustworthy. The claim is still wrong: the policy gives 30 days only for *damaged* items, and 14 for unused ones.
+
+Users can't check everything, so they rely on signals: citations, confidence and explanations. Each signal is only worth something if it's honest.
+
 - **A citation is only useful if the source says the claim.**
 - **"95% sure" is only useful if answers marked 95% are right about 95% of the time.**
 - **An explanation is only useful if it describes what the agent actually did.**
@@ -35,11 +38,20 @@ Users can't check everything, so they rely on signals: citations, confidence and
 
 ### Why sentence-level
 
-The first version of the verifier compared a claim with the whole passage. "Unused items … 30 days" passed: "unused" and "returned" are in one sentence, and "30" is in the next. Every piece was in the source; the claim wasn't. Checking against the best-matching *single sentence* catches it.
+The first version of the verifier compared a claim with the whole passage. That let a wrong claim through:
 
-The checker here is lexical: it compares words and numbers. That's a cheap stand-in. Production systems use an entailment (NLI) model or an LLM judge (Phase 11) for the semantic part, but keep a strict numeric check like this one in front of it, because numbers are where wrong claims do the most damage.
+1. The claim was "Unused items … 30 days".
+2. "unused" and "returned" are in one sentence of the policy.
+3. "30" is in the *next* sentence.
+4. Every piece was in the source, so the claim passed. But the claim wasn't in the source.
+
+Checking against the best-matching *single sentence* catches it.
+
+The checker here is lexical: it compares words and numbers. That's a cheap stand-in. Production systems use an entailment (NLI) model or an LLM judge (Phase 11) for the semantic part. Keep a strict numeric check like this one in front of it, because numbers are where wrong claims do the most damage.
 
 ### Calibration
+
+Calibration asks: when the agent says 90%, is it right 90% of the time?
 
 | Term | Meaning |
 |------|---------|
@@ -47,7 +59,7 @@ The checker here is lexical: it compares words and numbers. That's a cheap stand
 | ECE | Expected calibration error: the average gap between stated confidence and accuracy, weighted by how many answers fall in each band |
 | Histogram binning | Replace each band's stated confidence with the accuracy observed in it on held-out data |
 
-Calibrate on one set of answers and measure on another, or you're grading your own homework.
+Calibrate on one set of answers and measure on another. Otherwise you're grading your own homework.
 
 ## Build It
 
@@ -58,6 +70,8 @@ python3 main.py
 
 ### Step 1: verify each claim
 
+Why: a citation is a promise. This step checks it, one claim at a time, before the user sees it.
+
 ```python
 best = max(re.split(r"(?<=[.!?])\s+", passage), key=lambda s: len(words(claim) & words(s)))
 overlap = len(words(claim) & words(best)) / len(words(claim))
@@ -66,7 +80,14 @@ if numbers(claim) - numbers(best):      return "contradicted"
 return "supported"
 ```
 
+1. Split the passage into sentences. Pick the one that shares the most words with the claim.
+2. If less than half of the claim's words appear there, the claim is **unsupported**.
+3. If the claim has a number that the sentence lacks, it is **contradicted**.
+4. Otherwise it is **supported**.
+
 ### Step 2: calibrate
+
+Why: stated confidence is not a probability until it has been checked against real outcomes.
 
 ```python
 table = fit_binning(train)              # band -> observed accuracy, from answers we've graded
@@ -77,7 +98,12 @@ The answers are simulated (seeded) for an overconfident agent. On a real system 
 
 ### Step 3: the card
 
-The card shows only supported claims, each with its source. It phrases the calibrated confidence in words ("very likely", "likely", "uncertain"), abstains below 60%, and lists the steps from the trace.
+Why: this is where the signals reach the user. The card:
+
+1. Shows only supported claims, each with its source.
+2. Phrases the calibrated confidence in words ("very likely", "likely", "uncertain").
+3. Abstains below 60%.
+4. Lists the steps from the trace.
 
 ### Output
 
@@ -117,11 +143,31 @@ Q: Will my refund arrive before Friday?
 I'm not confident enough to answer this (estimated 50% chance of being right). I've passed it to a person.
 ```
 
-Things to notice:
+How to read Part 1:
 
-- **The contradicted claim never reaches the user.** The "Not shown" line is there for reviewers and logs. In a product, it belongs in the step view (14.02), not in the answer.
-- **The calibration mapping isn't monotonic:** 0.97+ maps to 85%, below 0.93+'s 89%, and 0.85+ (67%) is barely above 0.75+ (66%). That's what ~80 answers per band does. Isotonic regression enforces monotonicity (exercise 2), and more graded answers shrink the noise.
-- **The second question abstains.** Its only claim had no source, and "70% sure" has historically meant about 50%.
+1. **Two claims are supported.** Each matched one sentence, with all numbers present.
+2. **The "unused items, 30 days" claim is contradicted.** The matching sentence says 14 days.
+3. **The loyalty-shipping claim is unsupported.** Only 40% of its key words appear anywhere in the source.
+4. **The last claim is unsupported.** It had no citation at all.
+
+How to read Part 2:
+
+1. **The agent is overconfident in every band.** When it said 95%, it was right 83% of the time. When it said 70%, it was right 39% of the time.
+2. **Calibration cut the error from 0.187 to 0.054** on held-out answers.
+3. **The mapping is what makes the words honest.** A stated 0.93+ now means about 89%.
+
+How to read Part 3:
+
+1. **The contradicted claim never reaches the user.** The "Not shown" line is there for reviewers and logs. In a product, it belongs in the step view (14.02), not in the answer.
+2. **"How I got this" comes from the trace.** It lists the three steps the agent took, in order.
+3. **The second question abstains.** Its only claim had no source, and "70% sure" has historically meant about 50%. The agent hands it to a person.
+
+One more thing to notice. The calibration mapping isn't monotonic:
+
+- 0.97+ maps to 85%, below 0.93+'s 89%.
+- 0.85+ (67%) is barely above 0.75+ (66%).
+
+That's what about 80 answers per band does. Isotonic regression enforces monotonicity (exercise 2). More graded answers also shrink the noise.
 
 ### Run the tests
 

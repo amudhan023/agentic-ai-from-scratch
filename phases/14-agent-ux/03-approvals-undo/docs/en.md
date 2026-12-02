@@ -16,18 +16,23 @@
 
 ## The Problem
 
-Phase 12 showed that people approve whatever they're asked to approve, once they're asked often enough. So you ask less: only for actions that matter. But then the actions you *don't* ask about must be safe to get wrong, which means undoable.
+Phase 12 showed that people approve whatever they're asked to approve, once they're asked often enough. So you ask less. You ask only for actions that matter.
 
-Not all undo is equal:
+That creates a new duty. The actions you *don't* ask about must be safe to get wrong. In practice, that means they must be undoable.
+
+But undo is not one thing. Look at three actions:
+
 - **A file edit can be put back exactly.**
 - **A refund can't be "un-happened".** It can be reversed with a new transaction, for a while.
 - **An email that has gone can't be recalled at all.**
 
-A UI that offers one "Undo" button for all three is lying about two of them.
+A UI with one "Undo" button for all three is lying about two of them.
 
 ## The Concept
 
 ### Undo classes
+
+Sort every action into one of three classes. The class tells you what undo looks like and whether to ask first.
 
 | Class | Example | Undo | Approval |
 |-------|---------|------|----------|
@@ -38,6 +43,8 @@ A UI that offers one "Undo" button for all three is lying about two of them.
 The approval rule follows from the undo class: the less undoable an action, the more it needs a person *before* it happens.
 
 ### A good approval card
+
+The card is the last thing a person sees before the action runs. It should answer four questions.
 
 | Shows | Example |
 |-------|---------|
@@ -50,7 +57,15 @@ Show the real arguments, not the model's description of them. Phase 12 showed wh
 
 ### Undo with conflicts
 
-Undo restores the state from *before the agent's change*. If someone has edited the file since then, restoring would throw away their work. So undo records a hash of the agent's version, compares it before restoring, and on a mismatch refuses and shows what changed since.
+Undo restores the state from *before the agent's change*. That is risky if someone has edited the file since.
+
+Say the agent edits `notes.md`, then a person adds a line by hand. If undo restores the agent's "before", the person's line is gone.
+
+So undo works like this:
+
+1. At edit time, record a hash of the agent's version.
+2. At undo time, compare the file's current hash with it.
+3. If they differ, refuse to restore and show what changed since.
 
 ## Build It
 
@@ -60,6 +75,8 @@ python3 main.py
 ```
 
 ### Step 1: checkpoint, then edit
+
+Why: a reversible action needs its "before" saved first. The undo function also guards against conflicts.
 
 ```python
 before = p.read_text()
@@ -73,6 +90,8 @@ def undo():
 
 ### Step 2: compensate
 
+Why: a refund can't be deleted from history. So undo adds a *new* record that cancels it.
+
 ```python
 self.w.refunds.append({"id": rid, "order": order, "amount": amount})
 
@@ -84,9 +103,16 @@ A reversal is a new ledger entry. The history still shows both the refund and it
 
 ### Step 3: undo the run, newest first
 
-Each log entry carries its own undo function, or `None`. `undo_all` walks the log backwards like an editor's undo stack. It skips entries already undone, and checks the reversal window for compensable ones.
+Why: later actions can depend on earlier ones, so you unwind in reverse order, like an editor's undo stack.
+
+- Each log entry carries its own undo function, or `None`.
+- `undo_all` walks the log backwards.
+- It skips entries already undone.
+- For compensable entries, it checks the reversal window.
 
 ### Output
+
+First the approval cards. Edits needed none, because they're undoable.
 
 ```text
 approval cards the person saw (edits didn't need one: they're undoable):
@@ -99,7 +125,11 @@ approval cards the person saw (edits didn't need one: they're undoable):
   │ to: ana@example.com
   │ Your refund of 40.00 EUR for order 991 is on its way.
   └ undo: CANNOT be undone once done   -> approved
+```
 
+Then a person edits `notes.md` by hand, and clicks "undo this run".
+
+```text
 meanwhile, a person edits notes.md by hand after the agent did
 
 the person clicks 'undo this run':
@@ -116,7 +146,17 @@ the person clicks 'undo this run':
 after undo: pricing.py FREE_ABOVE line = 'FREE_ABOVE = 50'; refund ledger = [40.0, -40.0]; emails sent = 1
 ```
 
-Each line of the undo is a different kind of honest: restored, reversed (with both entries kept), refused because of someone else's work, and impossible. The first draft of the conflict message promised "shown as a diff" without showing one. It now shows the diff.
+How to read it:
+
+1. **The order is newest first:** #4, #3, #2, #1.
+2. **#4, the email:** can't be undone. The best the system can do is offer a correction.
+3. **#3, the refund:** a reversal was recorded. The ledger now holds both `40.0` and `-40.0`.
+4. **#2, the edit:** refused. The person's line "checked by Sam" would have been lost, so the system shows it as a diff instead.
+5. **#1, the edit:** restored cleanly. `FREE_ABOVE` is back to 50.
+
+Each line is a different kind of honest: restored, reversed (with both entries kept), refused because of someone else's work, and impossible.
+
+One bug is worth knowing about. The first draft of the conflict message promised "shown as a diff" without showing one. It now shows the diff.
 
 ### Run the tests
 

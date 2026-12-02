@@ -16,13 +16,23 @@
 
 ## The Problem
 
-Phase 0 streamed tokens from one model call. An agent run is different: it's several model calls and tool calls, and most of the waiting happens *between* tokens, while a tool runs. Streaming only the final answer's tokens still leaves the user watching a spinner for most of the run.
+Phase 0 streamed tokens from one model call. An agent run is different. It is several model calls and tool calls, and most of the waiting happens *between* tokens, while a tool runs.
 
-And connections drop. A user on a train, a proxy that kills idle connections after 60 seconds, a laptop that sleeps. If the UI has to restart the run (or loses its place in it) every time, long runs become unusable.
+So streaming only the final answer still leaves the user staring at a spinner for most of the run.
+
+There is a second problem: connections drop.
+
+- A user on a train goes through a tunnel.
+- A proxy kills idle connections after 60 seconds.
+- A laptop goes to sleep.
+
+If the UI has to restart the run, or loses its place in it, every time this happens, long runs become unusable.
 
 ## The Concept
 
-### Events, not tokens
+### Stream events, not tokens
+
+Instead of raw text, the server sends small typed events. Each one tells the UI what to draw.
 
 | Event | Carries | The UI shows |
 |-------|---------|--------------|
@@ -33,16 +43,19 @@ And connections drop. A user on a train, a proxy that kills idle connections aft
 | `text.delta` | a few words | The answer, growing |
 | `run.completed` / `run.failed` | steps / error | Done, or a clear error |
 
-The UI depends only on these types. You can change the agent's model or tools without changing the UI, which is the same separation the hooks gave you in Phase 15.
+The UI depends only on these types. You can change the agent's model or tools and the UI does not change. This is the same separation the hooks gave you in Phase 15.
 
-### Why an event log
+### Why keep an event log
 
-The server appends every event to a per-run log with sequential ids, and streams *from* the log. That gives you three things:
-- **Resume.** A reconnecting client sends `Last-Event-ID: 6` and gets events 7 onwards.
-- **Late joiners.** A second tab, or a page reload, gets the whole run so far.
-- **Decoupling.** The agent never waits on a slow client. It appends and moves on.
+The server does not push events straight to the client. It first appends each one to a per-run log, with sequential ids. Then it streams *from* the log. That gives you three things:
+
+1. **Resume.** A reconnecting client sends `Last-Event-ID: 6` and gets events 7 onwards.
+2. **Late joiners.** A second tab, or a page reload, gets the whole run so far.
+3. **Decoupling.** The agent never waits on a slow client. It appends and moves on.
 
 ### SSE details that matter
+
+SSE means server-sent events: a one-way stream of text over a normal HTTP response. A few lines in the format do most of the work.
 
 | Line | Purpose |
 |------|---------|
@@ -61,6 +74,8 @@ python3 main.py
 
 ### Step 1: the log
 
+Why: everything else reads from here. The log gives each event an id and wakes up any waiting stream.
+
 ```python
 class RunEvents:
     def emit(self, type_, **data):
@@ -72,6 +87,8 @@ class RunEvents:
 ```
 
 ### Step 2: the stream
+
+Why: the handler starts from whatever id the client last saw, then follows the log. When nothing new arrives, it sends a keep-alive so the connection stays open.
 
 ```python
 last = int(self.headers.get("Last-Event-ID") or 0)
@@ -90,13 +107,13 @@ If the client disconnects, the write raises, the handler returns, and the run ca
 
 ### Step 3: a client that drops once
 
-The demo's client reads six events, closes the connection, and reconnects with `Last-Event-ID: 6`.
+Why: you want proof that resume works. The demo's client reads six events, closes the connection, and reconnects with `Last-Event-ID: 6`.
 
 ### Output
 
-```text
-what the user sees, with timestamps:
+This is what the user sees, with timestamps.
 
+```text
    0.01s  ▶ Why did order 991's refund fail?
    0.01s    … search_orders({"order_id": "991"})
    0.41s    ✓ search_orders 400 ms: order 991: refund REJECTED by bank, code 51 (insufficient fu
@@ -110,7 +127,14 @@ what the user sees, with timestamps:
   streamed: first tool shown at 0 ms, first answer words at 0.71 s; without streaming, nothing until 1.33 s
 ```
 
-The run is short here. With real tools and models, a 30-second run streams its first tool call at once, while a non-streaming UI shows nothing for 30 seconds. The reconnect lost nothing: 40 of 40 events, in order.
+How to read it:
+
+1. **The first line appears at once.** The user sees the task and the first tool call at 0.01s, not at the end.
+2. **The connection drops after event 6.** The client reconnects with `Last-Event-ID: 6`.
+3. **Nothing is lost.** 40 of 40 events arrived, with no duplicates and no gaps.
+4. **Without streaming,** the screen would stay empty until 1.33s.
+
+This run is short. With real tools and models, a 30-second run still shows its first tool call at once, while a non-streaming UI shows nothing for 30 seconds.
 
 ### Run the tests
 
@@ -118,7 +142,12 @@ The run is short here. With real tools and models, a 30-second run streams its f
 python3 -m unittest -v
 ```
 
-The tests stream over real HTTP: a full run, a drop and resume, a reconnect after the run has finished, and the screen built from the events.
+The tests stream over real HTTP. They cover:
+
+- a full run
+- a drop and resume
+- a reconnect after the run has finished
+- the screen built from the events
 
 ## Use It
 

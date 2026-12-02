@@ -16,17 +16,22 @@
 
 ## The Problem
 
-A raw trace is accurate and unreadable: thirteen JSON objects with escaped regexes, timings in milliseconds and three identical `bash` calls. The opposite extreme, a single "Done ✓", hides the one thing the user needed to know: that the agent posted a message to a team channel.
+A raw trace is accurate and unreadable. It is thirteen JSON objects, with escaped regexes, timings in milliseconds and three identical `bash` calls.
 
-People use step views for two questions:
-- **What did it change?** Before trusting the result.
-- **Where did it go wrong?** When the result is wrong.
+The opposite extreme is a single "Done ✓". That hides the one thing the user needed to know: that the agent posted a message to a team channel.
+
+People open a step view to answer two questions:
+
+1. **What did it change?** They ask this before trusting the result.
+2. **Where did it go wrong?** They ask this when the result is wrong.
 
 A good view answers both in a few seconds, and lets people go deeper when they want to.
 
 ## The Concept
 
 ### Compression rules
+
+The view is shorter than the trace. These rules decide what gets squeezed and what never does.
 
 | Rule | Why |
 |------|-----|
@@ -40,7 +45,9 @@ A good view answers both in a few seconds, and lets people go deeper when they w
 
 ### Untrusted text
 
-Tool outputs, file contents and messages in a trace come from the outside world. Rendered as HTML without escaping, a file containing `<img src=x onerror=...>` runs script in your UI. Escape everything, every time.
+Tool outputs, file contents and messages in a trace come from the outside world. Suppose a file contains `<img src=x onerror=...>`. If you render it as HTML without escaping, it runs script in your UI.
+
+Escape everything, every time.
 
 ## Build It
 
@@ -51,6 +58,8 @@ python3 main.py
 
 ### Step 1: labels
 
+Why: each tool needs a plain sentence. A table of small functions turns arguments and output into a label and a one-line detail.
+
 ```python
 LABELS = {
     "search":   lambda a, o: (f"Searched for “{a['pattern']}”", o.splitlines()[0][:70]),
@@ -60,18 +69,22 @@ LABELS = {
 }
 ```
 
-Unknown tools fall back to "Called <tool>". MCP tools without a label still render.
+Unknown tools fall back to "Called <tool>". So MCP tools without a label still render.
 
 ### Step 2: fold, group, nest
 
-`build_view` walks the trace once:
+Why: this is where thirteen calls become six rows. `build_view` walks the trace once:
+
 1. Identical consecutive calls become one row with a retry note.
 2. Consecutive successful read-only calls of the same tool become one group row.
 3. Everything else becomes a row of its own, and subagent calls recurse into their children.
 
 ### Step 3: render
 
-The text renderer marks side effects with "● changed something". The HTML renderer uses `<details>`, so every row expands to its raw calls, and passes every string through `html.escape`.
+Why: the same rows are shown two ways.
+
+- The text renderer marks side effects with "● changed something".
+- The HTML renderer uses `<details>`, so every row expands to its raw calls. It passes every string through `html.escape`.
 
 ### Output
 
@@ -98,9 +111,14 @@ raw trace: 13 tool calls  ->  step view: 6 rows (3 that changed something)
        Fixed restock(): it replaced stock instead of adding. <b>Tests pass.</
 ```
 
-Rows 4 to 6 are what a reviewer checks: the diff, the test run, and a message that went to other people. Row 5 also explains where a minute went: two test runs timed out before one passed. In the raw trace that was three identical-looking JSON objects.
+How to read it:
 
-The `<b>` in row 6 is the message's own text. In the HTML view it's displayed as text, not rendered as bold, and the test checks that a `<script>` tag in a message comes out escaped.
+1. **13 calls became 6 rows.** Three of the rows changed something.
+2. **Row 2 is a subagent.** Its three steps are nested under it. The top level stays short.
+3. **Row 3 is a group.** Three file reads became one row.
+4. **Rows 4 to 6 are what a reviewer checks:** the diff, the test run, and a message that went to other people.
+5. **Row 5 explains where a minute went.** Two test runs timed out before one passed. In the raw trace that was three identical-looking JSON objects.
+6. **The `<b>` in row 6 is the message's own text.** In the HTML view it is shown as text, not rendered as bold. A test checks that a `<script>` tag in a message comes out escaped.
 
 ### Run the tests
 
