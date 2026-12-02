@@ -16,15 +16,23 @@
 
 ## The Problem
 
-Your agent calls one model at one provider. Provider A has a three-minute outage. Every request in those three minutes fails, and the ones you retry fail more slowly. Before and after the outage it's fine, except that 60% of your requests are simple lookups, and you're paying the large-model price for every one of them.
+Your agent calls one model at one provider. Provider A has a three-minute outage.
 
-Two different problems, two tools:
+- Every request in those three minutes fails.
+- The ones you retry fail more slowly.
+
+Outside the outage, things are fine, with one exception. About 60% of your requests are simple lookups, and you pay the large-model price for every one.
+
+These are two different problems, and each needs its own tool:
+
 - **Availability** needs fallbacks and circuit breakers.
 - **Cost** needs routing, plus a check that routing didn't make answers worse.
 
 ## The Concept
 
 ### Retry, fail over, or give up
+
+The error code tells you what to do.
 
 | Error | Meaning | Action |
 |-------|---------|--------|
@@ -35,22 +43,32 @@ Two different problems, two tools:
 
 ### Circuit breaker
 
+A circuit breaker stops you from calling a provider that is known to be broken. It has three states.
+
 ```text
 closed ──3 failures in a row──▶ open (skip the provider for 30 s) ──timer──▶ half-open (one probe)
    ▲                                                                              │
    └──────────────────────────────── probe succeeds ──────────────────────────────┘
 ```
 
-While a breaker is open, requests go straight to the fallback instead of spending retries and backoff on a provider that's known to be down.
+- **Closed:** normal. Calls go through.
+- **Open:** the provider is skipped for 30 seconds.
+- **Half-open:** one probe call goes out. If it works, the breaker closes again.
+
+While a breaker is open, requests go straight to the fallback. No retries or backoff are spent on a provider that is known to be down.
 
 ### Routing and cascades
+
+Both save money. They decide at different moments.
 
 | Technique | Decides from | Risk |
 |-----------|--------------|------|
 | Router | The task, before calling: length, keywords, a classifier, the user's plan | Sends a hard task to a weak model |
 | Cascade | The answer, after calling: schema check, citations present, self-consistency, a verifier | Costs an extra call when it escalates |
 
-The router here is deliberately crude (short task, no risky words → small model). It misroutes some hard tasks that *look* easy. The cascade's validator catches 75% of the small model's wrong answers and escalates them.
+The router here is deliberately crude: a short task with no risky words goes to the small model. It misroutes some hard tasks that *look* easy.
+
+The cascade fixes part of that. Its validator catches 75% of the small model's wrong answers and escalates them.
 
 ## Build It
 
@@ -61,6 +79,8 @@ python3 main.py
 
 ### Step 1: retries that know which errors are worth retrying
 
+Why this matters: a retry of a 400 can never work, and a retry of a 401 hides a real problem.
+
 ```python
 except CallError as e:
     breaker.record(False, w.now)
@@ -70,7 +90,11 @@ except CallError as e:
         w.now += max(e.retry_after_ms, 250 * 2 ** attempt)
 ```
 
+The wait is the larger of two values: the server's `Retry-After` and an exponential backoff.
+
 ### Step 2: the chain
+
+The chain is the ordered list of models to try. Routing puts the small model first. Each failure moves on to the next.
 
 ```python
 chain = ["a-large"] + (["b-large"] if self.fallback else [])
@@ -87,7 +111,7 @@ for model in chain:
 
 ### Output
 
-Every number is simulated, and the models are made up:
+Every number is simulated, and the models are made up. The point is the *shape* of the results.
 
 ```text
 300 requests, 10 simulated minutes, provider A down from 3:00 to 6:00 (all numbers simulated)
@@ -102,13 +126,13 @@ Every number is simulated, and the models are made up:
   circuit breaker trips in strategy 3: {'A': 6, 'B': 0}
 ```
 
-Reading it row by row:
+How to read it, row by row:
 
 1. **One provider.** The outage costs a third of all requests.
-2. **Retries.** 197 extra calls for 5 points of success: during an outage, retries mostly wait.
+2. **Retries.** 197 extra calls buy 5 points of success. During an outage, retries mostly just wait.
 3. **Fallback and a breaker.** 100% success. Cost rises because B is pricier, and p50 latency rises because B is slower. The breaker tripped 6 times on A, so only 32 extra calls were made instead of hundreds of doomed retries.
-4. **Routing.** Cost falls by a third. Correctness drops a point: misrouted hard tasks that the small model got wrong.
-5. **The cascade.** Correctness goes back above row 3, for 4 extra calls and about 1% more cost than row 4.
+4. **Routing.** Cost falls by about a third. Correctness drops a point: misrouted hard tasks that the small model got wrong.
+5. **The cascade.** Correctness goes back above row 3. The price is 4 extra calls and about 1% more cost than row 4.
 
 ### Run the tests
 

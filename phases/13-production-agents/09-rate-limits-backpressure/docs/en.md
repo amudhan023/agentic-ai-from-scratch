@@ -9,41 +9,70 @@
 
 ## Learning Objectives
 
-- Model a provider's requests-per-minute and tokens-per-minute limits as token buckets, and read `429` + `Retry-After`.
-- Compare four client strategies on one burst: naive retries, per-request backoff, a client-side token bucket, and adaptive (AIMD) concurrency.
-- Explain why no client strategy finishes sooner than the limits allow, and what each one saves instead.
-- Put a bounded queue in front of the agent and shed load early, so accepted requests wait seconds instead of minutes.
+- Model provider limits (requests and tokens per minute) as token buckets, including `429` responses with `Retry-After`.
+- Compare four client strategies: naive, backoff, token bucket and adaptive concurrency.
+- Explain why no client can finish sooner than the limits allow.
+- Add a bounded queue and shed load early, so callers get a fast answer instead of a long wait.
 
 ## The Problem
 
-A customer imports 300 support tickets, and your agent makes a model call for each. Your provider allows 60 requests and 40,000 tokens a minute. The first minute goes fine. Then every call comes back `429 Too Many Requests`, your loop retries immediately, and the retries are also `429`s.
+A customer imports 300 support tickets. Your agent makes one model call per ticket. Your provider allows 60 requests and 40,000 tokens per minute.
 
-Whatever you do, the burst will take about four minutes. The questions are how many wasted calls you make in those four minutes (they can count against you, and some providers escalate repeated abuse), and what the *301st* caller experiences: an immediate "try again in a minute", or a spinner for four minutes.
+You can do the maths on a napkin: 300 requests at 60 a minute is five minutes, at best. But the code that fires all 300 at once does not take five minutes. It takes longer, and it burns a huge number of failed calls on the way.
+
+Two separate questions come out of this:
+
+1. **Toward the provider:** how do you stay inside the limits without wasting calls?
+2. **Toward your own callers:** what do you say when the work can't start for minutes?
+
+The first is rate limiting. The second is backpressure. This lesson builds both, and measures them.
 
 ## The Concept
 
-### Token buckets, on both sides
+### Limits are buckets that refill
 
-| | Capacity | Refill | Empty means |
-|-|----------|--------|-------------|
-| Provider's request bucket | 60 | 1 per second | `429`, `Retry-After` until the next request fits |
-| Provider's token bucket | 40,000 | 667 per second | `429`, `Retry-After` until this call's tokens fit |
-| Your client-side bucket | The same limits | The same | Wait locally, without sending anything |
+Providers usually enforce two limits at once, and you must respect both.
 
-Mirror the limits in your client, and you send only calls that will be accepted. Most providers publish their limits and return remaining-quota headers. Use those, not guesses.
+| Limit | What it counts | In this lesson |
+|-------|----------------|----------------|
+| RPM | Requests per minute | 60 |
+| TPM | Tokens per minute | 40,000 |
 
-### When you don't know the limits: AIMD
+Each limit behaves like a **token bucket**. The bucket holds a maximum amount. It refills at a steady rate. A call takes from it. If the bucket is empty, the call is refused.
 
-**A**dditive **i**ncrease, **m**ultiplicative **d**ecrease (the idea behind TCP congestion control): allow *c* calls in flight; on each success raise *c* a little; on a `429` halve it. It finds the limit on its own and backs off hard when it's hit.
+| Bucket | Capacity | Refill |
+|--------|----------|--------|
+| Provider request bucket | 60 | 1 per second |
+| Provider token bucket | 40,000 | ~667 per second |
+| Client-side bucket | Mirrors both | Mirrors both |
+
+When the provider refuses, it returns `429 Too Many Requests`, often with a `Retry-After` header that says how long to wait.
+
+The idea behind the best client: keep a copy of the provider's buckets *on your side*. Check them before you call. Then you never send a request that was going to fail.
+
+### Adaptive concurrency (AIMD)
+
+What if you don't know the limits exactly, or other clients share them? Then you can *learn* a safe rate. The rule is called **AIMD**: additive increase, multiplicative decrease.
+
+- On success, raise concurrency a little.
+- On a `429`, cut it in half.
+
+It is the same idea TCP uses to share a network link.
 
 ### Backpressure
 
-| Queue in front of the agent | Accepted requests wait | Excess requests |
-|-----------------------------|------------------------|-----------------|
-| Unbounded | Up to the whole burst (minutes) | Wait, and probably time out anyway |
-| Bounded (e.g. 20) | Seconds | Immediate `429` + `Retry-After` from *your* API |
+Rate limiting protects the provider. **Backpressure** protects *you* and your callers.
 
-A fast "no" is an answer the caller can act on: retry later, show a message, spread the import out. A four-minute spinner isn't.
+If the work arrives faster than the limits allow, a queue grows. An unbounded queue just hides the problem. Callers wait minutes and then time out anyway.
+
+A bounded queue changes the answer:
+
+| Queue | What the caller sees |
+|-------|----------------------|
+| Unbounded | Waits for minutes, maybe forever |
+| Bounded (here: 20) | A fast answer in seconds, or an immediate `429` from your own API when the queue is full |
+
+An immediate "not now, try again in a minute" is more useful than a silent wait that ends in a timeout.
 
 ## Build It
 
@@ -52,59 +81,85 @@ cd code
 python3 main.py
 ```
 
-### Step 1: the buckets
+### Step 1: a bucket
+
+Why: both the provider and your client need the same small tool. Build it once.
+
+The `Bucket` class has four methods:
+
+- `can(n)`: is there room for `n` units?
+- `take(n)`: remove `n` units.
+- `refill(dt)`: add back what `dt` seconds earned, up to capacity.
+- `wait_for(n)`: how long until `n` units are available.
+
+### Step 2: the token-bucket client
+
+Why: it checks *both* buckets before it sends. If either is short, it waits instead of calling. No call is wasted on a `429`.
+
+### Step 3: the adaptive client
+
+Why: when you can't see the limits, learn them from the responses.
 
 ```python
-class Bucket:
-    def can(self, n):      return self.level >= n
-    def take(self, n):     self.level -= n
-    def refill(self, dt):  self.level = min(self.capacity, self.level + self.rate * dt)
-    def wait_for(self, n): return max(0.0, (n - self.level) / self.rate)     # -> Retry-After
+# on 429: cut concurrency in half
+concurrency = max(1.0, concurrency / 2)
+# on success: grow slowly
+concurrency = min(concurrency + 1 / concurrency, 50)
 ```
 
-### Step 2: four clients
+### Step 4: a queue with a limit
 
-```python
-if strategy == "token bucket":
-    if not (rpm_bucket.can(1) and tpm_bucket.can(r.tokens)):
-        break                                   # wait locally, in order
-...
-if strategy == "adaptive":
-    concurrency = max(1.0, concurrency / 2)     # on 429
-...
-concurrency = min(concurrency + 1 / concurrency, 50)   # on success
-```
+Why: so callers get a quick "no" instead of a long wait.
+
+The queue accepts work up to a fixed size. Anything past that is **shed**: refused at once.
 
 ### Output
 
-Every number is simulated (100 ms ticks):
+The time steps are 100 ms. Everything is simulated; the provider is a model of the limits above.
+
+First, the four client strategies on the same 300 calls.
 
 ```text
-300 model calls (179,479 tokens) arriving in the first 30 s; provider allows 60 req/min and 40,000 tokens/min (simulated)
+strategy       done   calls    429s  shed  p50 wait  p95 wait  all done
+naive           300  223882  223582     0     77.0s    199.1s    242.1s
+backoff         300   24980   24680     0     77.8s    199.0s    242.5s
+token bucket    300     300       0     0     77.0s    199.1s    242.1s
+adaptive        300     356      56     0     77.5s    199.2s    242.1s
 
-  strategy                 done  calls   429s  shed p50 wait p95 wait all done
-  naive                     300 223882 223582     0    77.0s   199.1s   242.1s
-  backoff                   300  24980  24680     0    77.8s   199.0s   242.5s
-  token bucket              300    300      0     0    77.0s   199.1s   242.1s
-  adaptive                  300    356     56     0    77.5s   199.2s   242.1s
-
-  lower bound from the limits: requests 240s, tokens 209s after the burst starts (starting with full buckets), so ~240s whatever the client does
-
-backpressure: the same burst with a bounded queue in front (token bucket client)
-
-  strategy                 done  calls   429s  shed p50 wait p95 wait all done
-  token bucket              300    300      0     0    77.0s   199.1s   242.1s
-  token bucket, queue≤60    149    149      0   151     9.6s    61.9s    91.1s
-  token bucket, queue≤20    109    109      0   191     2.0s    21.9s    51.1s
+lower bound: requests 240s, tokens 209s, so ~240s
 ```
 
-Reading it:
+(In the first 30 seconds the clients sent 179,479 tokens' worth of calls.)
 
-- **Every strategy finished at about 242s,** the bound set by the request limit. A smarter client doesn't make the provider faster.
-- **What changed was waste.** Naive retries made 223,882 calls for 300 answers. Per-request backoff still made 24,980, because each queued request backed off on its own, so the retries still arrived in a herd. The client-side bucket made exactly 300. AIMD, knowing nothing about the limits, made 356.
-- **Backpressure changed the wait.** With a queue capped at 20, accepted requests waited 2s at p50 and 22s at p95, against 77s and 199s unbounded. 191 callers got an immediate "retry later" instead.
+How to read it:
 
-The first version of the demo said tokens were the binding limit. It had computed the per-minute *rate* without counting the full buckets at the start. The table shows requests set the pace (240s against 209s).
+1. **Everyone finishes at about 242s.** All four complete all 300 tickets, and none beats the lower bound. The limits decide the speed.
+2. **The waste is very different.**
+   - `naive` made 223,882 calls. 223,582 of them were `429`s.
+   - `backoff` made 24,980 calls. Still 24,680 failures.
+   - `token bucket` made exactly 300 calls. No `429`s.
+   - `adaptive` made 356 calls. 56 were `429`s while it learned the rate.
+3. **The lower bound** is the larger of two numbers: 240s to fit 300 requests at 60 a minute, and 209s to fit the tokens. Requests are the tight limit, so ~240s.
+
+Now the same token-bucket client, with a bounded queue in front.
+
+```text
+setup          done   calls    429s  shed   p50 wait  p95 wait  all done
+token bucket    300     300       0     0      77.0s    199.1s    242.1s
+queue ≤ 60      149     149       0   151       9.6s     61.9s     91.1s
+queue ≤ 20      109     109       0   191       2.0s     21.9s     51.1s
+```
+
+How to read it:
+
+1. **Backpressure doesn't make the provider faster.** It changes who waits.
+2. **With a queue of 20,** 109 tickets are accepted and finish with a median wait of 2.0s. The other 191 get an immediate refusal.
+3. **The unbounded client** accepts all 300, but the median caller waits 77s and the slowest waits over 199s.
+4. Which is better depends on the caller. For an interactive user, a fast "busy" wins. For a batch import, a long queue is fine, so use a larger limit or none.
+
+### A bug worth remembering
+
+The first version of this demo claimed that *tokens* were the binding limit. The numbers say otherwise: requests need 240s, tokens only 209s. Always compute both limits before you decide which one is the bottleneck.
 
 ### Run the tests
 
@@ -116,38 +171,38 @@ python3 -m unittest -v
 
 | Concern | Here | Production |
 |---------|------|------------|
-| Provider limits | Simulated buckets | Published per-tier limits; `x-ratelimit-remaining-*` style headers and `Retry-After` |
-| Client-side limiting | `Bucket` × 2 | A shared limiter in Redis (one bucket for all your workers), or an LLM gateway |
-| Adaptive concurrency | AIMD | Netflix's concurrency-limits, Envoy adaptive concurrency |
-| Backpressure | Bounded queue → `429` | Queue length limits, per-tenant quotas (Lesson 5), `Retry-After` to clients |
+| Provider limits | Simulated buckets | Read the real limits from the provider docs and from `x-ratelimit-*` response headers |
+| Client bucket | One in-process `Bucket` | **Shared across all workers**, for example in Redis, or a gateway that owns the limit |
+| Retry timing | Simulated `Retry-After` | Honour the header; add jitter so clients don't retry together |
+| Backpressure | Bounded queue | Queue length limit plus `429` or `503` with `Retry-After` from your own API |
 
-The client-side bucket only works if it's **shared**. Ten workers, each with its own bucket at the full limit, are ten times over it. Use one limiter in shared storage, or give each worker its share.
+The shared bucket matters most. Ten workers that each keep a private bucket will together send ten times the limit. The limit belongs to the *account*, not to one process.
 
 ## Ship It
 
-`outputs/skill-rate-limit-plan.md` is a skill for planning rate limiting around an agent: the provider's limits per model, a shared client-side limiter, retry rules, backpressure toward callers, and what users see.
+`outputs/skill-rate-limit-plan.md` is a skill for planning an agent's rate-limit handling: the limits to respect, where the shared bucket lives, the retry policy, the queue bound and what callers see when it's full.
 
 ## Exercises
 
-1. **Easy.** Give the "backoff" client exponential backoff (×2 each time) instead of plain `Retry-After`. Does it reduce calls further? What happens to the finish time?
-2. **Medium.** Run 5 workers, each with its own token bucket set to the full limit, and show the 429 storm. Then split the limit five ways, and finally share one bucket.
-3. **Medium.** Add priorities: interactive requests jump ahead of batch imports in the queue, and only batch requests are shed when the queue is full.
-4. **Hard.** Use real response headers: a provider that returns remaining requests and tokens in headers lets you correct your bucket's level after every call. Implement that correction, and test it against a mock server that also counts tokens slightly differently from your estimate.
+1. **Easy.** Change the provider limit to 120 requests per minute. Which limit is binding now, and what is the new lower bound?
+2. **Medium.** Add jitter to the backoff client. Does it reduce the number of wasted calls?
+3. **Medium.** Make the queue prioritise interactive requests over batch ones. What happens to the batch p95 wait?
+4. **Hard.** Share one bucket across three simulated workers. Show that three private buckets exceed the limit, and one shared bucket does not.
 
 ## Key Terms
 
 | Term | What people say | What it actually means |
 |------|-----------------|------------------------|
-| RPM / TPM | "Rate limits" | Requests per minute and tokens per minute allowed by the provider |
-| Token bucket | "Leaky bucket" | A counter that refills at a fixed rate; each request takes from it |
-| `Retry-After` | "When to retry" | A header saying how long to wait before the request can succeed |
-| AIMD | "Adaptive concurrency" | Increase slowly on success, cut sharply on rejection |
-| Backpressure | "Load shedding" | Refusing or delaying work at the edge when downstream can't keep up |
-| Thundering herd | "Retry storm" | Many clients or requests retrying at the same moment |
+| RPM / TPM | "Rate limits" | Requests per minute and tokens per minute, both enforced at once |
+| Token bucket | "Rate limiter" | A bucket with a capacity that refills at a steady rate; a call takes from it |
+| `Retry-After` | "Wait header" | The provider telling you how long to wait before the next try |
+| AIMD | "Adaptive rate" | Raise the rate slowly on success, cut it in half on failure |
+| Backpressure | "Pushing back" | Telling callers to slow down or go away when you can't keep up |
+| Thundering herd | "Retry storm" | Many clients retrying at the same moment and overloading the service again |
 
 ## Further Reading
 
 - [OpenAI, Rate limits](https://platform.openai.com/docs/guides/rate-limits)
 - [Anthropic, Rate limits](https://docs.anthropic.com/en/api/rate-limits)
 - [AWS Builders' Library, Timeouts, retries and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)
-- [Netflix, Performance under load (adaptive concurrency limits)](https://netflixtechblog.medium.com/performance-under-load-3e6fa9a60581)
+- [Netflix Tech Blog, Performance under load](https://netflixtechblog.com/performance-under-load-3e6fa9a60581)
