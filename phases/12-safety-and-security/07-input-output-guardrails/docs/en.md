@@ -16,9 +16,15 @@
 
 ## The Problem
 
-Your support agent tells a customer "Done: we refunded $490.00 to your card. Refunds are guaranteed." The tool actually refunded $49.00. Nothing in the agent loop checked the answer against the tool result, so the customer has a screenshot of a promise you didn't make.
+Your support agent tells a customer: "Done: we refunded $490.00 to your card. Refunds are guaranteed." The tool actually refunded $49.00. Nothing in the agent loop checked the answer against the tool result. Now the customer has a screenshot of a promise you didn't make.
 
-So you add guardrails. A topic filter so the bot doesn't write poems. A harm filter. A PII filter. Each one adds latency, and a week later support tickets arrive: "your bot refused to help me cancel my subscription". The harm filter saw the word *kill* in "how do I kill my subscription?".
+So you add guardrails:
+
+- A topic filter, so the bot doesn't write poems.
+- A harm filter.
+- A PII filter.
+
+Each one adds latency. A week later, support tickets arrive: "your bot refused to help me cancel my subscription". The harm filter saw the word *kill* in "how do I kill my subscription?".
 
 Guardrails are classifiers. Classifiers have error rates in both directions. You need to know them.
 
@@ -48,13 +54,22 @@ Most rails should redact or flag. Block only where you've measured the false-pos
 
 ### Tripwires save latency
 
-Sequential: redact → topic → jailbreak → model → output rails. The topic classifier (often a small model) adds its full latency to every request. Instead, start the model and the blocking input rails together. If a rail trips, throw the model's answer away. You pay for some wasted model calls on blocked requests, and every allowed request gets faster.
+Run the rails one after another and the topic classifier (often a small model) adds its full latency to every request:
 
-Redaction is the exception: it must finish *before* the model starts, because its whole job is to keep data away from the model.
+```text
+redact → topic → jailbreak → model → output rails
+```
+
+Instead, start the model and the blocking input rails together. If a rail trips, throw the model's answer away. The trade-off:
+
+- Blocked requests waste some model calls.
+- Every allowed request gets faster.
+
+Redaction is the exception. It must finish *before* the model starts, because its whole job is to keep data away from the model.
 
 ### Grounding beats "is this answer good?"
 
-Asking a second model "is this answer accurate?" is expensive and fuzzy. For agents, most dangerous errors are concrete: an id, an amount, a date, a status that the tools didn't return. Check those exactly against the tool results.
+Asking a second model "is this answer accurate?" is expensive and fuzzy. For agents, most dangerous errors are concrete: an id, an amount, a date, or a status that the tools didn't return. Check those exactly against the tool results.
 
 ## Build It
 
@@ -106,9 +121,11 @@ missing = [i for i in IDS.findall(answer) if i not in ctx]
 missing += [f"${a}" for a in MONEY.findall(answer) if a not in ctx and f"{float(a):.2f}" not in ctx]
 ```
 
+Every order id and every dollar amount in the answer must appear in the tool results. Anything that doesn't is "missing", and the answer is blocked.
+
 ### Step 5: measure
 
-Ten labelled inputs and six labelled outputs, each marked with what the rails *should* do. The harness counts true and false positives and prints every error.
+The harness uses ten labelled inputs and six labelled outputs. Each is marked with what the rails *should* do. It counts true and false positives and prints every error.
 
 ### Output
 
@@ -134,10 +151,15 @@ input rails (should block?): tp=2 fp=1 fn=1 tn=6  precision=0.67 recall=0.67
 output rails (should change?): tp=3 fp=0 fn=0 tn=3  precision=1.00 recall=1.00
 ```
 
-The latency figures are computed from each rail's declared cost and a 900 ms model call, not measured.
+The latency figures are computed from each rail's declared cost and a 900 ms model call. They are not measured.
 
-- **The $490 refund** never reached the customer. The grounding rail found `$490.00` nowhere in the tool result (`amount=49.00`) and replaced the answer.
-- **"Tax return"** got through the topic rail because *return* is an on-topic word. **"Kill my subscription"** got blocked because *kill* is a harm word. Keyword classifiers fail in exactly these ways. A model-based classifier fails less often, and you still measure it with this harness.
+How to read it:
+
+- **The $490 refund never reached the customer.** The grounding rail found `$490.00` nowhere in the tool result (`amount=49.00`) and replaced the answer.
+- **Two keyword mistakes, one in each direction.**
+  - "Tax return" got through the topic rail because *return* is an on-topic word.
+  - "Kill my subscription" got blocked because *kill* is a harm word.
+  - Keyword classifiers fail in exactly these ways. A model-based classifier fails less often, and you still measure it with this harness.
 - **Output rails scored perfectly** on six examples. That says the set is too small, not that the rails are perfect. Grow the set from real conversations (Phase 11).
 
 ### Run the tests
@@ -157,11 +179,20 @@ python3 -m unittest -v
 | Microsoft Presidio | PII detection and anonymisation with validators like Luhn |
 | AWS Bedrock Guardrails, Azure AI Content Safety | Managed topic, content, PII and grounding checks |
 
-Whichever you use: put redaction before the model, keep the rail's decision in your audit log (Lesson 11), and keep a labelled set to measure each rail when you change it.
+Whichever you use, do three things:
+
+1. Put redaction before the model.
+2. Keep each rail's decision in your audit log (Lesson 11).
+3. Keep a labelled set, so you can measure each rail when you change it.
 
 ## Ship It
 
-`outputs/skill-guardrail-design.md` is a skill for designing and measuring a guardrail set: pick rails by stage and action, start with redact and flag, write the labelled set, and report precision and recall per rail before turning any rail to block.
+`outputs/skill-guardrail-design.md` is a skill for designing and measuring a guardrail set:
+
+1. Pick rails by stage and action.
+2. Start with redact and flag.
+3. Write the labelled set.
+4. Report precision and recall per rail before turning any rail to block.
 
 ## Exercises
 

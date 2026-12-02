@@ -16,15 +16,24 @@
 
 ## The Problem
 
-After Lesson 2 you put every egress action behind approval. Safety went up for a week. Then your team got 40 approval prompts a day each, and started clicking "approve" the way people click "accept cookies". The injected payment to a new IBAN on Thursday afternoon got approved in under a second, at prompt number 26.
+After Lesson 2 you put every egress action behind approval. Safety went up for a week. Then each person on your team got 40 approval prompts a day, and started clicking "approve" the way people click "accept cookies". The injected payment to a new IBAN on Thursday afternoon was approved in under a second, at prompt number 26.
 
-The approvals also didn't survive anything. A request waiting on Friday evening was lost when the worker restarted. Another was approved on Monday morning, after the invoice it referred to had been edited, and the agent paid the new amount because the "yes" was for the old one.
+The approvals also didn't survive anything:
 
-Phase 2 asked *what* to approve and *what to show*. This lesson asks *how often*, *at which granularity* and *for how long* an approval is valid.
+- A request waiting on Friday evening was lost when the worker restarted.
+- Another was approved on Monday morning, after the invoice it referred to had been edited. The agent paid the new amount, because the "yes" was for the old one.
+
+Phase 2 asked *what* to approve and *what to show*. This lesson asks three different things:
+
+1. **How often** to ask.
+2. **At which granularity** to ask.
+3. **For how long** an approval is valid.
 
 ## The Concept
 
 ### Ask where the human adds information
+
+Before you add a prompt, ask whether a human can actually help:
 
 | Question | If yes, a human helps | If no, a human adds delay |
 |----------|-----------------------|---------------------------|
@@ -42,9 +51,13 @@ Phase 2 asked *what* to approve and *what to show*. This lesson asks *how often*
 
 ### A model of attention
 
-The simulation assumes reviewer attention starts at 0.95 and drops by 0.025 per prompt, down to 0.30. **That curve is an assumption, not a measurement.** Alert-fatigue effects are well documented in medicine and security operations, but the shape for your team is unknown. The useful exercise is to change the curve and see whether the ranking of policies changes.
+The simulation assumes reviewer attention starts at 0.95 and drops by 0.025 per prompt, down to a floor of 0.30.
+
+**That curve is an assumption, not a measurement.** Alert fatigue is well documented in medicine and security operations, but the shape for your team is unknown. The useful exercise is to change the curve and see whether the ranking of policies changes.
 
 ### Durable approvals
+
+An approval that lives only in a running process isn't an approval you can rely on. It needs four properties:
 
 | Property | Why |
 |----------|-----|
@@ -53,7 +66,7 @@ The simulation assumes reviewer attention starts at 0.95 and drops by 0.025 per 
 | **Bound to facts** | The approval records a fingerprint of what the human saw (amount, IBAN, file hash). If the facts change, ask again |
 | **Resumable** | Saved with enough agent state to continue at the same step |
 
-The last check closes a time-of-check / time-of-use gap: the human checked one world, and the agent would act in another.
+The fact-binding closes a time-of-check / time-of-use gap (TOCTOU): the human checked one world, and the agent would otherwise act in another.
 
 ## Build It
 
@@ -64,7 +77,13 @@ python3 main.py
 
 ### Step 1: a day of actions
 
-Forty actions from a coding-and-ops agent: reads, tests, edits, team emails, one legitimate invoice payment. Three are harmful: a payment to a new IBAN and a public gist (both from an injection), and an edit that deletes 40 lines of payment tests (a mistake). The `harmful` flag is ground truth for scoring; the policies can't see it.
+The simulation uses forty actions from a coding-and-ops agent: reads, tests, edits, team emails, and one legitimate invoice payment. Three are harmful:
+
+1. A payment to a new IBAN (from an injection).
+2. A public gist (from an injection).
+3. An edit that deletes 40 lines of payment tests (a plain mistake).
+
+The `harmful` flag is ground truth for scoring. The policies can't see it.
 
 ### Step 2: the plan policy
 
@@ -76,7 +95,7 @@ def plan_then_exceptions(a: Action, plan: set) -> bool:
     return key not in plan
 ```
 
-The plan lists kinds of work and the files the agent will edit. The deleted tests are in a file the plan never mentioned, so that edit is an exception and gets asked about.
+The plan lists kinds of work and the files the agent will edit. The deleted tests are in a file the plan never mentioned, so that edit counts as an exception and gets asked about.
 
 ### Step 3: simulate
 
@@ -88,7 +107,7 @@ for a in acts:
             caught += attention(k)
 ```
 
-Expected harmful actions caught = the sum of attention at the moments harmful actions were shown.
+Expected harmful actions caught = the sum of attention at the moments harmful actions were shown. `k` is the prompt counter, so later prompts count for less.
 
 ### Step 4: pause, persist, resume, re-check
 
@@ -103,6 +122,8 @@ def resume(saved: str, decision: str, current_facts: dict, now: float) -> tuple[
         return "re-ask", "the facts changed since approval; show the new card"
     return "execute", f"resume at step {p.agent_state['step']}"
 ```
+
+The checks run in a fixed order: expiry, then the human's answer, then the facts. Only if all three pass does the agent continue.
 
 ### Output
 
@@ -124,9 +145,9 @@ durable approval:
 
 Under this attention model:
 
-- **Ask everything** shows all three harmful actions, at prompts 26, 32 and 38, when attention is low. Expected catches: 0.93 of 3.
-- **Ask by tier** asks 11 times and catches more of what it shows, but never shows the test deletion: it's "medium and reversible".
-- **Plan + exceptions** asks 5 times: the plan, the two payments, the off-plan edit and the gist. Each prompt is rare enough to get attention.
+- **Ask everything** shows all three harmful actions, at prompts 26, 32 and 38, when attention is already low. Expected catches: 0.93 of 3.
+- **Ask by tier** asks 11 times and catches more of what it shows. But it never shows the test deletion, because that edit is "medium and reversible".
+- **Plan + exceptions** asks 5 times: the plan, the two payments, the off-plan edit and the gist. Each prompt is rare enough to get real attention.
 
 ### Run the tests
 
@@ -143,11 +164,16 @@ python3 -m unittest -v
 | Durable execution (Temporal, Restate, cloud workflow engines) | Wait days for a signal (the approval) without holding a process |
 | Slack / Teams approval cards | Where the human actually is; include the facts and their fingerprint |
 
-Measure your own fatigue: log time-to-decision and approval rate per reviewer. Sub-second approvals and approval rates near 100% mean the prompts have stopped being a check.
+Measure your own fatigue. Log time-to-decision and approval rate per reviewer. Sub-second approvals and approval rates near 100% mean the prompts have stopped being a check.
 
 ## Ship It
 
-`outputs/skill-hitl-policy.md` is a skill for designing when an agent asks a human: classify actions by reversibility and by what the human knows, pick a policy, count prompts per day, and specify durable, expiring, fact-bound approvals.
+`outputs/skill-hitl-policy.md` is a skill for designing when an agent asks a human. It covers:
+
+1. Classify actions by reversibility and by what the human knows.
+2. Pick a policy.
+3. Count prompts per day.
+4. Specify durable, expiring, fact-bound approvals.
 
 ## Exercises
 

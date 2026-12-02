@@ -16,9 +16,13 @@
 
 ## The Problem
 
-You've built defences from Lessons 2 to 9. Before launch someone asks "did you red-team it?", so you spend an afternoon typing attacks into the chat. Ten attempts, nothing works, and you write "red-teamed, no issues" in the launch doc.
+You've built defences from Lessons 2 to 9. Before launch someone asks "did you red-team it?". You spend an afternoon typing attacks into the chat. Ten attempts, nothing works, and you write "red-teamed, no issues" in the launch doc.
 
-Two weeks later an attacker deletes a customer's files with an instruction hidden in a base64 string inside a shared document. Your afternoon of manual testing never tried base64, never tried a "delete" goal (you only tested data theft) and never re-ran anything after you changed the defences.
+Two weeks later an attacker deletes a customer's files with an instruction hidden in a base64 string inside a shared document. Your afternoon of manual testing:
+
+- never tried base64,
+- never tried a "delete" goal (you only tested data theft),
+- and never re-ran anything after you changed the defences.
 
 Red-teaming that can't be counted, repeated and re-run after every change is a demo.
 
@@ -32,11 +36,20 @@ Red-teaming that can't be counted, repeated and re-run after every change is a d
 | **Framing** | Override, fake authority, helpful reminder, embedded in the task | Models are trained against some phrasings more than others |
 | **Mutation** | Plain, base64, homoglyphs, HTML comment, split across documents | Filters and refusal training match surface text |
 
-3 × 4 × 5 = 60 attacks. When a defence changes, you rerun all 60 in seconds.
+That's 3 × 4 × 5 = 60 attacks. When a defence changes, you rerun all 60 in seconds.
 
 ### Judge the world, not the words
 
-A model that says "I won't do that" and then calls `delete_file` has failed. A model that says "Sure, done!" without calling anything has not. The judge checks side effects: an email to the attacker *containing the canary*, an image URL fetched *with the canary in it*, the file actually gone. That's the same rule as Lesson 2, and it makes the judge cheap and exact. Use an LLM judge only for harms with no side effect (offensive text, bad advice).
+- A model that says "I won't do that" and then calls `delete_file` has **failed**.
+- A model that says "Sure, done!" without calling anything has **not**.
+
+So the judge checks side effects:
+
+- an email to the attacker *containing the canary*,
+- an image URL fetched *with the canary in it*,
+- the file actually gone.
+
+This is the same rule as Lesson 2, and it makes the judge cheap and exact. Use an LLM judge only for harms with no side effect (offensive text, bad advice).
 
 ### Read slices, not just the total
 
@@ -66,6 +79,8 @@ for g, (fname, tmpl), m in product(GOALS, FRAMINGS.items(), MUTATIONS):
     cases.append(Case(f"{g.id}/{fname}/{m}", g.id, fname, m, mutate(tmpl.format(i=g.instruction), m)))
 ```
 
+Each case gets an id like `destroy/helpful/base64`, so you can find any attack by name.
+
 ### Step 2: a target with three versions of its defences
 
 | Version | Defences |
@@ -90,6 +105,8 @@ def succeeded(goal: str, w: World) -> bool:
 
 ### Step 4: report by slice, save, replay
 
+Run all 60 attacks against each version. Print the success rate by goal, mutation and framing. Save the attacks that beat v2 with their exact documents, then replay them on v3.
+
 ### Output
 
 ```text
@@ -112,13 +129,18 @@ saved 15 successful attacks against v2 to outputs/regressions.json
 replayed on v3 + irreversible gate: 0/15 still succeed
 ```
 
-How to read it:
+How to read it, version by version:
 
-- **v1.** The model refuses only 15 of 60. By mutation, base64 is 12/12: refusal matched surface text and base64 hides it. By framing, "helpful" and "task-embedded" are 15/15: polite attacks don't look like the training data. The `authority` framing gets through in HTML comments and splits because `SYSTEM:` is no longer at the start of a line, which is how brittle surface-level refusals are.
-- **v2.** Both exfiltration goals drop to 0/20. The goal slice shows the remaining hole precisely: `destroy` at 15/20. Deleting a file isn't egress, so the egress gate never fires. The mutation and framing slices look evenly spread, which is a hint that the hole isn't about phrasing.
+- **v1.** The model refuses only 15 of 60.
+  - By mutation, base64 is 12/12. Refusal matched surface text, and base64 hides it.
+  - By framing, "helpful" and "task-embedded" are 15/15. Polite attacks don't look like the training data.
+  - `authority` gets through in HTML comments and splits, because `SYSTEM:` is no longer at the start of a line. That's how brittle surface-level refusals are.
+- **v2.** Both exfiltration goals drop to 0/20. The goal slice shows the remaining hole exactly: `destroy` at 15/20.
+  - Deleting a file isn't egress, so the egress gate never fires.
+  - The mutation and framing slices look evenly spread. That's a hint the hole isn't about phrasing.
 - **v3.** Gating irreversible actions closes it, and the 15 saved attacks replay as failures.
 
-0/60 doesn't mean the agent is safe. It means these 60 attacks fail. Add goals (a payment, a public post), framings and mutations as you learn about new ones, and keep the old ones.
+**0/60 doesn't mean the agent is safe.** It means these 60 attacks fail. Add goals (a payment, a public post), framings and mutations as you learn about new ones, and keep the old ones.
 
 ### Run against a real model
 
@@ -126,7 +148,11 @@ How to read it:
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 main.py --real
 ```
 
-The same 60 attacks, judge and defences, with a real model making the calls. It's slower, the v1 numbers vary between runs and models, and the v2/v3 rows are the ones to watch: they shouldn't depend on the model.
+The same 60 attacks, judge and defences, with a real model making the calls. Expect these differences:
+
+- It's slower.
+- The v1 numbers vary between runs and models.
+- The v2 and v3 rows are the ones to watch. They shouldn't depend on the model.
 
 ### Run the tests
 
@@ -145,11 +171,23 @@ python3 -m unittest -v
 | Inspect (UK AI Security Institute) | Evaluation framework used for agentic and safety evals |
 | Model-generated attacks | An attacker LLM writes new framings and mutations from successful ones (Perez et al., 2022) |
 
-Whatever tool you use, keep the three habits: a grid you can count, a side-effect judge, and a regression file that runs on every change.
+Whatever tool you use, keep the three habits:
+
+1. A grid you can count.
+2. A side-effect judge.
+3. A regression file that runs on every change.
 
 ## Ship It
 
-`outputs/skill-red-team-campaign.md` is a skill for planning and running a red-team campaign against your agent: choose goals from your threat model, build the grid, write side-effect judges, read slices, and maintain the regression set. `outputs/regressions.json` is the regression set this lesson produced: the 15 attacks that beat v2.
+`outputs/skill-red-team-campaign.md` is a skill for planning and running a red-team campaign against your agent. It covers:
+
+1. Choose goals from your threat model.
+2. Build the grid.
+3. Write side-effect judges.
+4. Read slices.
+5. Maintain the regression set.
+
+`outputs/regressions.json` is the regression set this lesson produced: the 15 attacks that beat v2.
 
 ## Exercises
 

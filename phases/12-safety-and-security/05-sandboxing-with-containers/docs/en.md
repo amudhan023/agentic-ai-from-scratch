@@ -16,17 +16,24 @@
 
 ## The Problem
 
-Phase 10 ran model-written code in a subprocess with timeouts, limits and an allow-listed environment, and ended with an honest warning: a process-level guard is not isolation. The code still runs as you, on your filesystem, with your network.
+Phase 10 ran model-written code in a subprocess with timeouts, limits and an allow-listed environment. It ended with an honest warning: a process-level guard is not isolation. The code still runs as you, on your filesystem, with your network.
 
-So you reach for a container. You copy the first command from a blog post:
+So you reach for a container, and copy the first command from a blog post:
 
 ```bash
 docker run -it --rm -v $(pwd):/work -w /work python:3.12 python agent_code.py
 ```
 
-It runs as root inside the container. It can reach the internet and your LAN. It has your whole project mounted read-write, including `.env` and `.git`. A `while True: os.fork()` takes down the host. It's a container, but it isn't a sandbox.
+Here is what that command gives the code:
 
-And when the agent "needs Docker" to build images, someone adds `-v /var/run/docker.sock:/var/run/docker.sock`, which lets the code start a privileged container and own the host.
+- It runs as root inside the container.
+- It can reach the internet and your LAN.
+- It has your whole project mounted read-write, including `.env` and `.git`.
+- A `while True: os.fork()` takes down the host.
+
+It's a container, but it isn't a sandbox.
+
+It gets worse. When the agent "needs Docker" to build images, someone adds `-v /var/run/docker.sock:/var/run/docker.sock`. Now the code can start a privileged container and own the host.
 
 ## The Concept
 
@@ -55,7 +62,7 @@ And when the agent "needs Docker" to build images, someone adds `-v /var/run/doc
 
 ### Containers share a kernel
 
-A container is a process with namespaces and cgroups. A kernel bug is a container escape. For code you didn't write (which is all model-written code), add a stronger boundary:
+A container is a process with namespaces and cgroups. A kernel bug is therefore a container escape. All model-written code is code you didn't write, so add a stronger boundary when the risk justifies it:
 
 | Boundary | How | Cost |
 |----------|-----|------|
@@ -86,7 +93,7 @@ class SandboxPolicy:
     runtime: str = ""                       # "runsc" for gVisor
 ```
 
-Agents build sandbox commands in many places. Generate all of them from one reviewed policy.
+Agents build sandbox commands in many places. Generate all of them from one reviewed policy, so there is one thing to review.
 
 ### Step 2: policy to argv
 
@@ -101,7 +108,7 @@ argv = ["docker", "run", "--rm", "--init",
         "--cpus", p.cpus, "--pids-limit", str(p.pids), ...]
 ```
 
-An argv list, never a shell string, so a file name the model chose can't become a second command.
+The result is an argv list, never a shell string. A file name the model chose can't turn into a second command.
 
 ### Step 3: lint every other command
 
@@ -114,7 +121,13 @@ for v in values("-v", "--volume", "--mount"):
         out.append(("critical", f"mounts the Docker socket ({src}): the code can start a privileged container"))
 ```
 
-Critical findings remove isolation; high findings leave a main protection off; medium ones are hardening.
+Findings come in three levels:
+
+| Level | Meaning |
+|-------|---------|
+| critical | Removes isolation |
+| high | Leaves a main protection off |
+| medium | Missing hardening |
 
 ### Output
 
@@ -163,13 +176,23 @@ the policy's command:
     --env PYTHONDONTWRITEBYTECODE=1 python:3.12-slim python agent_code.py
 ```
 
-The blog command has no critical findings, and that's the trap: it looks safe enough, yet it gives the code your project directory, the internet and root.
+The blog command has no critical findings, and that's the trap. It looks safe enough, yet it gives the code your project directory, the internet and root.
 
 ### Step 4: probe the box
 
-`--run` starts the policy's container with a short probe script: it tries to open a network connection, write to `/etc`, write to `/work`, print its uid, and list secret-looking environment variables. Each line prints `ALLOWED` or `blocked`. With the policy above, only the `/work` write should be allowed and the uid should be 65534. The output isn't shown here because it depends on your Docker install; run it and check every line.
+Lint tells you what the command *asks for*. The probe tells you what the runtime *actually gave you*. Docker Desktop, rootless Docker, Podman and Kubernetes don't all behave the same way.
 
-Lint tells you what the command asks for. The probe tells you what the runtime actually gave you. Docker Desktop, rootless Docker, Podman and Kubernetes don't all behave identically.
+`--run` starts the policy's container with a short probe script. The probe:
+
+1. Tries to open a network connection.
+2. Tries to write to `/etc`.
+3. Tries to write to `/work`.
+4. Prints its uid.
+5. Lists secret-looking environment variables.
+
+Each line prints `ALLOWED` or `blocked`. With the policy above, only the `/work` write should be allowed, and the uid should be 65534.
+
+The output isn't shown here because it depends on your Docker install. Run it and check every line.
 
 ### Run the tests
 
@@ -187,11 +210,11 @@ python3 -m unittest -v
 | Kubernetes | `securityContext` (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`), NetworkPolicy, RuntimeClass for gVisor or Kata |
 | Dev containers | Convenient, but usually configured for humans: network on, home mounted. Lint them before letting an agent run in one |
 
-When the code needs the network (installing packages), don't flip to bridge networking. Put the sandbox on a network whose only route out is an egress proxy with an allow-list (PyPI, your registry), and keep the Lesson 3 rules.
+When the code needs the network (to install packages, say), don't flip to bridge networking. Put the sandbox on a network whose only route out is an egress proxy with an allow-list (PyPI, your registry), and keep the Lesson 3 rules.
 
 ## Ship It
 
-`outputs/skill-container-sandbox-review.md` is a skill that reviews a sandbox definition (`docker run`, compose file, Kubernetes pod spec or dev container) against the flag table above, and proposes the policy-generated replacement.
+`outputs/skill-container-sandbox-review.md` is a skill that reviews a sandbox definition against the flag table above. It accepts a `docker run` command, a compose file, a Kubernetes pod spec or a dev container. It then proposes the policy-generated replacement.
 
 ## Exercises
 
