@@ -1,107 +1,122 @@
 # Lesson Template
 
-Copy this structure for every new lesson. A lesson goes **live** on the site the moment `docs/en.md` exists. So don't merge a half-written one.
+Use this structure when writing or rewriting a lesson. A lesson goes live as soon as `docs/en.md` exists, so do not publish a placeholder or an unfinished draft.
 
-This page has five parts: the folder layout, the code rules, the `docs/en.md` format, the `quiz.json` format, and a checklist to run before your PR.
+The goal is to teach the topic in clear, conversational English without losing technical depth.
 
-## Folder
+## Folder structure
 
 ```text
 phases/<NN-phase-id>/<NN-lesson-id>/
-├── docs/en.md          the lesson (format below)
-├── code/main.py        runnable implementation, stdlib-first, offline by default
-├── code/test_main.py   unittest suite: 5+ tests, no network, no API keys
-├── quiz.json           6 questions: 1–2 pre, 3 check, 1–2 post
-└── outputs/            at least one artifact: skill-*.md or prompt-*.md
+├── docs/en.md          the lesson
+├── code/main.py        runnable implementation
+├── code/test_main.py   offline unit tests
+├── quiz.json           lesson questions
+└── outputs/            useful artifacts, such as prompts or skills
 ```
 
-The folder ids must match `curriculum.json` exactly.
+Folder IDs must match `curriculum.json` exactly.
+
+## Writing style
+
+Read `STYLE_GUIDE.md` before writing. In short:
+
+- Write like a helpful engineer explaining something to a teammate.
+- Use simple words and short paragraphs.
+- Start with a real problem the learner can picture.
+- Explain the idea before introducing implementation details.
+- Introduce technical terms in plain English.
+- Walk through code step by step.
+- Explain what the output means.
+- Keep the real engineering detail: edge cases, trade-offs, failure handling, and security.
+- Avoid stiff, academic, promotional, or overly dramatic language.
+
+Do not remove useful details just to make a lesson shorter. Make the explanation easier to follow.
 
 ## Code rules
 
-Each rule has a reason, so you can judge edge cases yourself.
-
-- **Offline by default.** Use a scripted model: a function that replays fixed assistant messages. Then `python3 code/main.py` runs with no keys and no network.
-- **Real model with two env vars.** Set `AGENT_BASE_URL` and `AGENT_MODEL` (and optionally `AGENT_API_KEY`). Any OpenAI-compatible `/chat/completions` endpoint works.
-- **Inject the model.** Take `llm` as a parameter, so tests can pass a fake.
-- **Standard library first.** If you need a package, add `code/requirements.txt` and say so in the lesson header.
-- **Errors are observations.** A tool failure returns a string. It never crashes the loop. The model can then read the error and try again.
-- **Never `eval` model output.** Treat tool arguments as untrusted input.
+- **Offline by default.** Use a scripted model so the lesson runs without API keys or network access.
+- **Inject the model.** Pass the model as a dependency so tests can use a fake.
+- **Standard library first.** If a package is needed, add `code/requirements.txt` and explain why.
+- **Treat model output as untrusted input.** Validate tool names and arguments. Never use `eval` on model output.
+- **Keep failures understandable.** Where appropriate, return tool failures as observations the agent can use.
 - **Python 3.10+.**
+- Preserve existing code and behavior when rewriting lesson prose.
 
-## How to write the lesson
-
-The lesson reads like a blog post, not a reference page. Five habits make that work:
-
-1. **Lead with the answer.** The motto line says the idea in one sentence.
-2. **Say why before how.** Put a "Why:" line before each build step.
-3. **Number the steps.** Use a numbered list for anything with more than two parts.
-4. **Explain every output.** After each output block, add a short "How to read it" list.
-5. **Keep real numbers.** Never invent output. If you didn't run it, don't show it.
-
-## docs/en.md format
+## Required `docs/en.md` structure
 
 ```markdown
 # <Lesson Title>
 
-> <One-line motto, the idea that sticks.>
+> <One clear sentence that explains the main idea.>
 
 **Type:** Build | Learn
-**Languages:** Python 3.10+ (stdlib only)
-**Prerequisites:** <Phase N · Lesson title>, or None
+**Languages:** <languages and version>
+**Prerequisites:** <previous lessons, or None>
 **Time:** ~<minutes> minutes
 
 ## Learning Objectives
 
-- 3–4 bullets that start with a verb: Implement…, Explain…, Measure…
+- 3–4 clear objectives that start with an action verb.
 
 ## The Problem
 
-A short story or a numbered list of one concrete failure the learner has hit or will hit. No theory yet.
+Start with a practical situation. What are we trying to solve? Why is the current approach not enough?
 
 ## The Concept
 
-Tables and short sections. Build the mental model before any code.
-Use tables or SVG for diagrams (no ASCII art).
-SVG files go in `docs/assets/` and are linked as `![what it shows](assets/name.svg)`.
-The build copies them to the site, and `--check` fails on a missing one.
+Explain the idea in small sections. Use examples, tables, and diagrams when they make the topic easier to understand.
 
 ## Build It
 
-Run-it-first command, then `### Step 1: …`, `### Step 2: …` walking through `code/main.py`.
-Start each step with a "Why:" line. After each output, add a "How to read it" list.
-Show real output. If you ran it against a real model, show what actually happened,
-including failures. Those are the best teaching moments.
-End with how to run the tests.
+Give the command to run the example. Then explain the implementation in the same order as the code.
+
+### Step 1: <What we are doing>
+
+Explain why this step matters, show the relevant code, and walk through the important lines.
 
 ## Use It
 
-How production frameworks do the same thing (a table works well).
+Explain how production tools or frameworks handle the same problem. Be specific and accurate.
 
 ## Ship It
 
-What's in `outputs/` and how to use it.
+Explain the files or artifacts provided and how the learner can use them.
 
 ## Exercises
 
-1. **Easy.** …
-2. **Medium.** …
-3. **Medium.** …
-4. **Hard.** …
+1. **Easy.** ...
+2. **Medium.** ...
+3. **Medium.** ...
+4. **Hard.** ...
 
 ## Key Terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
+| Term | Simple explanation | Why it matters |
+|------|--------------------|----------------|
 
 ## Further Reading
 
-- Primary sources first: papers, official docs.
+- Prefer original papers and official documentation.
 ```
 
-The site parses the `# title`, the `>` motto, and the four `**Key:**` lines into the lesson header. Keep them exactly in this shape. It also reads the bullets under `## Learning Objectives`.
+The site reads the title, motto, four metadata lines, and learning-objective bullets. Keep those elements in the exact format shown above.
 
-## quiz.json format
+## Explaining code and output
+
+For each important code block:
+
+1. Say what problem this part solves.
+2. Show only the relevant code.
+3. Explain the important lines in plain English.
+4. Explain what happens when it runs.
+5. Point out important edge cases or security concerns.
+
+Only show output that is present in the source lesson or has actually been produced by running the code. Never make up output.
+
+## Quiz format
+
+Keep the existing `quiz.json` structure and question IDs where applicable.
 
 ```json
 {
@@ -113,23 +128,24 @@ The site parses the `# title`, the `>` motto, and the four `**Key:**` lines into
       "question": "…",
       "options": ["…", "…", "…", "…"],
       "correct": 1,
-      "explanation": "Why the right answer is right, in one or two sentences."
+      "explanation": "Explain the answer in one or two clear sentences."
     }
   ]
 }
 ```
 
-- `stage` is `pre` (asked before reading), `check` (during), or `post` (applied, after).
-- `correct` is the zero-based index into `options`.
+Stages are `pre`, `check`, and `post`. The `correct` value is the zero-based index of the right option.
 
-## Before you open a PR
+Keep quiz questions technically correct. Simplify wording without making the question ambiguous or giving away the answer.
 
-Run these three commands from the repo root.
+## Before finishing
+
+Run these commands from the repository root:
 
 ```bash
-python3 scripts/test_lessons.py <your-lesson-id>   # your tests pass
-node scripts/build.mjs                              # regenerates README, ROADMAP, phase pages, site data
-node scripts/build.mjs --check                      # structure + quiz validation (same as CI)
+python3 scripts/test_lessons.py <lesson-id>
+node scripts/build.mjs
+node scripts/build.mjs --check
 ```
 
-Then commit the regenerated files together with your lesson.
+Do not say the checks passed unless you ran them.
