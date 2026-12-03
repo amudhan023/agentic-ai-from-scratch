@@ -1,4 +1,2 @@
 User-agent: *
-Allow: /
-
-Sitemap: https://agentic-ai-from-scratch.vercel.app/sitemap.xml
+Disallow: /

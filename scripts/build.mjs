@@ -257,7 +257,8 @@ const SEO_START = '<!-- SEO:START -->', SEO_END = '<!-- SEO:END -->';
   write('site/index.html', home.slice(0, a) + block + home.slice(b + SEO_END.length));
 }
 
-write('site/robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${cur.site}sitemap.xml\n`);
+// This copy is a private rewrite, so search engines are blocked (see also the X-Robots-Tag header in vercel.json).
+write('site/robots.txt', 'User-agent: *\nDisallow: /\n');
 write('site/sitemap.xml',
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
   [`  <url><loc>${cur.site}</loc><priority>1.0</priority></url>`,
