@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Lessons 1–7
 **Time:** ~30 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Organize an agent project so every part has a clear place.
 - Understand the difference between tests that check code and evals that check agent behavior.
 - Generate a project with a scaffolder, then run its CLI, tests, and evals.
 - Add an `AGENTS.md` file so coding agents follow the project's conventions.
 
-## Why project structure matters
+## The Problem
 
 Most agents start as a file named `agent.py`. As the project grows, that file often ends up doing too much:
 
@@ -26,7 +26,7 @@ Most agents start as a file named `agent.py`. As the project grows, that file of
 
 These problems are easy to avoid when the project is small. They are much harder to fix later. This lesson gives each concern a clear home and uses a scaffolder so you can create the same layout again.
 
-## Give each concern a home
+## The Concept
 
 Here is one possible layout:
 
@@ -70,7 +70,7 @@ These terms are easy to mix up, but they have different jobs:
 
 You need both. A loop that ignores its step limit should fail a test. An agent that answers a math question from memory instead of using its calculator may pass every unit test but fail an eval.
 
-## Build it
+## Build It
 
 Run these commands from the lesson's `code` folder:
 
@@ -146,14 +146,14 @@ These tests create a project in a temporary directory and compile every generate
 
 During development, the tests caught a syntax error in the generated `__main__.py`. An escaped quote in a template had turned into `""""`. This is why a scaffolder's tests should execute the files it creates, not just check that the files exist.
 
-## Use this structure in real projects
+## Use It
 
 - **cookiecutter** and **copier** generate projects from templates. Copier can also update an existing project when the template changes.
 - **`uv init`** creates a basic Python project with files such as `pyproject.toml` and `.python-version`. You can add this lesson's structure to it.
 - **`AGENTS.md`** gives coding agents project instructions. Codex, Cursor, Claude Code (alongside `CLAUDE.md`), and other tools can use repository guidance to follow your commands and conventions.
 - **Frameworks** may add their own files. LangGraph uses `langgraph.json`; CrewAI can use `config/agents.yaml`. The same project concerns still apply, even when the framework chooses the folder names.
 
-## Take it further
+## Ship It
 
 `outputs/skill-agent-repo-audit.md` contains instructions for a coding agent to review an existing agent repository. It checks for environment reads scattered across files, inline prompts, manually built schemas, tests that depend on the network, missing evals, and committed traces. It then suggests a step-by-step cleanup.
 
@@ -164,7 +164,7 @@ During development, the tests caught a syntax error in the generated `__main__.p
 3. **Medium.** Add a `--template minimal` option to the scaffolder. It should create only `agent/`, `tests/`, and `.gitignore`.
 4. **Hard.** Replace the transcript tracing in `loop.py` with the tracer from Lesson 07. Update `llm.py` to use the `LLM` class from Lesson 05 so the generated project can use both OpenAI-compatible and Anthropic formats. Keep the generated tests passing.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -174,7 +174,7 @@ During development, the tests caught a syntax error in the generated `__main__.p
 | Golden task | A test input with a known expected outcome, used to evaluate an agent |
 | `AGENTS.md` | A repository file that tells coding agents which rules and commands to follow |
 
-## Further reading
+## Further Reading
 
 - [AGENTS.md: An open format for guiding coding agents](https://agents.md/)
 - [Python Packaging User Guide: Writing your `pyproject.toml`](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/)

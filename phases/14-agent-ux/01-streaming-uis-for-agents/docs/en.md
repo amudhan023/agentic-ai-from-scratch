@@ -1,6 +1,6 @@
 # Streaming UIs for Agents
 
-> An agent that works for thirty seconds in silence feels broken, even when it isn't. Stream what it's doing as typed events, and make the stream survive a dropped connection.
+> A UI can show progress during a tool call and pick up where it left off if the connection drops.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,23 +16,23 @@
 
 ## The Problem
 
-Phase 0 streamed tokens from one model call. An agent run is different. It is several model calls and tool calls, and most of the waiting happens *between* tokens, while a tool runs.
+A customer asks about an order. The model requests a search, then waits for the order service. You could stream every word the model writes and still leave the customer watching a spinner through the longest part of the run.
 
-So streaming only the final answer still leaves the user staring at a spinner for most of the run.
+The UI needs a way to say that the search has started, even before there are any words to show.
 
-There is a second problem: connections drop.
+Now consider what happens to that progress when the connection drops.
 
 - A user on a train goes through a tunnel.
 - A proxy kills idle connections after 60 seconds.
 - A laptop goes to sleep.
 
-If the UI has to restart the run, or loses its place in it, every time this happens, long runs become unusable.
+The search may still be running on the server. When the customer returns, the page needs to catch up without starting a second search.
 
 ## The Concept
 
 ### Stream events, not tokens
 
-Instead of raw text, the server sends small typed events. Each one tells the UI what to draw.
+Give a change in the run a name and a small payload. For instance, a tool-start event opens a row in the UI. A tool-finish event fills in its result and elapsed time.
 
 | Event | Carries | The UI shows |
 |-------|---------|--------------|
@@ -43,11 +43,11 @@ Instead of raw text, the server sends small typed events. Each one tells the UI 
 | `text.delta` | a few words | The answer, growing |
 | `run.completed` / `run.failed` | steps / error | Done, or a clear error |
 
-The UI depends only on these types. You can change the agent's model or tools and the UI does not change. This is the same separation the hooks gave you in Phase 15.
+This table is a contract between the agent and the UI. The screen can keep using it when you change the order service or switch models. You'll use the same idea for hooks in Phase 15.
 
 ### Why keep an event log
 
-The server does not push events straight to the client. It first appends each one to a per-run log, with sequential ids. Then it streams *from* the log. That gives you three things:
+Give each run its own append-only log. When the agent has news, it adds an event with the next ID. Each connected client can then read the same history at its own pace.
 
 1. **Resume.** A reconnecting client sends `Last-Event-ID: 6` and gets events 7 onwards.
 2. **Late joiners.** A second tab, or a page reload, gets the whole run so far.
@@ -55,7 +55,7 @@ The server does not push events straight to the client. It first appends each on
 
 ### SSE details that matter
 
-SSE means server-sent events: a one-way stream of text over a normal HTTP response. A few lines in the format do most of the work.
+Server-sent events (SSE) carry these updates from the server to the browser over one HTTP response. Here’s how to read a frame from that stream.
 
 | Line | Purpose |
 |------|---------|
@@ -74,7 +74,7 @@ python3 main.py
 
 ### Step 1: the log
 
-Why: everything else reads from here. The log gives each event an id and wakes up any waiting stream.
+Start in `RunEvents.emit`. The ID records the event's position in this run. After appending the event, the log wakes readers that were waiting for work.
 
 ```python
 class RunEvents:
@@ -88,7 +88,7 @@ class RunEvents:
 
 ### Step 2: the stream
 
-Why: the handler starts from whatever id the client last saw, then follows the log. When nothing new arrives, it sends a keep-alive so the connection stays open.
+On connection, the handler reads the last ID the client received. It asks the log for later events and writes them in order. During an idle interval it can send a comment as a keep-alive.
 
 ```python
 last = int(self.headers.get("Last-Event-ID") or 0)
@@ -103,15 +103,15 @@ while True:
         return
 ```
 
-If the client disconnects, the write raises, the handler returns, and the run carries on. The UI can come back later.
+If a write fails because the customer closed the page, only that handler stops. The agent still appends events that the next handler can read.
 
 ### Step 3: a client that drops once
 
-Why: you want proof that resume works. The demo's client reads six events, closes the connection, and reconnects with `Last-Event-ID: 6`.
+The demo disconnects on purpose after the sixth event. Watch which ID the server sends first when the client reconnects with `Last-Event-ID: 6`.
 
 ### Output
 
-This is what the user sees, with timestamps.
+The times at the left are measured from the start of this example run.
 
 ```text
    0.01s  ▶ Why did order 991's refund fail?
@@ -127,14 +127,14 @@ This is what the user sees, with timestamps.
   streamed: first tool shown at 0 ms, first answer words at 0.71 s; without streaming, nothing until 1.33 s
 ```
 
-How to read it:
+Compare the timestamps with the event IDs.
 
 1. **The first line appears at once.** The user sees the task and the first tool call at 0.01s, not at the end.
 2. **The connection drops after event 6.** The client reconnects with `Last-Event-ID: 6`.
 3. **Nothing is lost.** 40 of 40 events arrived, with no duplicates and no gaps.
 4. **Without streaming,** the screen would stay empty until 1.33s.
 
-This run is short. With real tools and models, a 30-second run still shows its first tool call at once, while a non-streaming UI shows nothing for 30 seconds.
+Streaming changes how soon progress becomes visible. To measure how long the work itself took, use the completion event.
 
 ### Run the tests
 
@@ -160,7 +160,7 @@ The tests stream over real HTTP. They cover:
 
 ## Ship It
 
-`outputs/skill-agent-event-stream.md` is a skill for designing an agent's event stream: the event types, the payload for each, resume semantics, and what the UI renders for each event.
+Use `outputs/skill-agent-event-stream.md` to specify the events for your own run. For each event, record what it carries, how the screen changes and how a returning client can recover it.
 
 ## Exercises
 

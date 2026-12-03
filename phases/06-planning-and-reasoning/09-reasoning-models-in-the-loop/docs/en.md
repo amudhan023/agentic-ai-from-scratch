@@ -1,6 +1,6 @@
 # Reasoning Models in the Loop
 
-> Reasoning models think before they answer, and you pay for every hidden token and every second of it. In an agent, most steps don't need that. Use them where the hard thinking is (planning, verifying, resolving conflicts), or as an escalation when a cheaper model's output fails a check.
+> Compare the cost of giving every step more reasoning time with using it only for a difficult step or a failed check.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,17 @@
 
 ## The Problem
 
-Reasoning models generate a long internal chain of thought before they answer. Examples are OpenAI's o-series and GPT-5 reasoning modes, Claude with extended thinking, DeepSeek-R1, and Qwen3 in thinking mode.
+Suppose an agent spends most of its turn formatting tool calls, then has to resolve two conflicting sources. Would the same model and reasoning budget suit both jobs? Examples of models with reasoning modes include OpenAI's o-series and GPT-5, Claude with extended thinking, DeepSeek-R1 and Qwen3 in thinking mode.
 
-They have two sides:
+Compare two properties for your own workload.
 
-- On hard problems they are much better.
-- They are slower, often by an order of magnitude. The reasoning tokens are billed as output tokens even when you never see them.
+- Additional reasoning may improve accuracy on difficult steps such as planning or verification.
+- Generating reasoning tokens takes time. Check how your provider counts them in usage and billing, including tokens the user doesn't see.
 
-An agent run is mostly easy steps: call a tool with obvious arguments, summarise a result, format a reply. A few steps are hard: write the plan, check the result, resolve a conflict between sources.
+Separate routine actions, such as formatting a reply, from decisions that require several pieces of evidence. The mix of steps determines how much of a run can benefit from extra reasoning.
 
 - A reasoning model for everything multiplies cost and latency on the easy steps.
-- A fast model for everything fails the hard ones.
+- A fast model used throughout may struggle on a small number of difficult steps.
 
 ## The Concept
 
@@ -49,9 +49,9 @@ Follow your provider's documentation. Don't edit or invent reasoning content.
 
 ### Compounding
 
-A run succeeds only if every step does. Sixteen easy steps at 98% each give 0.98¹⁶ ≈ 72%, before any hard step is attempted.
+For this calculation, every step must succeed and the outcomes are independent. At 98% success per easy step, the probability of getting all sixteen right is 0.98¹⁶ ≈ 72%, before any hard steps.
 
-So the reliability of easy steps matters as much as the cleverness of hard ones. It is also why check-and-retry on each step can beat a stronger model without checks.
+Small improvements to frequent steps can make a noticeable difference to whole-run success. A checker that catches a bad step and triggers another attempt changes that calculation.
 
 ### Four policies
 
@@ -62,7 +62,7 @@ So the reliability of easy steps matters as much as the cleverness of hard ones.
 | **By role** | Fast | Reasoning for planner and verifier roles only |
 | **Escalate** | Fast; reasoning if a checker rejects the output | Same |
 
-Escalation needs a checker (Lesson 7). It only helps on the failures the checker catches.
+Escalation depends on a checker (Lesson 7). A wrong output that passes the check stays in the run without getting the stronger model's attention.
 
 ## Build It
 
@@ -82,14 +82,14 @@ by role              $0.0854             68.0         27.4%
 escalate             $0.0533             51.3         60.2%
 ```
 
-Every number here follows from **assumptions I chose**. They are written at the top of `main.py`:
+Look at the profiles at the top of `main.py` before reading the results. Their prices, timings and success rates are inputs to a worked example.
 
 - prices per 1,000 output tokens
 - tokens and seconds per step
 - success rates
 - the checker's catch rate
 
-They are illustrative. They are not measurements of any model or provider. Replace them with your own measurements and the calculation stays the same.
+Substitute measurements from your own workload to compare policies for a real deployment. The example numbers don't benchmark any provider.
 
 Under these assumptions:
 
@@ -120,7 +120,7 @@ A test sets the catch rate to 0 and checks that escalation collapses to "all fas
 
 ### Step 3: `evaluate()`
 
-It sums cost and time over the run's 19 steps and multiplies the success probabilities. These are expected values, not samples, so the output is exact and repeatable.
+`evaluate()` adds expected cost and latency across the 19 sequential steps and multiplies their success probabilities. Running it twice gives the same values because it calculates expectations directly.
 
 ### Step 4: Measure two real models
 

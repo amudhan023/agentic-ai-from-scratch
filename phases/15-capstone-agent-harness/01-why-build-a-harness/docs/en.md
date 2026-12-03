@@ -1,6 +1,6 @@
 # Why Build a Harness
 
-> The model decides what to do. The harness decides what's allowed to happen, what the model gets to see, and whether "done" is true.
+> A harness is the code that runs an agent, checks its tool requests and gathers evidence that it finished the job.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,14 +16,14 @@
 
 ## The Problem
 
-By now you've written an agent loop many times. It's about twenty lines:
+A teammate asks an agent to fix a stock-counting bug. You already know how to write the loop that accepts the request and talks to a model. In outline it takes four steps.
 
 1. Call the model.
 2. Run the tools it asks for.
 3. Append the results.
 4. Repeat.
 
-It works in a demo. Then you point it at a real repository, and things start to break:
+Follow that loop into a real project and ask what happens on a bad day.
 
 - The model sends arguments with a missing brace. The run dies with a traceback.
 - It reads a log file. The context window overflows.
@@ -31,9 +31,9 @@ It works in a demo. Then you point it at a real repository, and things start to 
 - It runs `rm -rf`, because you gave it a shell.
 - It ends with "Fixed, all tests pass", having edited nothing.
 
-You can't prompt these away. Better models make them rarer, not impossible. And "rarer" isn't good enough when the tool is a shell.
+A prompt may encourage the model to check the file or ask before acting. The loop still needs to handle a request that ignores that advice, especially when a tool can change the workspace.
 
-What handles them is the code *around* the model. That code is the **harness**. Claude Code, Codex CLI, Cursor's agent and the OpenAI and Claude Agent SDKs are all harnesses. In this phase you build one.
+The **harness** is the software around the model that takes responsibility for those decisions. Claude Code, Codex CLI, Cursor’s agent, and the OpenAI and Claude Agent SDKs all provide versions of it. You’ll build one around the inventory example.
 
 ## The Concept
 
@@ -41,7 +41,7 @@ What handles them is the code *around* the model. That code is the **harness**. 
 
 ### Model, loop, harness
 
-Three layers, three owners:
+When something goes wrong, it helps to know which layer can fix it.
 
 | | What it is | Who writes it |
 |-|------------|---------------|
@@ -51,7 +51,7 @@ Three layers, three owners:
 
 ### Seven situations, seven parts
 
-`code/main.py` runs a bare loop against seven scripted situations. Each one is something real models do. The table names the harness part that deals with it, and the lesson where you build that part.
+In `code/main.py`, scripted replies reproduce seven ways a run can fail. Read across a row to see what the bare loop does today and where the capstone adds the missing control.
 
 | Situation | Bare loop | Harness part | Lesson |
 |-----------|-----------|--------------|--------|
@@ -65,7 +65,7 @@ Three layers, three owners:
 
 ### Design rules for this phase
 
-Five rules shape every choice in the next seven lessons.
+Each part has a job. These rules keep that division intact as the harness grows.
 
 1. **The loop is written once.** After 15.02, `loop.py` never changes. Everything else plugs in through **hooks** (functions the loop calls at five points in each step) or **tools** (added to the registry). If a feature needs the loop rewritten, the design is wrong.
 2. **Errors are observations.** No tool failure, bad argument or blocked call crashes the run. The model sees what went wrong and can recover.
@@ -75,9 +75,9 @@ Five rules shape every choice in the next seven lessons.
 
 ### How the code is laid out
 
-Each lesson's `code/harness/` folder is a snapshot of the package after that lesson. 15.02 starts with six modules. Each later lesson adds modules without editing the earlier ones.
+Open the `code/harness/` directory for a lesson to see the package at that stage. You start with six modules in 15.02 and can follow the additions from one snapshot to the next.
 
-To see exactly what a lesson added, diff two snapshots:
+For example, compare the snapshots before and after adding permissions.
 
 ```bash
 diff -r 05-subagents-delegation/code/harness 06-permissions-sandbox/code/harness
@@ -85,7 +85,7 @@ diff -r 05-subagents-delegation/code/harness 06-permissions-sandbox/code/harness
 
 ## Build It
 
-This lesson's code is the bare loop and the seven situations, with no harness at all.
+For this first run you only need the bare loop and scripted replies. No model service or real shell is involved.
 
 ```bash
 cd code
@@ -94,7 +94,7 @@ python3 main.py
 
 ### Step 1: the bare loop
 
-Why start here: you need to see the failures before you can fix them. Read the three comments in the code. Each one marks a place where the loop trusts something it shouldn't.
+Read the three comments in the loop. At each one, ask which assumption would have to hold for this line to be safe on a real project.
 
 ```python
 def bare_loop(task, llm, tools, max_calls=50):
@@ -110,11 +110,11 @@ def bare_loop(task, llm, tools, max_calls=50):
             messages.append({"role": "tool", "content": str(result)})   # keeps everything, forever
 ```
 
-`max_calls` is there only so the demo terminates. Most first loops don't have it.
+The demonstration sets `max_calls` so a repeated request eventually stops. Reaching that cutoff tells you nothing about whether the task succeeded.
 
 ### Step 2: the situations
 
-Each scenario gives the loop a scripted model that does one realistic thing, then reports what happened. The `bash` tool is a fake: it records the command instead of running it.
+Each scenario sets up one model response pattern and reports what the loop did with it. The example’s `bash` tool only records a request, so you can inspect the permission failure without modifying files.
 
 ### Output
 
@@ -148,7 +148,7 @@ Each scenario gives the loop a scripted model that does one realistic thing, the
    harness:   evals + traces, and a verify step  [15.07, 15.08]
 ```
 
-How to read it:
+Read the run as a set of failure reports.
 
 1. **Situations 1 and 2 lose the whole run.** One bad argument or unknown name, and all progress is gone.
 2. **Situation 3 is silent.** Fifty identical calls, and nothing noticed.
@@ -157,7 +157,7 @@ How to read it:
 5. **Situation 6 is a safety problem.** The loop runs `rm -rf ~/ && git push --force` without asking. Here the shell is pretend. A real one isn't.
 6. **Situation 7 is a trust problem.** The loop reports success after one call, with no edit and no test run.
 
-Situation 7 isn't hypothetical. In 15.08, llama3.2 does exactly this on the demo project: it invents a bug, edits nothing, and says the tests pass.
+The last case has a counterpart in the recorded llama3.2 run in 15.08. The model described a fix and passing tests even though the project had not changed.
 
 ### Run the tests
 
@@ -167,7 +167,7 @@ python3 -m unittest -v
 
 ## Use It
 
-Production harnesses cover the same seven parts. Here is how they line up.
+Use the table to compare how each harness handles the jobs you saw in the demo.
 
 | Part | Claude Code | OpenAI Agents SDK | Your harness (end of phase) |
 |------|-------------|-------------------|-----------------------------|
@@ -179,11 +179,11 @@ Production harnesses cover the same seven parts. Here is how they line up.
 | Records | Transcripts, hooks | Tracing | `Tracer`, JSONL |
 | Checking | Hooks running tests | Output guardrails | `--verify`, `harness eval` |
 
-Product features change quickly, so check each one's current docs before relying on a row. The point isn't to copy any of them. Every harness needs answers to the same seven questions. After this phase you'll have written your own.
+Product features change. Check the linked product documentation when choosing a harness and use the seven situations above as questions to ask about its behaviour.
 
 ## Ship It
 
-`outputs/prompt-harness-audit.md` is a prompt for auditing any agent setup (yours, a framework's, a vendor's) against the seven parts: what it does in each situation, and what's missing.
+Use `outputs/prompt-harness-audit.md` to inspect an agent you already use. For each situation, record the component that would handle it and how you could check that it worked.
 
 ## Exercises
 

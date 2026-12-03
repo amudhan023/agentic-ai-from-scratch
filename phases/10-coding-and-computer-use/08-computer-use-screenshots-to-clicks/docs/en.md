@@ -1,6 +1,6 @@
 # Computer Use: Screenshots to Clicks
 
-> A computer-use model looks at a screenshot and answers with pixel coordinates. Between those two lives a controller you write. It downscales screenshots so they fit the model, scales the model's coordinates back up to the real screen, takes a fresh screenshot after every action so the model checks instead of assumes, and stops before clicks that can't be undone. Get the scaling wrong and every click lands somewhere else while the model reports success.
+> A computer-use controller translates screenshot coordinates to screen coordinates and checks what changed after each action.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,26 +16,13 @@
 
 ## The Problem
 
-Some software has no API and no DOM:
+An agent says it saved a setting in a desktop dialog, yet the checkbox never moved. The desktop is 2560×1600 and the model saw a 1280×800 image. A click at (560, 280) in the image belongs at (1120, 560) on the desktop. Using the smaller coordinates directly lands on a different part of the screen.
 
-- a legacy desktop app
-- a remote desktop
-- a canvas-based design tool
-- a PDF form
-
-For those, an agent has to do what people do: look at the screen and click.
-
-Computer-use models can do this. But the first time you wire one up on a high-resolution laptop, something strange happens.
-
-1. The model says "I've turned on dark mode and saved".
-2. Every step looks plausible in the transcript.
-3. Nothing has changed.
-
-The model was looking at a 1280×800 screenshot and saying "click (560, 280)". Your code clicked (560, 280) on a 2560×1600 screen. That's a quarter of the way to the target, on empty background.
+For an older desktop app, a remote display or a canvas without accessible elements, pixels may be the only usable interface. The controller has to translate between the image and the display and let the model inspect the result.
 
 ## The Concept
 
-**The loop:**
+Follow one action around the loop until the model receives its next screenshot.
 
 | Step | Who | What |
 |------|-----|------|
@@ -45,18 +32,18 @@ The model was looking at a 1280×800 screenshot and saying "click (560, 280)". Y
 | 4 | Controller | Capture a new screenshot and send it with the result |
 | 5 | Model | Look: did it work? Then the next action |
 
-**Two coordinate spaces:**
+Record both sizes. Coordinates are meaningful only in their own space.
 
 | Space | Size here | Who uses it |
 |-------|-----------|-------------|
 | Screen | 2560 × 1600 (physical pixels on a high-DPI panel) | The OS, the mouse |
 | Screenshot | 1280 × 800 | The model |
 
-The formula: `screen_x = shot_x × screen_width / shot_width`.
+For x use `screen_x = shot_x × screen_width / shot_width`. Scale y independently using the two heights.
 
-Providers advise sending screenshots at a modest resolution, for two reasons: cost, and because models locate targets more reliably at the sizes they were trained on. You do the scaling, both ways, every time.
+A modest image size can reduce cost and match the resolutions the model learned to use. Scale down when capturing the screen, then scale coordinates back up when applying an action.
 
-**Verification:** every action returns a new screenshot, and the controller compares state before and after. "Nothing on screen changed" goes back to the model explicitly. A missed click that produces no visible change is the most common silent failure.
+After acting, take a fresh screenshot and compare it with the previous state. If nothing visible changed, say so explicitly. That gives the model a chance to correct a missed click before it claims success.
 
 ## Build It
 
@@ -75,7 +62,7 @@ python3 main.py
 - a "Save" button
 - a red "Delete account" button marked `sensitive`
 
-`hit(x, y)` finds the widget under a point. That's how the OS decides what you clicked.
+`hit(x, y)` resolves a point to the widget underneath it, much like a desktop routes a click to a control.
 
 ### Step 2: screenshots
 
@@ -140,7 +127,7 @@ WITH coordinate scaling (screen 2560x1600, screenshot 1280x800):
   actually saved: {'dark': True, 'name': 'Ada'} · account deleted: False
 ```
 
-Same model replies, same final message, opposite outcomes.
+Both scripts produce the same final message. Check the screen state to see which one actually saved the setting.
 
 - **Without scaling**, every action is `[no change]`. A real model would see that in its screenshots and should stop. The scripted one doesn't, which is why the harness must check outcomes and never trust the final message.
 - **With scaling**, the task completes. The misclick on "Delete account" (an easy mistake when two buttons sit side by side) is stopped by the approval gate.
@@ -160,7 +147,7 @@ python3 -m unittest -v
 | Browser-only agents (Lesson 7) | DOM refs | Prefer these when a DOM exists |
 | Benchmarks | OSWorld, WebArena, and others | Measure task success on real apps (Phase 11 · Lesson 9) |
 
-Run computer-use agents in a virtual machine or container with a virtual display, not on your own desktop with your logged-in accounts.
+Give a computer-use agent a dedicated VM or a container with a virtual display. That keeps its clicks away from unrelated accounts and applications on your own desktop.
 
 ## Ship It
 

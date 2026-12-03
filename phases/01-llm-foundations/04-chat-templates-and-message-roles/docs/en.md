@@ -1,6 +1,6 @@
 # Chat Templates and Message Roles
 
-> The model never sees a list of messages. It sees one long string with special tokens, built by a template you didn't write and should read.
+> A chat template turns a list of messages into the sequence of tokens the model will continue.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,23 +16,15 @@
 
 ## The Problem
 
-Phase 3 kept running into a strange pattern. llama3.2 made one tool call and then stopped using tools. The code was fine, and the prompt was fine.
+A weather agent gets a forecast for one city, then answers before looking up the second. The tool still works. Its definition is still in the request. So why did llama3.2 stop calling it?
 
-Lesson 11 found the cause in a place most developers never look: the **chat template**. It only shows the tools inside the last user message.
-
-Every chat API works this way:
-
-1. You send JSON messages.
-2. The server renders them into one string with special tokens.
-3. The server feeds that string to the model.
-
-The model was trained on text in exactly that format. When the rendering does something you didn't expect, the model behaves "strangely". For example, the template might hide tools, merge system messages or rename roles. From your side of the API, you can't see why.
+The server takes the roles, messages and tools in your JSON and lays them out using the model's chat template. The model reads that rendered prompt as tokens. In the Ollama template studied here, the tool definitions appear only when the final message is a user message. After a tool returns a result, the prompt looks different. You can see the difference yourself by rendering the two conversations side by side, as Phase 3 · Lesson 11 did.
 
 ## The Concept
 
 ### Roles
 
-Each message has a role. The role decides which header the template writes before the message:
+Read the header before the text. Did the user ask for a lookup, did the assistant request one, or did your program supply the result? Each template has markers for these roles.
 
 | Role | Who writes it | Llama 3 header | ChatML |
 |------|---------------|----------------|--------|
@@ -56,9 +48,7 @@ Here are its rules, and what each one means for your agent:
 
 ### Prefill
 
-The model continues from the open assistant header. So anything you put after that header becomes the start of the reply. This is called prefill.
-
-For example, if you end the prompt with `{"city": "`, the model will almost certainly keep writing JSON.
+When the prompt ends immediately after an assistant header, the model supplies the whole reply. You can also supply its first few characters. This is called *prefill*. For example, appending `{"city": "` gives the model a partially written field to continue. You still need to parse and check the completed reply.
 
 ## Build It
 
@@ -106,7 +96,7 @@ Now look at the third rendering `main.py` prints, a conversation after a tool re
 
 ### Step 3: Prove it against the real server
 
-A renderer you haven't checked is a guess. So check it:
+Compare the local renderer with the server using the same conversation in both requests.
 
 ```bash
 python3 main.py --live
@@ -134,7 +124,7 @@ after a tool result    tokens chat=  93 ours=  93 MATCH
                        ours: 'The height of Mount K2, the second-highest mountain in the world, is 8'
 ```
 
-Three of four match exactly, including the conversation after a tool result. The model's output is identical too. That is the strongest evidence: same tokens in, same tokens out.
+In three cases the reported counts and generated replies match, including the case after a tool result. That's a useful check on the renderer. A token count alone can't tell you whether every token ID matched.
 
 The tool case is 6 tokens off, and here is what we found:
 
@@ -151,9 +141,9 @@ Also notice that `/api/chat` parsed the model's JSON text back into a structured
 prefilled the reply with '{"city": "' -> model continued: 'Tokyo"}'
 ```
 
-The model wrote only the rest of the JSON. Support for prefill varies:
+Read the output together with the prefix you supplied. The generated text starts *inside* the field. Whether you can supply that prefix depends on the endpoint and model:
 
-- Anthropic's API supports it directly. End your messages with a partial `assistant` message.
+- On Anthropic models that support prefill, end the messages with a partial `assistant` message.
 - With OpenAI-style APIs you usually can't.
 - Raw mode on a local server can.
 
@@ -185,7 +175,7 @@ With open models, you can print the exact string the model receives:
 | vLLM / llama.cpp | The model's `chat_template` (Jinja) from `tokenizer_config.json`, or a `--chat-template` override |
 | Hosted APIs (OpenAI, Anthropic) | Not visible; you only see your token counts |
 
-Do this once for every model you put in an agent.
+When you switch models, inspect one ordinary conversation and one with a tool result. Check where the assistant starts generating in both.
 
 ## Ship It
 

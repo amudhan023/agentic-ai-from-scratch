@@ -1,6 +1,6 @@
 # Debugging a Stuck Loop
 
-> A stuck agent doesn't crash. It politely does the same useless thing until the budget runs out. Name the pattern, then intervene.
+> Read repeated calls and results as evidence, then give the agent a specific correction before it spends the remaining steps.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,19 +16,19 @@
 
 ## The Problem
 
-In Lesson 2, a live run asked `llama3.2` how many times taller the Eiffel Tower is than the Statue of Liberty. It ran until `max_steps` without an answer. Nothing crashed and nothing logged an error. The step budget did its job and stopped it.
+The Eiffel Tower comparison in Lesson 2 reached `max_steps` without an answer. The model kept producing valid-looking turns, so a crash report would have told you very little.
 
-But `stop: max_steps` only tells you *that* the run failed. It does not tell you *why*.
+A stop reason records how the run ended. To explain why it stalled, look at the sequence of requests and results before the stop.
 
-You can read the trace by hand and find out. In a long run, that takes a while. So you want the computer to read it and say something like: "steps 2–5 alternate between `round(1.062295)` (error) and `1.062295` (echo)".
+In this trace, steps 2–5 alternate between `round(1.062295)`, which fails, and `1.062295`, which returns the same number. You can teach a detector to point out that sequence and cite the steps.
 
-You also want the loop itself to notice, so it can step in before step 6 instead of after.
+Run the same detector as each step finishes and you can intervene while there's still time to recover.
 
 ## The Concept
 
 ### The five patterns
 
-Stuck runs are not random. Most of them fit one of five shapes:
+Start with five patterns that leave different evidence in the transcript.
 
 | Pattern | What it looks like | Usual cause | Intervention |
 |---------|-------------------|-------------|--------------|
@@ -38,27 +38,27 @@ Stuck runs are not random. Most of them fit one of five shapes:
 | **No progress** | The same successful result keeps coming back | Re-fetching what it already has | "You already have that. Answer." |
 | **Premature stop** | Final "answer" is a tool call written as text | Model wrote the call in `content` (Lesson 5) | Not stuck: rescue the call |
 
-The last one is not really a loop. It is on the list because it also looks like "the agent did nothing useful", and the same tooling can find it.
+A request written as text can end a run on its very first turn. The diagnostic still belongs here because a stalled workflow doesn't always produce repeated calls.
 
 ### Detect, nudge, then force
 
-A watchdog runs the detectors after every step. When one fires, it escalates in two stages:
+A watchdog inspects the trace after every step. It can first ask the model to change course and then put an end to repeated unsuccessful attempts.
 
 1. **First detection: nudge.** Append a *specific* message as a user message. Specific matters. "You repeated `calculator(round(...))` and it failed the same way" works better than "please try something else".
 2. **After a nudge: count strikes.** Each step that repeats an earlier call, or fails outright, is a strike. Past `patience` strikes, **take the tools away**. Make one last model call with no tools, asking for the answer.
 
-The forced answer may be partial or unverified. It is still better than `max_steps` with nothing. And the run records that the answer was forced, so nobody mistakes it for a normal finish.
+Mark a forced answer in the result. The caller can then distinguish partial or unverified work from a normal completion.
 
 ## Build It
 
-Run the demo:
+Run the scripted case twice and compare the step at which the stalled pattern becomes visible.
 
 ```bash
 cd code
 python3 main.py
 ```
 
-It uses a scripted model that keeps calling `round()`, which the calculator doesn't support. First, the run without a watchdog:
+The scripted model keeps asking the calculator to apply `round()`, which the tool doesn't implement. Start with the run that has no watchdog.
 
 ```text
 without watchdog:
@@ -74,9 +74,9 @@ diagnosis:
            fix: Tell the model the result won't change, and what to do instead.
 ```
 
-The diagnosis reads the finished run and names two problems. Note that `repeated_call` fires at step 4, not step 3. Step 2 sent `round(330/93, 2)` without spaces, which is a different string. Exercise 1 fixes that.
+The diagnosis finds two problems. The repeated-call finding appears at step 4 because one earlier expression used different spacing inside the argument string. Sorting the keys of the argument object doesn't change that string. Exercise 1 explores the difference.
 
-Now the same stuck model with the watchdog. It gets a nudge at step 3 and ignores it. Then it collects two strikes and is forced to answer:
+In the next run the model ignores the nudge at step 3. After two strikes the watchdog requests an answer.
 
 ```text
   [watchdog] Your last calls all failed with the same kind of error. Read the error: it says what is al
@@ -89,27 +89,27 @@ Now the same stuck model with the watchdog. It gets a nudge at step 3 and ignore
   stop: forced_answer after 6 steps; interventions: ['error_streak', 'forced_answer']
 ```
 
-The answer is right (330 / 93 ≈ 3.55), and the stop reason says `forced_answer`. A model that listens does better still. After one nudge it fixes its call to `330 / 93` and finishes in 5 steps.
+Here the forced answer happens to be correct (330 / 93 ≈ 3.55). The `forced_answer` stop still matters. A second scripted model uses the nudge to send `330 / 93` and finishes normally in five steps.
 
 ### Step 1: `steps()` normalises a transcript
 
-Different agents write transcripts in different shapes. So the first job is to turn any of them into one shape.
+First convert the conversation into a sequence the detectors can read.
 
-`steps()` groups a transcript into model steps. For each step, it records the assistant message's calls (tool name plus canonical JSON arguments) and the results that answer them, matched by `tool_call_id`.
+`steps()` collects each assistant turn's tool names and canonical JSON arguments. It then matches each result to the request with the same `tool_call_id`.
 
-Every detector works on this one shape. That is what keeps each of them short.
+The detectors can now compare steps without knowing how the original trace was stored.
 
 ### Step 2: The detectors
 
-Each detector is a short function that returns a `Finding(kind, step, evidence, fix)`. The four fields answer the questions you would ask yourself: what pattern, at which step, what proof, and what to try.
+A detector returns a `Finding(kind, step, evidence, fix)`. The evidence tells a developer why the detector fired. The suggested fix gives the watchdog something concrete to say.
 
 The detectors are independent, so you can add your own (Exercise 3) without touching the others. `diagnose()` runs them all and sorts the findings by step.
 
 ### Step 3: Reading a real trace
 
-The repo includes `stuck_trace.json`. It is the real `llama3.2` run from Lesson 2, saved while this lesson was being written.
+`stuck_trace.json` contains the recorded `llama3.2` comparison from Lesson 2. Use it to check the detector against an actual failure.
 
-It is in ReAct text format (`Action:` / `Observation:`), not native tool calls. `from_react()` converts it to the same internal shape, so the same detectors can read it:
+This trace records `Action:` and `Observation:` lines. `from_react()` converts them to the same representation as native tool calls.
 
 ```bash
 python3 main.py diagnose stuck_trace.json
@@ -122,13 +122,13 @@ python3 main.py diagnose stuck_trace.json
            fix: The model already has this. Tell it so, and ask for the answer.
 ```
 
-That matches what happened in the run. The model computed a ratio from remembered heights (with a unit mix-up). Then it spent four steps trying to round the result with a function the calculator doesn't have.
+The first calculation mixed remembered heights in different units. The next four steps cycled around an unsupported rounding call. Fixing the rounding alone wouldn't make the ratio meaningful.
 
-The lesson here is about the tool, not the model. A diagnosis tool is only useful if it can read the traces you actually have. Converting to one internal shape keeps each detector simple.
+A common representation lets you add a new trace reader without reimplementing the pattern detectors.
 
 ### Step 4: What a real model actually did
 
-You might expect stuck loops to be the main failure. So here is a test. I ran the same calculator tasks against `llama3.2` with **native** tool calling: 9 runs, temperature 0.8, no watchdog. It never looped.
+The lesson author also recorded nine native tool-calling runs against `llama3.2` at temperature 0.8 with the watchdog off. None of those runs looped.
 
 | Task | Runs | What happened |
 |------|------|---------------|
@@ -136,11 +136,11 @@ You might expect stuck loops to be the main failure. So here is a test. I ran th
 | 330 / 93, rounded to 2 decimals | 3 | 1 text tool call; 2 made one call, then answered "3.55" themselves |
 | 15% of 2,340, rounded | 3 | All 3 made one call, then answered without retrying |
 
-With this small model, the common failure was **giving up early**, not looping. Four runs stopped with a call written as text. Five answered from their own arithmetic after one tool call.
+Four ended with a tool request written as text. The other five answered from the model's arithmetic after one call. A limit on repetition would have missed all nine early stops.
 
-Lesson 11 shows a likely reason. After the first tool result, `llama3.2`'s chat template stops showing the model the tool definitions. So it has nothing left to call.
+Lesson 11 found that the tested chat template omitted tool definitions after a tool result. Inspecting that second request can help explain the early stop.
 
-So the text-format ReAct run looped, and native tool calling quit early. Your detectors need to cover both. That is why `text_tool_call` is in the list, even though it isn't strictly "stuck".
+Keep `text_tool_call` alongside the repeating-pattern detectors so both the text ReAct failure and the native-call failure are visible.
 
 ### Run the tests
 
@@ -163,11 +163,11 @@ There are twelve tests. They cover:
 | LangSmith / Langfuse / Phoenix | Trace viewers; filter runs by step count or repeated tool spans |
 | Claude Code, Codex | Coding agents use hooks and loop detectors to stop repeating the same failing command |
 
-Most frameworks give you the hard stop (a step limit) and the trace. The detectors and the nudge-then-force policy are usually yours to write.
+A framework can record the trace and enforce a step limit. Choose additional detectors and interventions based on the failures your own traces show.
 
 ## Ship It
 
-`outputs/skill-stuck-loop-doctor.md` is a skill that reads an agent transcript in any common format, runs the five detectors, explains each finding with the step numbers, and proposes a fix to the tool, prompt or loop.
+Use `outputs/skill-stuck-loop-doctor.md` to read a transcript, locate the five patterns, and tie a proposed change to specific steps in the run.
 
 ## Exercises
 

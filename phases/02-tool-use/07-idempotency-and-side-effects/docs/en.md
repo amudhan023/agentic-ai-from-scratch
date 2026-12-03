@@ -1,6 +1,6 @@
 # Idempotency and Side Effects
 
-> Agents repeat calls: retries, resumed runs, models that call twice. Design write tools so the second call is harmless, and make the dangerous ones ask before they act.
+> Design a write tool so a repeated delivery leaves the intended state intact.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,14 +16,9 @@
 
 ## The Problem
 
-A tool call can run more than once, and nobody has to do anything wrong for that to happen:
+A customer wants two mugs. Your tool adds them to the cart, but the response is lost on the way back. The runner tries the call again. Both calls succeed, and the customer now has four mugs.
 
-- The network drops the *response*, so the runner retries (Phase 3 · Lesson 6). The first call already ran.
-- A run crashes after a tool ran but before its result was saved. It resumes and runs the tool again (Phase 3 · Lesson 8).
-- The model itself calls the same tool twice.
-- An eval runs the same task twice. Phase 2 · Lesson 1 created two support tickets that way.
-
-Phase 3 handled this in the *runner*, with idempotency keys. This lesson handles it in the *tool*, where it is cheapest. The goal is a tool where doing it twice is the same as doing it once.
+The same duplicate can arise after a crash between a write and a checkpoint, when a model repeats a call or when an evaluation runs a task twice. Phase 2 · Lesson 1 created two tickets that way. Phase 3 · Lessons 6 and 8 handle retries and resumption in the runner. Here we'll change what the tool accepts and remembers so the runner can safely repeat an operation.
 
 ## The Concept
 
@@ -34,7 +29,7 @@ Phase 3 handled this in the *runner*, with idempotency keys. This lesson handles
 | Read | `get_order` | Yes |
 | Idempotent write | `set_quantity("mug", 2)` | Yes: same final state |
 | Non-idempotent write | `add_item("mug", 2)`, `send_email` | No: each call adds more |
-| Irreversible | `charge_card`, `delete_account` | No, and can't be undone |
+| Irreversible | `charge_card`, `delete_account` | Depends on the API. A repeat-safe operation can still cause permanent loss |
 
 ### Four designs
 
@@ -67,7 +62,7 @@ commit: cart cleared | again: {"error": "invalid_token", "message": "unknown or 
 
 ### Step 1: `Cart`
 
-This is one small service with all four designs. `log` records every effect that really happened. That is how the simulation counts extra side effects.
+The `Cart` service gives all four designs the same starting point. Read its final quantities alongside its `log`. One tells you whether the customer got two mugs. The other tells you how many changes actually took place.
 
 ### Step 2: At-least-once delivery
 
@@ -79,13 +74,13 @@ This is one small service with all four designs. `log` records every effect that
 
 ### Step 3: Compare-and-set
 
-`set_if_version` takes the version the caller read. If anything changed in between, it returns a `conflict` error marked retryable. So the model (or your code) reads again, instead of overwriting someone else's change.
+Suppose you read the cart and another customer update arrives before you write. Include the version you read in `set_if_version`. A mismatch produces a retryable `conflict`. Read the new cart and reconsider the update before sending a new version. Simply replaying the stale version will keep failing.
 
 ### Step 4: Preview, then commit
 
 `preview_clear` changes nothing. It returns what would be removed, and a token tied to the current version. `commit(token)` works once, and only if the cart hasn't changed since the preview.
 
-So a model can't clear a cart by accident with one call, and a replayed commit is rejected. This is also the natural shape for human approval (Lesson 8): show the preview to a person, and commit only after they say yes.
+A preview token identifies the particular cart state that was shown. If you add a human approval step, show that preview and use its token only once the person agrees. Lesson 8 builds the policy that decides when approval is required.
 
 ### Step 5: A real model's calls, replayed
 

@@ -1,6 +1,6 @@
 # Testing Tools in Isolation
 
-> A tool is a function with a contract. Test the function without a model (examples, contract, fuzzing, a fake backend), then use the model for the one thing only it can tell you: does it pick the tool and fill it in right?
+> Test a tool directly for correctness, then use model trials to check whether it chooses and calls the tool correctly.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,9 @@
 
 ## The Problem
 
-Tools usually get tested the way the rest of the agent does: by running the agent and seeing whether it works. That is slow and it costs tokens. It also varies between runs (Phase 1 · Lesson 3). When it fails, you don't know whether the tool, the description, or the model was at fault.
+A timer request for two hours returns two and a half. Where did the extra half hour come from? The model may have supplied the wrong argument, or the duration parser may have misread a correct argument. Running the whole agent again leaves those explanations tangled together.
 
-Most tool bugs need no model to find. A model *will* eventually send `"m300"` or `"-5 "` or an empty string. A rates API *will* return a 500 or `{rate: oops}`.
-
-If the tool crashes with a `ValueError`, the loop survives (Phase 3), but the model gets a useless observation (Lesson 5). Test those cases directly, in milliseconds, on every commit.
+Call the function with known examples first. You can test a duration with an extra character, a rates service returning a 500 and a response containing malformed JSON without spending tokens. Once those cases have predictable results or useful errors, a model trial can answer a narrower question about tool choice and arguments.
 
 ## The Concept
 
@@ -34,7 +32,7 @@ If the tool crashes with a `ValueError`, the loop survives (Phase 3), but the mo
 | Fake backend | Does it turn every upstream failure into a typed error? | No |
 | Selection eval | Given real requests, does the model choose this tool, with correct arguments? | **Yes** |
 
-The first four go in your normal test suite (Phase 0 · Lesson 8). The fifth is an eval. Run it when descriptions, schemas or the model change.
+Put the example, contract, fuzz and fake-backend tests in the offline suite from Phase 0 · Lesson 8. Run the selection evaluation when you change something the model sees, such as the descriptions, schemas or model version.
 
 ### The fuzzing rule
 
@@ -43,7 +41,7 @@ For any input, a tool must do one of two things:
 1. Return a valid result.
 2. Raise a typed `ToolError` with a message for the model.
 
-Any other exception is a bug.
+For the duration tool, a valid result is a duration in seconds that satisfies the bounds. A negative number returned without an exception is still a failing case. This is why the test checks the value as well as catching unexpected exceptions.
 
 ## Build It
 
@@ -81,7 +79,7 @@ fake rates service:
 - Does every parameter have a type hint?
 - Is every parameter described?
 
-The naive tool fails the last one. These checks catch the problems that become vague schemas (Lessons 2 and 6).
+The naive tool has an undocumented parameter. The function can still work in Python, but the generated schema gives the model little help with that argument. Lessons 2 and 6 show where those descriptions end up.
 
 ### Step 3: Seeded fuzzing
 
@@ -132,7 +130,7 @@ The model chose the right tool every time. All three argument failures were on `
 
 **The first version of this eval reported 10/10 for arguments.** It checked whether the expected text appeared somewhere in the arguments. But `"2"` is in `"2h30m"`, and `"1h30m"` is inside `{"value": "1h30m"}`.
 
-The fix was to judge each argument with the real tool. `seconds_is(7200)` runs `parse_duration` on the model's value and checks the result. A test that only matches text will pass arguments the tool can't use.
+Use `seconds_is(7200)` for the two-hour request. It passes the supplied value to `parse_duration` and checks the resulting number of seconds. Now a different spelling of the right duration can pass, while a perfectly readable duration with the wrong value fails.
 
 ### Run the tests
 

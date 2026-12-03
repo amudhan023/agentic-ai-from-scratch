@@ -1,6 +1,6 @@
 # Auth for Remote Servers
 
-> A remote MCP server is an OAuth 2.1 resource server. It tells clients where to get a token, accepts only tokens minted for it, asks for more scope when an operation needs it, and never hands a user's token to anyone else. Each of those rules closes a specific attack.
+> An MCP resource server checks that each token was issued for that server and grants the requested operation.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,21 @@
 
 ## The Problem
 
-The Lesson 6 server answered anyone who could reach it. That is fine on localhost. It is wrong for a server that holds a user's notes, email or company data. A remote server must know who is calling and what they may do.
+A shared notes service needs to decide who may read a note and who may edit it. Simply reaching the HTTP endpoint, as in Lesson 6, gives the server no evidence of either permission.
 
-Hand-rolled API keys don't fit MCP well:
+Consider what your client would need to arrange for every service if each one issued its own custom API keys.
 
 - The user adds a server URL to a host they didn't write.
 - The host has never heard of that server before.
 - Pasting long-lived keys into every tool means keys get copied around, never scoped and never rotated.
 
-What MCP needs is a standard way to do three things:
+A common authorization flow gives the service and client three pieces they can agree on.
 
 1. Let any client discover how to get a token for any server.
 2. Let the user approve exactly what the client may do.
 3. Give back a short-lived token that is useless anywhere else.
 
-That is OAuth. MCP uses a tightened subset of it for HTTP transports. (For stdio servers, the spec says to take credentials from the environment instead. The server runs as the user, on the user's machine.)
+MCP's HTTP authorization flow uses OAuth for these jobs. A local stdio server runs as the user and takes credentials from its environment instead.
 
 ## The Concept
 
@@ -66,7 +66,7 @@ That is OAuth. MCP uses a tightened subset of it for HTTP transports. (For stdio
 
 ### Client registration
 
-The authorization server needs to know the client. In order of preference:
+Before issuing a token, the authorization server needs to identify the client application. The available registration approaches are listed in order of preference.
 
 1. **Client ID Metadata Document.** The `client_id` is an HTTPS URL. The authorization server fetches a JSON document there, which lists the client's name and redirect URIs.
 2. **Pre-registration.**
@@ -74,13 +74,13 @@ The authorization server needs to know the client. In order of preference:
 
 ### Token passthrough
 
-Say the notes server needs to call a calendar API. It must get its own token for that API. Forwarding the user's notes token is forbidden, for three reasons:
+If the notes service also calls a calendar API, it needs a credential meant for the calendar. Keeping credentials scoped to their own service protects three boundaries.
 
 - It breaks audit trails.
 - It bypasses the calendar API's controls if that API doesn't check audience.
 - It lets anyone who can reach the notes server act with the user's calendar rights.
 
-The spec says it plainly: servers must not accept or transit other tokens.
+Check the intended recipient on incoming tokens and obtain a separately authorized credential for the next service.
 
 ## Build It
 
@@ -111,7 +111,7 @@ def challenge(self, h, status, scope, error=None):
     h.reply(status, {...}, {"WWW-Authenticate": "Bearer " + ", ".join(parts)})
 ```
 
-The metadata document names the server's canonical URI and its authorization servers:
+Read the resource metadata first. Its canonical URI identifies the protected resource, and its authorization server list tells the client where to continue.
 
 ```python
 {"resource": self.resource, "authorization_servers": [self.auth.base],
@@ -148,7 +148,7 @@ if cb.get("iss") != expected_issuer:
 
 ### Step 3: step-up
 
-The client got `notes:read`. Now it wants to write, which needs `notes:write`.
+A `notes:read` token suffices to list notes. Writing a note needs `notes:write`, so the resource server tells the client which additional permission to request.
 
 ```text
 Step-up: writing needs a scope we weren't given
@@ -215,7 +215,7 @@ Token passthrough: forward_to_calendar sends the user's notes token to the calen
 
 Audience validation at the calendar API saved the first case. You can't count on every downstream API doing that. So the rule sits on the MCP server: don't forward.
 
-To call the calendar, the notes server gets a token for the calendar, with the calendar as the audience. It can use its own client credentials, or a token exchange on the user's behalf.
+Obtain a token whose audience is the calendar and whose permissions match the specific call. Depending on the deployment, that may mean the notes server's own client credentials or a token exchange on the user's behalf.
 
 ### Run the tests
 
@@ -253,7 +253,7 @@ The tests also cover three more cases:
 
 ## Exercises
 
-1. **Easy.** Remove the audience check from the notes server and re-run "What the MCP server rejects". Which row changes?
+1. **Easy.** Review the audience check in the notes server. Add an assertion that a token issued for the calendar gets rejected before any notes handler runs.
 2. **Medium.** Add refresh tokens: the token endpoint returns one with the access token, and the client uses it when a call gets 401 `invalid_token` because the access token expired, instead of a full re-authorization.
 3. **Medium.** Fix `forward_to_calendar` properly: the notes server registers as its own client and gets a calendar-audience token from the authorization server. What scopes should it ask for?
 4. **Hard.** Make scopes hierarchical (`notes:admin` implies `notes:write` implies `notes:read`). Update the server's scope check and the client's union logic. What does the spec ask servers to do here?

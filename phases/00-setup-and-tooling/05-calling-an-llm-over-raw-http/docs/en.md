@@ -7,7 +7,7 @@
 **Prerequisites:** Phase 0 · API keys, providers, and rate limits
 **Time:** ~45 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Send a chat request with tools using Python's built-in `urllib` library.
 - Understand both the OpenAI-compatible and Anthropic Messages request formats.
@@ -15,7 +15,7 @@
 - Convert provider responses into one internal `Reply` object.
 - Turn HTTP errors into one `APIError` type, including the `Retry-After` value.
 
-## Why raw HTTP is useful
+## The Problem
 
 You may have used an SDK call such as `client.chat.completions.create(...)`. It is convenient, but when a request fails, the error can be hard to understand.
 
@@ -27,7 +27,7 @@ For example:
 
 These problems become clearer when you understand the actual HTTP request. At the end of the day, the SDK sends a JSON body to an endpoint. This lesson builds that request directly for two common API formats.
 
-## Understand the two formats
+## The Concept
 
 ![Two lanes: an OpenAI-compatible request and response and an Anthropic Messages request and response, both normalised into one Reply with text, tool_calls, stop, input_tokens and output_tokens](assets/wire-formats.svg)
 
@@ -55,7 +55,7 @@ Your agent should not need to know which provider format was used. Convert the r
 
 `Reply` contains the information the agent needs: text, tool calls, stop reason, and token usage. This follows the boundary-validation idea from Lesson 02: handle provider-specific data at the edge, then keep the rest of your code consistent.
 
-## Build it
+## Build It
 
 Run the example from the lesson's `code` folder:
 
@@ -146,14 +146,14 @@ The fake provider is a real `ThreadingHTTPServer` running on a random local port
 
 One test caught a useful issue while this lesson was being built. urllib sent the `Anthropic-version` header with a capital A. HTTP header names are case-insensitive, but the fake server stored them in a case-sensitive dictionary. Always compare HTTP header names without relying on letter case.
 
-## Where you'll see this in real projects
+## Use It
 
 - The **OpenAI SDK** call `client.chat.completions.create(model=..., messages=..., tools=...)` builds the request from Step 2. You can point its `base_url` at Ollama or Groq.
 - The **Anthropic SDK** call `client.messages.create(model=..., system=..., max_tokens=..., tools=...)` builds the request from Step 3. Its response content is made of typed blocks.
 - **LiteLLM** and the **Vercel AI SDK** convert between provider formats for many providers.
 - When an SDK error is confusing, enable its HTTP logging (for example, `OPENAI_LOG=debug` or `httpx` logging) and inspect the request body. You now know what to look for.
 
-## Take it further
+## Ship It
 
 `outputs/skill-wire-debugger.md` contains instructions for a coding agent to investigate a failed model request. It reconstructs the HTTP body, checks it against the format rules in this lesson, and suggests a correction.
 
@@ -164,7 +164,7 @@ One test caught a useful issue while this lesson was being built. urllib sent th
 3. **Medium.** Update `to_anthropic_messages` to support an image in a user message. Convert an OpenAI `image_url` block into an Anthropic `image` block with a base64 `source`.
 4. **Hard.** Use this lesson's `LLM` class in the agent loop from Phase 3, Lesson 1 instead of `openai_compatible_llm`. Wrap each call with Lesson 04's `with_retries`. Test with Ollama and, if you have a key, Anthropic.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -174,7 +174,7 @@ One test caught a useful issue while this lesson was being built. urllib sent th
 | `tool_call_id` / `tool_use_id` | An identifier that connects a tool result to the call that requested it |
 | Normalization | Converting provider-specific responses into one internal format |
 
-## Further reading
+## Further Reading
 
 - [OpenAI API reference: Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)
 - [Anthropic API reference: Messages](https://docs.anthropic.com/en/api/messages)

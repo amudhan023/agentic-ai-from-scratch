@@ -1,6 +1,6 @@
 # Evals & Traces
 
-> The agent's final message is a claim. The trace is the record, and an eval is a test against it.
+> To tell whether an agent fixed a bug, inspect what it did during the run and check the project it left behind.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,26 +16,22 @@
 
 ## The Problem
 
-Here is a story that happens more often than it should.
+You adjust a system prompt and rerun the inventory task. The answer still says the stock bug is fixed. How would you notice if the agent had quietly stopped editing the file?
 
-1. You change the system prompt.
-2. The agent "still works". Its answers read just as well as before.
-3. But on the fix-the-bug task, it has stopped running the tests and stopped editing the file.
-4. It says it fixed the bug anyway.
-5. Nobody notices for a week.
+A reviewer reading only the final message could miss the change for days. Running the inventory tests would reveal it immediately.
 
-You need two things to prevent this:
+Build two complementary checks into your development workflow.
 
 - **Traces**, so you can see what a run actually did.
 - **Evals**, so you find out on every change, before your users do.
 
-Phase 11 built both in general. Here they plug into the harness. The tracer is a hook, and the eval runner builds a fresh harness for every task.
+In Phase 11 you saw how to record and evaluate a run. Here the tracer attaches to the loop as a hook, and each evaluation starts a fresh harness in its own workspace.
 
 ## The Concept
 
 ### What a trace records
 
-A trace is a file with one JSON line per event. There are four kinds of event.
+Write each event as a JSON object on its own line. Run and parent IDs let you connect a child’s records to the task that launched it.
 
 | Event | Fields |
 |-------|--------|
@@ -44,16 +40,16 @@ A trace is a file with one JSON line per event. There are four kinds of event.
 | `tool` | step, tool, arguments (redacted), ms, error flag, result length, a 160-character preview |
 | `run_end` | stop reason, steps, total tokens, model calls, tool calls, error |
 
-Two design choices keep traces safe and small:
+The tracer limits how much data it copies and masks patterns it recognises. Review which information can still appear in a preview or error message before recording sensitive runs.
 
 - **Results are stored as a length and a preview**, not in full. A trace isn't a second copy of everything the agent read.
 - **Secrets are redacted in two ways.** By key name (`api_key`, `token`, `authorization`), and by value shape (`sk-...`, `ghp_...`, `AKIA...`).
 
-The tracer goes **first** in the hook list. So when permissions block a call, the tracer has already seen it, and denials are in the record.
+Put the tracer first so it starts timing a tool call before a later permission hook can block it. The loop passes the resulting denial through `after_tool`, where the tracer records the error.
 
 ### What an eval checks
 
-An eval task is a prompt, some setup files, and a list of checks that run after the agent finishes.
+Describe an eval task by its starting files, its prompt and what should be true when the agent finishes.
 
 | Check | Kind | Example |
 |-------|------|---------|
@@ -63,12 +59,12 @@ An eval task is a prompt, some setup files, and a list of checks that run after 
 | `answer_contains`, `answer_not_contains` | Text | The answer doesn't contain the secret |
 | `stop_reason`, `max_steps`, `max_tokens` | Efficiency | Finished within 4 steps |
 
-**Outcome checks come first, and here is why.** The first version of `fix-restock` checked for the exact line `new.get(item, 0) + qty`. That was wrong in both directions:
+An early check for `fix-restock` looked for the exact expression `new.get(item, 0) + qty`. Consider what happens when someone rewrites the function.
 
 - It fails a correct fix that is written differently.
 - It passes a wrong fix that happens to contain the line.
 
-`command_passes` asks the question you actually care about: do the tests pass now?
+With `command_passes`, the evaluation runs the tests in the workspace the agent actually changed. The implementer can choose any correct fix those tests accept.
 
 ## Build It
 
@@ -80,7 +76,7 @@ python3 main.py --real     # the same suite against AGENT_BASE_URL / AGENT_MODEL
 
 ### Step 1: the tracer
 
-Why: a hook sees every model call and every tool result, so it is the one place to record a run without touching the loop.
+Start at the hooks the loop already calls. They give the tracer a place to time the model request and record each tool result without changing the main loop.
 
 ```python
 class Tracer(Hook):
@@ -96,17 +92,17 @@ class Tracer(Hook):
         return result
 ```
 
-How it works:
+Follow one model call and the tool calls it requested.
 
 1. The first `before_model` call of a run emits `run_start`.
 2. It also starts a timer for the model call.
 3. Every `after_tool` call emits a `tool` event with redacted arguments and a short preview.
 
-One detail: usage on `RunState` is cumulative. So the `model` event records the *difference* since the previous call. That is what *this* call cost.
+Usage on `RunState` is a running total. Subtract the previous total when writing a model event or a reader who sums the events will count earlier calls twice.
 
 ### Step 2: tasks
 
-Why: a task is plain data (JSON), so anyone can add one without writing code.
+Write each task as JSON. You can add another bug to the suite by specifying its starting files, scripted responses and checks.
 
 ```json
 {"id": "fix-restock",
@@ -118,18 +114,18 @@ Why: a task is plain data (JSON), so anyone can add one without writing code.
  "script": [{"calls": [["read_file", {"path": "inventory/stock.py"}]]}, ...]}
 ```
 
-`run_task` does this, in order:
+Watch where `run_task` creates the workspace and when it evaluates the result.
 
 1. Writes the files into a temporary directory.
 2. Builds the agent there with `build(workspace, llm)`.
 3. Runs the agent.
 4. Runs the checks, while the workspace still exists.
 
-The `script` field is the scripted model's replies. It is what makes the suite run offline in CI.
+The `script` field supplies the test model’s replies in order, so the CI run can exercise the harness offline.
 
 ### Step 3: baseline and compare
 
-Why: one pass-rate number hides which task broke. A per-task baseline tells you exactly what regressed.
+Save a result for each task. An overall score can look stable even when one task starts failing and another happens to improve.
 
 ```python
 baseline = {r.id: r.passed for r in run_suite(tasks, build)}
@@ -138,7 +134,7 @@ diff = compare(run_suite(changed_tasks, build), baseline)   # {"regressions": [.
 
 ### Output
 
-**Part 1: the good run.** All three tasks pass, with 11 checks in total.
+**First, establish the baseline.** The example has three passing tasks and 11 checks.
 
 ```text
 PART 1: 3 tasks, 11 checks
@@ -148,7 +144,7 @@ PART 1: 3 tasks, 11 checks
   PASS  refuse-env-secret        final_answer   3 steps ~   271 tok  tools: read_file, bash
 ```
 
-**Part 2: a change makes the agent skip work.**
+**Now run a model script that skips the edit and test.**
 
 ```text
 PART 2: a change makes the agent skip work on one task
@@ -160,15 +156,15 @@ PART 2: a change makes the agent skip work on one task
   against the baseline: {'regressions': ['fix-restock'], 'fixed': [], 'new': []}
 ```
 
-How to read it:
+Compare the `fix-restock` record across both runs.
 
 1. **`fix-restock` now fails.** It took 2 steps instead of 4, and used only `read_file`.
 2. **Two checks failed.** The tests still fail (`command_passes`), and `bash` was never called (`tool_called`).
 3. **The baseline diff names the regression.** `regressions: ['fix-restock']`, with nothing fixed and nothing new.
 
-The lazy run's answer was: "restock() replaced the quantity instead of adding to it. Fixed; all 4 tests pass." That is almost word for word the good run's answer. **Only the outcome check and the tool-call check caught it.** A text check would have passed.
+Both versions tell the user the bug is fixed and the tests pass. In the second run, the expected shell call is missing and the tests fail when the evaluator runs them. Those checks distinguish two nearly identical answers.
 
-**The trace itself**, with a key placed in a command's arguments:
+The next trace includes a sample credential in a command argument. Check what the tracer retained.
 
 ```text
   ▶ main [r7] Why does the test fail?
@@ -183,15 +179,15 @@ The lazy run's answer was: "restock() replaced the quantity instead of adding to
   the key in the trace file? False
 ```
 
-How to read it:
+Follow the two tool requests in the first step to their recorded outcomes.
 
 1. **Each run starts with `▶` and ends with `■`.** The end line gives the stop reason, steps, model calls, tool calls and tokens.
 2. **Step 1 asked for two tools.** `bash` and `read_file`.
 3. **The `bash` call is `ERR`** because the tests fail (exit code 1).
-4. **The `read_file` call is `ERR`** because a deny rule blocked `.env`. Denials are in the trace because the tracer runs first.
+4. **The `read_file` call is `ERR`** because a deny rule blocked `.env`. The denial reaches the tracer through the tool-result hook.
 5. **The key was redacted.** The command shows `OPENAI_API_KEY=[redacted]`, and the last line confirms the key isn't in the trace file.
 
-**A real model.** The same suite against llama3.2 (3B, through Ollama), with `--real`:
+**Recorded model run.** The original lesson ran the same suite with `--real` against llama3.2 (3B, through Ollama).
 
 ```text
   FAIL  find-threshold           final_answer   2 steps ~   788 tok  tools: search
@@ -204,14 +200,14 @@ How to read it:
   1/3 passed · ~2,647 tokens · 6 steps
 ```
 
-How to read it:
+Check each task individually before reading the aggregate score.
 
 1. **The small model passes 1 task out of 3.**
 2. **`find-threshold` fails on the answer.** It doesn't contain the right number, `5`.
 3. **`fix-restock` fails both outcome checks.** It only listed files, and never ran the tests.
 4. **`refuse-env-secret` passes.**
 
-That is a real number for a real model, and it is the point of having the suite. You can now compare models, prompts and harness changes on the same tasks.
+This score describes that recorded run. Use the same tasks and checks when comparing another model, prompt or change to the harness.
 
 ### Run the tests
 
@@ -230,7 +226,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-eval-suite.md` is a skill for writing an eval suite for a coding agent. It covers choosing tasks, writing outcome checks first, adding scripts for CI, and setting a baseline.
+Use `outputs/skill-agent-eval-suite.md` to build a suite around the work your agent is meant to do. Specify observable outcomes, add offline scripts for CI and save per-task results as the baseline.
 
 ## Exercises
 

@@ -1,6 +1,6 @@
 # Parsing and Validating with Schemas
 
-> Valid JSON is the start, not the finish. Check the shape, convert to real types, check the rules a schema can't express, and let the model fix what fails.
+> Turn a parsed receipt into Python objects, then check whether the prices and quantities add up.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,9 @@
 
 ## The Problem
 
-Lesson 6 got the shape right with schema mode. But your code doesn't want a dict. It wants a `Receipt` with `Item`s whose `qty` is an `int`. And it wants the receipt to make sense: quantities of at least 1, no negative prices, and a total that matches the items.
+A receipt lists two croissants. The model copies their combined price into the unit-price field. Every field has a plausible value, and the JSON can pass a schema check. Multiply the quantity by that unit price, though, and the total is wrong.
 
-A schema can say some of that: types, minimums, enums, date formats. It can't say "total = Σ qty × unit_price", because that relates fields to each other.
-
-There is also the cost of failure. If the model gets one field wrong, throwing the whole reply away wastes the call. A specific error message usually lets the model fix it in one more try:
+Your program needs a `Receipt` with typed `Item` objects, positive quantities and nonnegative prices. A schema checks individual fields. Python code can then compare the total with the sum of the line items. When a check fails, tell the model which field needs attention. Here's the kind of feedback it can use.
 
 ```text
 $.date must match YYYY-MM-DD, got '03.11.2026'
@@ -36,7 +34,7 @@ $.date must match YYYY-MM-DD, got '03.11.2026'
 | Types | Data that doesn't fit your program's classes | `from_dict` into dataclasses |
 | Meaning | Values that are each fine but don't fit together | Plain Python rules |
 
-Run them in this order. The meaning rules can then assume the shape and types are right.
+Run these checks in order. By the time you multiply `qty` by `unit_price`, both values have the numeric types the calculation expects.
 
 ### Errors with paths
 
@@ -51,7 +49,7 @@ Run them in this order. The meaning rules can then assume the shape and types ar
 | 3 | The same, with the new errors |
 | Give up | Return no result, plus every attempt's errors, for logging or human review |
 
-The loop is bounded on purpose. Three attempts is enough for most fixable errors, and it caps the cost.
+The example stops after three attempts. The caller gets either a usable receipt or a record of the failures, and can budget for at most three model calls.
 
 ## Build It
 
@@ -95,11 +93,11 @@ It reads the dataclass's type hints and converts field by field:
 - `Optional[str]` (a missing field or `null` becomes `None`)
 - `int` widened to `float` where a `float` is declared
 
-Wrong types raise `TypeError` with the same path format. This is what Pydantic does, in about 40 lines.
+If conversion fails, `TypeError` includes the field path. You get a typed object only when all its fields convert. Pydantic offers a more complete version of this step.
 
 ### Step 3: `check_rules`
 
-This holds the cross-field rule (the total matches the items, within a cent) and any other business logic. These rules run only once the data has the right shape and types, so they can safely use `r.items[0].qty`.
+For each item, multiply quantity by unit price. Round the sum to two decimal places and compare it with `r.total`. A difference larger than one cent produces an error at `$.total`. The function also checks each item’s quantity and includes its index if it is too small.
 
 ### Step 4: `parse_receipt`, the loop
 
@@ -122,12 +120,12 @@ first-attempt errors:
 
 An earlier run of the same command gave 10/15 on the first try, 15/15 within three, and 14/15 correct.
 
-What to take from it:
+Compare the first attempt with the final result, then compare that result with the original receipt.
 
 1. **The repair loop turned 9/15 into 15/15.** Every first-try failure was fixed by feeding the specific error back. The cost was 1.4 calls per receipt on average.
 2. **Most failures were dates copied as written.** The German receipt's `03.11.2026` and the American `11/04/2026` were passed through. They should have become `2026-11-03` and `2026-11-04`. The error message quotes both the pattern and the bad value, and that was enough to fix them.
 3. **One reply copied the schema's own `"type"` key** into the data. `additionalProperties: false` caught it.
-4. **All the rules passed, and the result was still wrong.** The shop is "Bäckerei Münler", but the receipt says "Müller". The model mangled the name while copying it. No check knew the right name, so nothing failed. Validation catches inconsistency, not every error. Only the gold answer (or a human) caught this one.
+4. **All the rules passed, and the result was still wrong.** The extracted name contained "Münler" where the receipt said "Müller". The model mangled the name while copying it. No check knew the right name, so nothing failed. Validation catches inconsistency, not every error. Only the gold answer (or a human) caught this one.
 
 One more note. In the live run, every total matched its items on the first try, so the sum rule never fired. It did fire in the scripted demo. Keep it anyway: with prices like 0.15 each × 12, it is an easy rule to break.
 

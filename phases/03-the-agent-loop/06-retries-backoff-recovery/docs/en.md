@@ -1,6 +1,6 @@
 # Retries, Backoff & Recovery
 
-> Retry what might work next time. Never blindly retry what already changed the world. Tell the model about everything else.
+> Before retrying a failed request, check what could already have happened at the other end.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-In Phase 0 · Lesson 4 you retried HTTP calls to a model provider. That was one kind of call with one kind of failure. An agent has many more things that can fail, and they do not all deserve the same treatment. Look at five cases:
+A weather lookup times out and a payment request times out. The error can look identical in your logs, but a second lookup is harmless while a second payment might move money twice. Phase 0 · Lesson 4 covered retries for model requests. An agent also needs a policy for its tools.
 
 - The model API returns 503 twice, then works. **Retry.**
 - The model you configured does not exist (404). Retrying will never help. **Switch to another model.**
@@ -24,13 +24,13 @@ In Phase 0 · Lesson 4 you retried HTTP calls to a model provider. That was one 
 - A payment API times out. Here is the hard one: **did the charge go through?** You do not know. A retry might charge the customer twice.
 - A search API has been down for ten minutes. Every agent step that calls it waits for a timeout, fails, and tries again on the next step. The run crawls, and nothing improves.
 
-Retrying everything is wrong. Retrying nothing is also wrong. Each layer of the agent needs its own rule, and this lesson gives you one for each.
+For each failure, ask whether waiting could help and whether repeating the operation could change its effect.
 
 ## The Concept
 
 ### Four layers, four rules
 
-Start with the whole table. Then we will look at the two ideas that need more explanation: idempotency keys and circuit breakers.
+Use this table to choose the next step. The code keeps retry decisions for a model separate from decisions about a tool.
 
 | Layer | Failure | Rule |
 |-------|---------|------|
@@ -41,19 +41,19 @@ Start with the whole table. Then we will look at the two ideas that need more ex
 | Tool, repeatedly failing | Many transients in a row | Circuit breaker: fail fast for a cooldown, then try once |
 | Anything left | Permanent or exhausted | An observation the model can reason about |
 
-The last row ties back to Lesson 1. When every retry is used up, the failure still becomes an observation. The loop never crashes.
+An exhausted tool request produces an observation for the next turn. If every model in the fallback chain fails, the runner stops with an explanation because there is no model left to read an observation.
 
 ### Idempotency keys
 
-An operation is **idempotent** if doing it twice has the same effect as doing it once. Reading is idempotent. Charging a card is not.
+An operation is **idempotent** when repeating it has the same intended effect as doing it once. Reading a weather report qualifies. Submitting a new charge twice can produce two charges.
 
-An **idempotency key** makes a side effect safe to repeat. The server (or your tool wrapper) remembers each result by its key. If the same key arrives again, it returns the saved result and does not act a second time. Stripe works this way: you send an `Idempotency-Key` header with the charge.
+An **idempotency key** identifies one intended operation across attempts. For example, Stripe accepts an `Idempotency-Key` header so the payment service can recognize a repeated request and return the earlier result.
 
-In an agent, the tool call's own id makes a natural key. If the run crashes and resumes (Lesson 8), the same assistant message gets replayed. Same call id, same key, no second charge.
+A persisted tool-call ID is a useful source for that key when replaying a run (Lesson 8). The service performing the side effect needs to honor it. A local cache that records success after a response can't resolve a lost response on its own.
 
 ### The circuit breaker
 
-Think of the breaker in your house. When something keeps failing, it cuts the power so the damage stops. A software circuit breaker does the same for a failing tool. It has three states:
+A **circuit breaker** tracks recent failures for a tool. After enough failures, it declines calls locally for a while so the rest of the run can proceed. Follow one tool through its three states.
 
 | State | Behaviour | Moves to |
 |-------|-----------|----------|
@@ -61,11 +61,11 @@ Think of the breaker in your house. When something keeps failing, it cuts the po
 | open | Calls fail fast, without calling the tool | half-open, after a cooldown |
 | half-open | One trial call | closed if it works, open if it fails |
 
-The fast failure is also an observation. The model reads: "search is temporarily unavailable; continue without it or tell the user." That is much better than every step waiting 30 seconds for a timeout. It also gives the model a chance to plan around the missing tool.
+When the breaker is open, the loop gets an immediate observation explaining that search is temporarily unavailable. The model can continue with the information it has or explain the limitation to the user.
 
 ## Build It
 
-Run the demo. It has four parts, one for each layer:
+Run the demo and follow the calls that actually reach the simulated provider.
 
 ```bash
 cd code
@@ -100,13 +100,13 @@ log (7 lines, 0.98s of backoff, none of it real):
    pay: idempotency key order-42 seen; returning the saved result
 ```
 
-Two things to notice. In part 3, the payment tool made exactly one charge (`charges made: [500]`), even though it was called twice. And in part 4, calls 4 and 5 never touched the tool at all.
+Part 3 returns the saved payment result on the second call. The list still contains a single charge of 500. In part 4, the open breaker handles calls 4 and 5 locally.
 
-The whole demo runs instantly. The backoff sleeps go to a fake clock, so "0.98s of backoff" never really happened.
+The demo advances a fake clock during retry delays. The 0.98 s in the log records simulated waiting time.
 
 ### Step 1: Classify
 
-Everything starts with two exception types: `Transient` and `Permanent`. The function `classify_http(status)` maps status codes to them:
+`classify_http(status)` groups failures into `Transient` and `Permanent`. A temporary failure may clear before the next request. Repeating the same invalid request usually gets the same error.
 
 - **Transient:** 408, 409, 425, 429, any 5xx, and connection failures (status 0).
 - **Permanent:** everything else.
@@ -115,11 +115,11 @@ Tools raise one or the other. The real model client converts `HTTPError` and `UR
 
 ### Step 2: `retry` and `with_fallback`
 
-`retry(fn, attempts, clock, log, label)` retries `Transient` errors only. Between attempts it sleeps for `backoff(attempt)`.
+`retry(fn, attempts, clock, log, label)` catches a `Transient` failure, records it, and waits for `backoff(attempt)` if another attempt remains.
 
-That function returns a random time between 0 and `min(cap, base · 2^attempt)`. This is called **full jitter**. Why random? If a hundred clients all fail at once and all wait exactly 2 seconds, they all come back at the same moment and knock the server over again. Random waits spread them out.
+**Full jitter** picks a random delay between zero and `min(cap, base · 2^attempt)`. If many clients encounter the same outage, their retries spread across that interval.
 
-A `Permanent` error is not caught at all. It propagates at once.
+A `Permanent` exception leaves this retry loop immediately.
 
 `with_fallback([(name, llm), ...])` wraps several models into a single `llm` function. Each model gets its own retries. A permanent error, or retries running out, moves on to the next model. The reply records which model answered in `_model`, and the loop strips that field before it stores the message.
 
@@ -133,11 +133,11 @@ Each `Tool` declares whether it is `idempotent`, and how many `retries` it gets.
 4. A non-idempotent tool that failed without a key gets the warning: "It may or may not have taken effect; check before retrying."
 5. Permanent errors do not trip the breaker. They are the caller's fault (a bad argument, for example), not a sign that the tool is down.
 
-`run_agent` gives every call to a non-idempotent tool the key `"<tool>:<tool_call_id>"`. A replayed assistant message therefore cannot charge twice. The test `test_agent_replay_does_not_double_charge` checks exactly this.
+`run_agent` builds the key `"<tool>:<tool_call_id>"` for a side effect. The demo's `done` dictionary can replay a recorded success while the same runner is alive, as `test_agent_replay_does_not_double_charge` checks. It lives in memory and the wrapper doesn't forward the key to a remote payment service. A real payment integration needs a durable key at the service before retrying an ambiguous failure.
 
 ### Step 4: A real fallback
 
-Now try it against a real model. The chain is a model that does not exist (`llama9`), then `llama3.2`:
+Configure `llama9` as an unavailable primary model and `llama3.2` as its fallback.
 
 ```bash
 python3 main.py --live
@@ -148,11 +148,11 @@ llama9: giving up (Permanent: HTTP 404: {"error":{"message":"model 'llama9' not 
 answered by llama3.2 in 0.74s: 'Hello from the digital world.'
 ```
 
-The 404 was classified as permanent, so no retries were wasted. There was one request to `llama9`, then straight to the fallback.
+The primary returned 404, so its retry loop ended on the first request. The wrapper then tried the second model.
 
-This matters more than it looks. A typo in a model name is one of the most common production incidents. A fallback chain turns that outage into a single log line.
+Logging which model answered lets you identify a bad name in the primary configuration even when the caller receives a successful fallback reply.
 
-One more honest detail. An earlier run of the same command took 16.8 s, because it was queued behind other jobs on the same Ollama server. Time your fallbacks under realistic load, not on an idle machine.
+A recorded run on a busy Ollama server took 16.8 s. Include queueing time when measuring how long a fallback will leave users waiting.
 
 ### Run the tests
 
@@ -173,7 +173,7 @@ There are fourteen tests. They cover:
 
 ## Use It
 
-You rarely write all of this yourself in production. Here is what exists:
+These libraries supply several of the pieces. Check which layer each one covers.
 
 | Tool | What it gives you |
 |------|-------------------|
@@ -184,11 +184,11 @@ You rarely write all of this yourself in production. Here is what exists:
 | Stripe and most payment APIs | `Idempotency-Key` header for safe retries of charges |
 | `pybreaker`, `circuitbreaker` | Circuit breaker implementations for Python |
 
-The hard part is not the retry loop. It is deciding, tool by tool, which calls are safe to repeat. No library can decide that for you.
+Decide which requests are safe to replay from your service's documented behavior. A retry library can schedule attempts, but it can't determine whether a charge succeeded after the connection broke.
 
 ## Ship It
 
-`outputs/skill-agent-resilience.md` is a skill that reviews an agent's failure handling layer by layer. It classifies each tool as idempotent or not, adds keys where needed, adds a fallback chain and breakers, and writes tests with a fake clock.
+Use `outputs/skill-agent-resilience.md` to review tool-by-tool retry rules, model fallbacks, circuit breakers, and tests that exercise delays with a fake clock.
 
 ## Exercises
 

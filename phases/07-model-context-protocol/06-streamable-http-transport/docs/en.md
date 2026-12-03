@@ -1,6 +1,6 @@
 # Streamable HTTP Transport
 
-> A remote MCP server is one URL that accepts POST. Each request is its own HTTP exchange, answered with JSON or with a short SSE stream of progress then the result. Key fields are copied into headers so load balancers can route without reading the body, and the server checks they match.
+> A client posts one request to an MCP endpoint and receives either one JSON response or a stream of progress events followed by the result.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,21 @@
 
 ## The Problem
 
-stdio works when the server runs on the user's machine. But some servers can't be a child process of every user's IDE:
+A local editor can launch a child process and talk over stdio. That setup becomes awkward when several editors need the same centrally managed service.
 
 - a company's ticket system
 - a SaaS product
 - a shared database server
 
-These need to be network services. One URL, many clients, deployed like any other web service, behind load balancers, gateways and proxies.
+Give the service a URL so clients can reach it over HTTP. Your usual gateways, proxies and load balancers are now part of the path between host and server.
 
-Those intermediaries bring three problems of their own:
+Follow a request through a gateway and you'll run into three questions.
 
 1. **Routing costs a parse.** A load balancer that wants to send expensive `tools/call` traffic to bigger machines would have to parse every JSON body.
 2. **Header and body can disagree.** A gateway that routes on a header while the server acts on the body can be tricked. The header says `search_docs`, the body says `run_query`. This is request smuggling.
 3. **Sessions pin clients.** The older HTTP shape had sessions. They tied every client to one server instance and broke when that instance restarted.
 
-The design below answers each one: copy the key fields into headers, check that they match, and drop sessions.
+In the revision used here, a gateway can route on selected headers. The endpoint checks that they agree with the body, and each request supplies its own protocol context.
 
 ## The Concept
 
@@ -64,7 +64,7 @@ These are the exact cases the server below implements (revision 2026-07-28):
 
 ### Mirrored headers
 
-Some fields in the body are copied into headers. A gateway can then route on the header alone.
+The client puts selected fields in both the JSON body and the HTTP headers. A gateway can choose a destination without decoding the body, while the server can verify that both descriptions agree.
 
 | Header | Copies |
 |--------|--------|
@@ -82,14 +82,14 @@ Two rules keep this safe:
 
 ### Cancellation
 
-On HTTP there is no `notifications/cancelled`. Closing the response stream is the cancel.
+In this revision, the client cancels an ongoing HTTP exchange by closing its response stream. The separate stdio `notifications/cancelled` message isn't part of this path.
 
 - The server stops and sends nothing more for that request.
 - If a stream breaks by accident, the request is lost. The client re-issues it with a new id.
 
 ### No sessions
 
-Every request carries everything the server needs (Lesson 2). So any instance can answer any request.
+Any instance can process the next request when it has the same configuration and access to the same application data. The protocol details arrive on the request (Lesson 2).
 
 Long-lived change notifications use a separate `subscriptions/listen` request, whose response stream stays open. This lesson doesn't build it.
 
@@ -106,7 +106,7 @@ cd code
 python3 main.py
 ```
 
-The demo starts two server instances on random localhost ports and a client that round-robins between them. `python3 main.py --serve 8765` runs one server you can point other clients at.
+The example starts two servers on randomly assigned localhost ports. The client alternates between them so you can see what each instance needs. To run one server on a known port, use `python3 main.py --serve 8765`.
 
 ### Step 1: one POST, headers mirroring the body
 
@@ -173,7 +173,7 @@ Streaming: the server picks SSE for a long call and sends progress first
      response: counted to 3
 ```
 
-The client reads `data:` lines until a blank line ends each event.
+Read `data:` lines until the blank line that completes an SSE event. The final event carries the result for the original request.
 
 Everything on this stream belongs to this one request. The server never sends its own requests here. It uses `input_required` results instead (Lesson 8).
 
@@ -219,7 +219,7 @@ No sessions: 8 requests round-robin across two instances
   8/8 succeeded; instance-a handled 4, instance-b handled 4
 ```
 
-Neither instance knows the other exists. With the old session design, request 2 would have hit an instance that never saw the session and failed.
+Watch the second request go to a different instance. It can answer immediately because it has no connection-specific session to recover.
 
 ### Run the tests
 

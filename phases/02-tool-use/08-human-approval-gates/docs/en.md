@@ -1,6 +1,6 @@
 # Human Approval Gates
 
-> Decide, per call, whether a tool runs, waits for a person, or is refused. Write the rules from what the model actually does wrong, because small wrong actions are as real as big ones.
+> Check the actual tool arguments against an approval policy before a write can run.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,12 +16,9 @@
 
 ## The Problem
 
-Phase 3 · Lesson 8 built the machinery to pause a run and resume it after a human decides. It left the harder question open: **which calls should wait?**
+A customer asks for a full refund on an 80-unit order. Your policy sends refunds over 100 to a person and lets smaller ones run immediately. What happens if the model requests a refund of 1? The amount clears the threshold, even though it conflicts with what the customer asked for.
 
-- Ask for approval on everything, and people click "approve" without reading.
-- Ask for nothing, and the agent refunds whatever it likes.
-
-The usual first answer is "approve anything over 100". It sounds sensible. The live run in this lesson shows what it misses.
+Phase 3 · Lesson 8 showed how to pause and resume a run. Here we decide which calls deserve that pause. Asking on every lookup consumes a reviewer's attention. A useful approval request shows the action, the customer's request and enough facts for the reviewer to compare them.
 
 ## The Concept
 
@@ -37,7 +34,7 @@ The usual first answer is "approve anything over 100". It sounds sensible. The l
 
 Start from the tool's tier. Each argument rule can move the decision from run to approve, or to deny. It can never move it the other way.
 
-That makes the policy easy to reason about. Adding a rule can't open a hole.
+For example, a tool approved for routine use can still require a person when its recipient is unfamiliar. A later rule cannot downgrade an earlier denial.
 
 ### The approval card
 
@@ -51,7 +48,7 @@ APPROVAL NEEDED  refund  (id c3, expires 14:00)
   context    : order total 2400.0, item teapot, customer priya@example.com
 ```
 
-The card has four things: the user's own words, the exact arguments, why the call was escalated, and the facts needed to check it. Without the order total, "refund 2400" is impossible to judge.
+Read the request beside the exact proposed arguments. Then compare the amount with the order total and the stated reason for review. Those details let a person judge a particular refund without reconstructing the conversation.
 
 ## Build It
 
@@ -100,7 +97,7 @@ A waiting call returns this:
 {"status": "waiting_for_approval", "...": "...", "note": "Tell the user it is pending; don't call it again."}
 ```
 
-Without that note, a model tends to retry, or to tell the user the refund was done.
+Tell the model that a pending action still needs a decision. It can then report the wait accurately and avoid submitting a second request for the same refund.
 
 ### Step 4: A real model's calls, through the first policy
 
@@ -140,9 +137,9 @@ python3 main.py --live
 policy outcomes: {'run': 1, 'approve': 4, 'deny': 1}; effects that happened without a person: []
 ```
 
-Nothing wrong happened unsupervised. The cost is four approvals instead of two.
+On this set of calls, the revised policy caught both mistaken refunds before execution. It also sent four requests to a reviewer instead of two.
 
-That trade-off is the real decision behind every gate. Make it with data like this, not by guessing.
+Replay your own cases to estimate how many extra reviews a rule adds and which errors those reviews would have caught.
 
 ### Run the tests
 

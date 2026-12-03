@@ -1,6 +1,6 @@
 # Anatomy of a Coding Agent
 
-> A coding agent is the Phase 3 loop with a particular toolbox: look around, read, edit, run. What makes it trustworthy is the last part. "Done" means a test run passed after the last edit, checked by your code, not claimed by the model. Every coding agent you'll meet, from Claude Code to SWE-agent, has these six parts.
+> A coding agent can claim a fix only after its harness sees a passing test run against the latest edit.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,9 @@
 
 ## The Problem
 
-You ask an agent to fix a failing test. Here is what happens:
+You ask an agent to fix a failing test. It reads the file, changes a line and tells you the tests should pass. Before accepting the fix, look at the order of events. Did any test actually run? Was that before or after the change?
 
-1. It reads the file.
-2. It makes an edit.
-3. It says "Fixed! All tests should pass now."
-4. You merge it, and the tests don't pass.
-
-The agent either never ran them, or ran them before its final edit.
-
-"Should pass" is the most expensive phrase in coding agents. Models are fluent at describing success. What separates a coding agent from a code-flavoured chatbot is that it **checks**. And the harness, not the model, decides whether the check counts.
+Have the harness record edits and test results. Then a reader can distinguish a verified repair from a plausible explanation, even when the model's closing messages sound identical.
 
 ## The Concept
 
@@ -40,7 +33,7 @@ The agent either never ran them, or ran them before its final edit.
 | 5 | Permissions | Which actions need a human | `approve("edit", ...)` | 3, 9 |
 | 6 | Verification | Evidence the task is done | last test run after last edit passed | 4 |
 
-**The verification rule:** every edit invalidates earlier test results. A run is verified only if both are true:
+Every successful edit invalidates the last test result. To mark the run verified, the harness checks both conditions below.
 
 - the most recent `run_tests` came *after* the most recent successful edit
 - that run reported PASSED
@@ -52,7 +45,7 @@ cd code
 python3 main.py
 ```
 
-`make_repo()` writes a three-file repo to a temp directory. `stats.py` has a bug: `mean()` divides by `len(xs) - 1`.
+Start with the temporary three-file repository made by `make_repo()`. Its `mean()` in `stats.py` divides by `len(xs) - 1`. An arithmetic mean needs the number of values themselves as the divisor.
 
 ### Step 1: tools with a jail
 
@@ -64,7 +57,7 @@ def _path(self, rel):
     return p
 ```
 
-Each tool does one small thing:
+Follow the information that each tool gives back to the model.
 
 - `read_file` adds line numbers, so the model can talk about line 3.
 - `edit_file` replaces exactly one occurrence of `old` and refuses otherwise (Lesson 2 explains why).
@@ -77,9 +70,7 @@ if not self.approve("edit", f"{path}: {old!r} -> {new!r}"):
     return "error: the user declined this edit"
 ```
 
-The prompt *asks* the model to behave. The approval check *makes* it behave.
-
-A declined edit becomes an observation. The model can then try something else or explain.
+The prompt describes the editing policy. The approval check enforces it before writing. If the user declines the edit, the tool returns that decision as an observation so the model can choose a permitted next step or explain why it stopped.
 
 ### Step 3: the loop tracks verification
 
@@ -110,7 +101,7 @@ answer: Fixed mean(): it divided by len(xs) - 1. Tests pass.
 verified by a passing test run after the last edit: True · steps: 5
 ```
 
-The scripted model starts by running the tests. That reproduces the bug before touching any code. Good human engineers work the same way.
+Look at the first test run in the trace. It records the failing behavior before the scripted agent edits anything. The later run checks the repaired version against the same test.
 
 ### Run the tests
 
@@ -118,7 +109,7 @@ The scripted model starts by running the tests. That reproduces the bug before t
 python3 -m unittest -v
 ```
 
-Two tests guard the verification rule:
+Try to distinguish these cases by the agent's final message alone. Then compare the value of `verified` that the tests require.
 
 - The model edits, then declares victory without running tests. The answer says "Fixed it!" and `verified` is `False`.
 - The model edits the README after the tests passed. `verified` is also `False`.
@@ -132,7 +123,7 @@ Two tests guard the verification rule:
 | Permissions | permission modes, allow rules, hooks | asks before applying or running | runs inside a sandbox |
 | Verification | runs tests via Bash when told to; hooks can enforce it | optional lint/test after edits | task-specific test runs |
 
-The six parts are always there. What differs is how much of each the tool builds in, and how much it leaves to your prompt.
+To compare coding agents, locate each of the six parts in its harness. Pay particular attention to which constraints the code enforces and which rely on the model following instructions.
 
 ## Ship It
 

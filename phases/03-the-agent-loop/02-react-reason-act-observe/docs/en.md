@@ -1,6 +1,6 @@
 # ReAct: Reason, Act, Observe
 
-> Before native tool calling, agents were a prompt format and a parser. Build that once, and you'll understand what tool calling does for you.
+> With a text-only model, a prompt describes how to request a tool and a parser decides when your application should run it.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,23 +16,23 @@
 
 ## The Problem
 
-In Lesson 1, the loop depended on the API's `tool_calls` field. The model sent back a structured call, and your code ran it. That field is a fairly recent convenience.
+How would you run the Everest lookup if your endpoint returned only text? Lesson 1 read requests from a structured `tool_calls` field. Here you'll make the same decision by reading labeled lines.
 
-The original ReAct paper (2022) had nothing like it. It used plain text only. The prompt showed the model a format. The model then wrote `Action: lookup` and `Action Input: {...}` as ordinary words, and your code parsed them out of the reply.
+In the original ReAct paper (2022), the prompt demonstrated a format. This implementation asks the model for an `Action: lookup` line and a JSON object after `Action Input:`. Your code extracts the name and arguments.
 
-Why spend a lesson on an older method? Three reasons:
+You'll see this arrangement in a few places.
 
 - Some models and endpoints still have no tool calling.
 - Some frameworks (older LangChain agents, many tutorials) still use text ReAct.
 - Building it once shows you exactly what native tool calling does for you.
 
-The text version breaks in one very specific way, and it is worth understanding before we write any code. The model has seen thousands of `Action → Observation` examples in its training data. So after it writes an action, it just keeps going. It writes the observation too, from its imagination. Then it reasons from a result that no tool ever returned.
+A text model can continue past an action and write a plausible answer from the tool. If your loop accepts that line, the next turn starts with a result nobody checked.
 
 ## The Concept
 
 ### The format
 
-Here is the whole contract between the prompt and the model. The model writes some of these lines, and your code writes the rest.
+Read the example as a handoff. The application takes over when it has a complete action.
 
 ```text
 Thought: what you need to do next
@@ -51,13 +51,13 @@ Final Answer: the answer
 | `Observation:` | **your code** | The tool's real result |
 | `Final Answer:` | model | Ends the loop |
 
-The important row is `Observation:`. It is the only line that must come from your code. Everything in this lesson is about protecting that rule.
+Keep track of who wrote each line. Only your tool runner has seen the actual result, so it owns the `Observation:` entry.
 
 ### The stop sequence
 
-A stop sequence is a string you give to the API. As soon as the model writes it, generation stops.
+A stop sequence tells a supporting endpoint where to end generation when it encounters a particular string.
 
-With `stop=["\nObservation:"]`, the model's reply ends right after `Action Input`. It never gets the chance to write a made-up result. If you remember one thing from this lesson, make it this: the stop sequence is the single most important line in a text ReAct agent.
+Pass `stop=["\nObservation:"]` to end the reply before the model supplies a result under that label. The parser still checks the returned text because an endpoint may ignore the setting or a reply may use an unexpected format.
 
 ### Native tool calling versus text ReAct
 
@@ -69,11 +69,11 @@ With `stop=["\nObservation:"]`, the model's reply ends right after `Action Input
 | Works with any text model | Yes | Needs model and endpoint support |
 | Reasoning visible | Always (`Thought:`) | Optional (`content` next to the call) |
 
-Native tool calling wins on safety and convenience. Text ReAct wins on reach: it works with any model that can write text.
+Native calls give you typed message fields at the API boundary. A text endpoint can use labeled requests, provided your application checks what the model wrote before acting.
 
 ## Build It
 
-Run the demo first. It uses a scripted model, so the output is the same every time.
+Run the scripted comparison of two landmark heights. It makes the same requests each time.
 
 ```bash
 cd code
@@ -107,15 +107,15 @@ Final Answer: The Eiffel Tower (330 m) is about 3.5 times as tall as the Statue 
 stop: final_answer after 4 step(s); invented observations dropped: 0
 ```
 
-Every `Observation:` line above came from a tool, not from the model. Now let's see how the code makes sure of that.
+Follow the two height lookups into the calculator. Both numbers should have the same unit before the agent divides one by the other.
 
 ### Step 1: The prompt
 
-`system_prompt()` lists each tool with its docstring and then shows the exact format. The tool list is generated from the Python functions themselves. That means the prompt cannot drift out of date when you add or change a tool.
+`system_prompt()` gets tool names and descriptions from the registered Python functions. Adding a tool updates the list in the prompt on the next run. The prompt also shows how to format a request and a final answer.
 
 ### Step 2: The parser
 
-`parse()` finds the field labels with one regex and reads the text between them. It also copes with two common habits: JSON wrapped in a code fence, and tool names wrapped in backticks. Three rules matter most:
+`parse()` locates the labels with a regular expression and extracts the text between them. It accepts JSON surrounded by a code fence and names wrapped in backticks. It also enforces three boundaries.
 
 1. **Everything from a model-written `Observation:` onwards is discarded.** The step is flagged `invented_observation`. A final answer that was built on an invented result is ignored too.
 2. A reply with no `Action:` and no `Final Answer:` raises `ParseError`.
@@ -123,21 +123,21 @@ Every `Observation:` line above came from a tool, not from the model. Now let's 
 
 ### Step 3: The loop
 
-Each turn follows the same five moves: call the model with the stop sequence, parse the reply, run the tool, and add `Observation: <result>` to the history as a user message.
+Each turn requests a reply with the stop sequence, parses it, and checks for an answer. If there's an action, the runner executes it and appends `Observation: <result>` as a user message for the next turn.
 
-What if the parser fails? A `ParseError` does not crash anything. It becomes an observation: `Observation: error: no 'Action:' or 'Final Answer:' line found. Use the format exactly.` Then the loop continues. This is the same "errors are observations" rule from Lesson 1.
+If a reply has neither an action nor a final answer, the parser raises `ParseError`. The loop sends back `Observation: error: no 'Action:' or 'Final Answer:' line found. Use the format exactly.` The next turn can correct the format.
 
-One more detail: only the parsed part goes into the history, never the invented part. So a made-up observation cannot leak into the model's later reasoning.
+Save only the portion the parser accepted. Otherwise a discarded observation would reappear in the next prompt.
 
 ### Step 4: Run it against a real model
 
-Now for the honest part. Run the same question against a real local model:
+Try the same comparison with the local model.
 
 ```bash
 python3 main.py --live      # llama3.2 via Ollama, temperature 0
 ```
 
-At temperature 0, `llama3.2` never called `lookup`:
+In the recorded temperature-0 run, `llama3.2` skipped `lookup` throughout.
 
 ```text
 ...
@@ -155,14 +155,14 @@ Observation: error: ValueError: only numbers and + - * / are allowed
 stop: max_steps after 6 step(s)
 ```
 
-Two separate things went wrong in this one run:
+You can diagnose two problems from this trace.
 
 1. **It answered from memory, and mixed units.** 324 is the Eiffel Tower's height in *metres* (before a 2022 antenna added 6 m). 305 is the Statue of Liberty's height in *feet*. So the ratio of 1.06 means nothing. The `lookup` tool was available the whole time, and the model ignored it.
 2. **It got stuck.** It spent four steps switching between `round(1.062295)` (an error) and `1.062295` (just echoing the number) until `max_steps` ended the run. Lesson 12 uses this exact transcript as its real example of a stuck loop.
 
 ### Step 5: Measure the stop sequence
 
-Claims about a stop sequence are easy to make. Let's measure it instead. This runs the question 20 times with the stop sequence and 20 times without, at temperature 0.8:
+Try 20 runs per setting at temperature 0.8. Count invented observations separately from correct answers.
 
 ```bash
 python3 main.py --trials 20     # 20 runs each way at temperature 0.8
@@ -176,9 +176,9 @@ python3 main.py --trials 20     # 20 runs each way at temperature 0.8
 | Parse errors fed back | 15 | 8 |
 | Correct answer (~3.5×) | 1 | 1 |
 
-Read the first row. Without the stop sequence, **half of the runs** had the model write its own `Observation:`. The parser caught and dropped every one of them. That is the only reason those runs did not reason from invented numbers. With the stop sequence on, it never happened.
+The recorded batch had 10 invented observations in 20 runs without the stop sequence, and zero with it. The parser discarded all 10 before saving the transcript.
 
-Now read the last row. Accuracy was bad either way: 1 run in 20 was right. That is a limit of this 3B model, not of the format. It usually skipped `lookup` and computed from heights it remembered. So keep this in mind: a stop sequence prevents invented observations, but it cannot make a model use its tools well. (An earlier 10-run batch scored 0 out of 10 each way, so expect your numbers to vary.)
+Each setting produced one correct answer in 20 runs. The model often skipped the lookup. An earlier batch of 10 runs per setting got zero correct both ways. Treat these counts as records of particular trials. Preventing fabricated observations and choosing the right tool are separate skills.
 
 ### Run the tests
 
@@ -190,7 +190,7 @@ There are eleven tests. They cover the parser's action, final-answer, invented-o
 
 ## Use It
 
-You will meet text ReAct in several places:
+When you encounter a ReAct implementation, check how it represents the action and where the actual result enters the transcript.
 
 | Where you'll meet text ReAct | Notes |
 |------------------------------|-------|
@@ -199,11 +199,11 @@ You will meet text ReAct in several places:
 | Models without tool calling | Base models and some fine-tunes; the stop sequence is essential |
 | Native tool calling (OpenAI, Anthropic, Ollama) | The modern default; the API returns structured calls and ends the turn at the call |
 
-When native tool calling is available, prefer it. But keep this lesson's parser rules in mind anyway. Models still sometimes write a call as plain text (see Lesson 1, Step 5), and Lesson 5 shows how to rescue those calls.
+If the endpoint supports native tool calls, start there. A model can still put a request in the wrong field, as Lesson 1 showed. Lesson 5 covers how to recognize that case.
 
 ## Ship It
 
-`outputs/skill-react-agent.md` is a skill that builds or reviews a text ReAct agent. It covers the prompt format, the stop sequence, a parser that drops invented observations, and format errors returned as observations.
+Use `outputs/skill-react-agent.md` to review the prompt and parser together. Check that the stop sequence, discarded observations, and format-error feedback all agree with the format the prompt shows.
 
 ## Exercises
 

@@ -1,6 +1,6 @@
 # Claude Agent SDK
 
-> The Claude Agent SDK doesn't give you a loop to configure; it gives you a whole harness. Claude Code's loop, file tools, shell, context management and permission system run as a subprocess, and your program streams messages from it. Your job moves from writing the loop to deciding what the agent may do: allow rules, permission modes, hooks and a permission callback.
+> With the Claude Agent SDK, your program receives a stream from Claude Code and sets the permissions for the tools it can use.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_claude_agent_sdk.py` needs `claude-agent-sdk` and Claude Code)
@@ -16,29 +16,13 @@
 
 ## The Problem
 
-You want an agent that edits a repository: read files, change them, run commands.
+A repository agent needs to read the README, make an edit and sometimes run a shell command. Feeding it a filename is easy. Confining it to the right files, applying changes precisely, handling timeouts and preventing unintended side effects takes more work. Phase 10 builds those pieces.
 
-Phase 10 builds those tools from scratch, and there is a lot to get right:
-
-- path jails
-- unique-match edits
-- shell timeouts
-- context compaction for long sessions
-- above all, **permission to act**
-
-One bad `rm -rf` and the demo becomes an incident.
-
-The Claude Agent SDK takes the other route. It ships the same harness that runs Claude Code: built-in `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash` and more, plus sessions and compaction.
-
-You don't write the loop. What you must write is the policy:
-
-- Which tools run freely?
-- Which need a human?
-- Which commands are never allowed?
+Here Claude Code supplies the harness, including `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, sessions and context compaction. Decide which operations can proceed automatically, which need approval and which the runtime should always refuse.
 
 ## The Concept
 
-**A harness, not a loop library.** Your program calls `query(prompt, options)` and receives a stream of messages. The SDK starts the Claude Code CLI and talks to it over stdin/stdout. Tools run inside that process, in the working directory you pass as `cwd`.
+Start at `query(prompt, options)`. Your program reads the returned message stream. The SDK starts the Claude Code CLI as a subprocess and communicates over standard input and output. Its tools use the working directory you specify with `cwd`.
 
 The stream has four message types:
 
@@ -49,7 +33,7 @@ The stream has four message types:
 | `user` | After tools run | `tool_result` blocks, including denials |
 | `result` | Last | `success` or an error subtype, turn count, cost, session id |
 
-**Permissions are layered.** Every tool call goes through several checks before it runs. In this lesson's version, the checks run in this order:
+Trace a tool request through the local permission checks in order. An earlier decision can settle it before the callback runs.
 
 | Order | Layer | Example | Can do |
 |-------|-------|---------|--------|
@@ -59,9 +43,9 @@ The stream has four message types:
 | 4 | `permission_mode` | `acceptEdits`, `plan`, `bypassPermissions` | allow edits, allow nothing but reads, allow all |
 | 5 | `can_use_tool` callback | ask a human in your UI | allow or deny |
 
-The real SDK follows the same idea: hooks first, deny before allow, callback last. Its docs list the exact order for each version. It also warns (`CanUseToolShadowedWarning`) when a rule means your callback will never be asked.
+The real SDK also processes hooks first, gives deny rules precedence over allows, and consults the callback last. Check the ordering for your SDK version. A `CanUseToolShadowedWarning` means another rule has already decided a request you expected the callback to handle.
 
-**Custom tools are MCP tools.** `@tool` plus `create_sdk_mcp_server` runs an MCP server inside your Python process, with no subprocess. The agent sees each tool as `mcp__<server>__<tool>`. That full name is what you put in `allowed_tools`.
+Declare a tool with `@tool`, then register it using `create_sdk_mcp_server`. That MCP server lives in your Python process. In `allowed_tools` use the complete name the agent sees, `mcp__<server>__<tool>`.
 
 ## Build It
 
@@ -70,7 +54,7 @@ cd code
 python3 main.py
 ```
 
-The demo creates a temporary workspace with a `README.md` and a `build/` directory. Then it asks the agent to bump the version, count words and "clean build/ too".
+The temporary workspace contains a `README.md` and a `build/` directory. One request asks for a version edit, a word count and cleanup. These steps let you see several permission decisions in a single run.
 
 ### Step 1: built-in tools in a jail
 
@@ -82,7 +66,7 @@ def path(self, p):
     return full
 ```
 
-`Edit` refuses unless `old_string` matches exactly once. That is how Claude Code's `Edit` tool behaves, and Phase 10 · Lesson 2 explains why.
+Before replacing anything, `Edit` requires `old_string` to occur exactly once. A second match leaves the intended change ambiguous. Phase 10 · Lesson 2 explores this rule in more detail.
 
 ### Step 2: decide, layer by layer
 
@@ -95,7 +79,7 @@ def decide(options, name, args):
     # permission_mode, then can_use_tool, else deny
 ```
 
-The result also records *which layer decided*. Put that in your logs. "Denied by hook" and "denied by user" need different fixes.
+Log the deciding layer with the result. A hook denial sends you back to the policy, while a user's denial records a choice made during this run.
 
 ### Step 3: a custom tool
 
@@ -137,13 +121,11 @@ Read the run in four parts:
 - The custom tool was pre-approved.
 - The hook stopped the destructive command.
 
-The denial came back to the model as a tool result. So the model could explain itself instead of crashing.
+The runner returns the refusal as a tool result. The model can then explain which work it completed and which step the policy blocked.
 
 ### Step 5: resume a session
 
-Every run ends with a `session_id`. Pass it back as `Options(resume=sid)`, and the next query starts with the full earlier history.
-
-The real SDK stores sessions on disk under Claude Code's config directory. It also offers `fork_session` to branch from one.
+Take the final `session_id` and pass it as `Options(resume=sid)` to continue with the earlier conversation. Claude Code stores session data on disk under its config directory. Use `fork_session` when you need a separate continuation from that history.
 
 ### Step 6: the real SDK
 
@@ -168,7 +150,7 @@ hook on 'ls': {}
 options built: ClaudeAgentOptions ['Read', 'Glob', 'Grep', 'mcp__docs__word_count']
 ```
 
-Note the real hook's shape. A `PreToolUse` hook denies by returning `hookSpecificOutput` with `permissionDecision: "deny"` and a reason. An empty dict means "no opinion".
+Read the real hook's return value. `PreToolUse` returns `hookSpecificOutput` with `permissionDecision: "deny"` and a reason to block the action. An empty dictionary lets the remaining checks decide.
 
 ### Run the tests
 

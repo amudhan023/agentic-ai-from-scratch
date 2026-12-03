@@ -1,6 +1,6 @@
 # Failure Modes of Swarms
 
-> A group of agents can fail in ways no single agent does: passing a task around in a circle, doing the same work twice, multiplying itself until the bill arrives, spreading one invented fact into every report, declaring victory early, or waiting on each other forever. Each has a cheap guard, and none of the guards depend on the model behaving.
+> When agents work together, the runner needs to track who owns each task, where claims came from and when the work should stop.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,13 @@
 
 ## The Problem
 
-Every lesson in this phase added a way for agents to work together. Each one also added a way to fail together.
-
-A study of multi-agent traces (Cemri et al., 2025) found that failures cluster around three themes:
+A writer waits for review notes. A reviewer waits for a draft. Both agents are following their instructions, but the document never gets written. Cemri et al. (2025) studied multi-agent traces and grouped failures under three themes.
 
 1. Poor specification and system design.
 2. Misalignment between agents.
 3. Weak verification and termination.
 
-Many of these aren't about one agent being wrong. They're about the system around the agents: nobody owned the task, nobody checked the claim, nobody set a limit.
-
-Prompts don't fix system failures. "Don't delegate in circles" doesn't stop three agents who each sincerely believe the next one owns the task. The fixes are runtime rules, like the timeouts and limits any distributed system has.
+Look for a decision the runtime can enforce. A task can have one owner, a delegation can have a hop limit, and completion can require a passing check. Those rules still work when agents disagree about who should act next.
 
 ## The Concept
 
@@ -46,7 +42,7 @@ Earlier lessons showed more of the same family:
 - Conformity and correlated errors (Lesson 6)
 - Poison messages (Lesson 8)
 
-The principle is the same every time: put a rule in the runtime, not a hope in the prompt.
+Put the check where the system takes the action. For example, increment the hop count when dispatching, where every transfer has to pass through the same code.
 
 ## Build It
 
@@ -55,7 +51,7 @@ cd code
 python3 main.py
 ```
 
-Agents are scripted behaviours, so each failure is exact and repeatable. Each scenario runs twice: once with no guard, once with one guard.
+Each scenario runs the same scripted behavior twice. Compare the first trace with the guarded run to see which decision changed.
 
 ### Step 1: delegation loops
 
@@ -71,7 +67,7 @@ delegation loop
   guard used: {'max_hops': 4}
 ```
 
-The hop count travels with the task, so it works however many agents are involved. When it trips, the honest answer ("no agent claims this") goes back to someone who can fix the routing.
+The task carries its hop count from agent to agent. When it reaches the limit, the runner reports that no agent claimed the task, giving someone a concrete routing problem to fix.
 
 ### Step 2: duplicate work
 
@@ -82,9 +78,7 @@ duplicate work
   guard used: {'claim_tasks': True}
 ```
 
-Both workers read the same list and started at the top. Same effort, half the coverage.
-
-The fix is to claim a subtask before starting it, so every subtask has one owner:
+Both workers picked the first items in the same list. They spent the same effort but covered only half as much work. Require an atomic claim before a worker starts so no other worker can take that item.
 
 - Here the claim is a lock.
 - In a distributed system, use a lease with an expiry, so a crashed worker's claims are released.
@@ -98,9 +92,7 @@ runaway spawning
   guard used: {'budget': 20}
 ```
 
-Each agent made a locally reasonable decision: "this is big, I'll split it in two". Five levels later, one request cost 63 calls.
-
-A budget per request caps the damage. The runtime enforces it, and every sub-agent inherits it (Lesson 4). The run returns what it has and says it ran out.
+If each agent splits its job in two, five more levels turn one call into 63. Give the whole request one shared budget (Lesson 4). When it runs out, return the completed parts and identify what remains.
 
 ### Step 4: error cascades
 
@@ -125,9 +117,7 @@ Here is how it went wrong without the guard:
 1. The researcher invented a competitor's price.
 2. The analyst, reasonably trusting its colleague, built a pricing recommendation on it.
 
-In a single agent, that's one hallucination. In a pipeline, every later agent launders it into something that looks well supported.
-
-Requiring a source at each handoff stops it at the first boundary. The guard also stopped the dependent recommendation from existing at all.
+Each later report repeated the invented price. By the end the recommendation appeared to have several sources even though they all depended on one unsupported claim. The source check at the first handoff kept that claim and the dependent recommendation out of the result.
 
 ### Step 5: false completion
 
@@ -138,7 +128,7 @@ false completion
   guard used: {'verify_done': True}
 ```
 
-"Done" is a claim, like any other. The orchestrator checks it against acceptance criteria written before the work started (Phase 6 · Lesson 7).
+Check “done” against the acceptance criteria you agreed on before starting (Phase 6 · Lesson 7). The orchestrator has to verify the deliverable itself.
 
 ### Step 6: deadlock
 
@@ -149,9 +139,7 @@ deadlock
   guard used: {'wait_timeout': 0.2}
 ```
 
-The writer wanted notes before drafting. The reviewer wanted a draft before writing notes. Each wait is reasonable alone.
-
-A timeout with a sensible fallback (draft without notes) breaks the cycle. Better still, catch it at design time: Lesson 10's lint finds mutual dependencies.
+The writer and reviewer each need something the other hasn't produced. A timeout lets the writer make a first draft without notes. The role linter from Lesson 10 can catch that circular dependency earlier.
 
 ### Run the tests
 
@@ -170,7 +158,7 @@ python3 -m unittest -v
 | Acceptance checks | Tests, validators, a verifier agent with tools |
 | Timeouts | On every wait: tool calls, messages, human approvals |
 
-Trace everything (Phase 11). Most of these failures are obvious in a trace and invisible in the final answer.
+Keep the trace (Phase 11). The final answer might look reasonable even if the team tried the same job repeatedly or accepted an unsupported claim along the way.
 
 ## Ship It
 

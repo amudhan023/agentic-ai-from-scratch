@@ -1,6 +1,6 @@
 # Running Code in a Sandbox
 
-> An agent that runs code runs whatever the model wrote, and whatever a prompt injection convinced it to write. Contain it in layers: a throwaway directory, an allow-listed environment, a timeout that kills the whole process group, resource limits, capped output. Then be honest that this is only a guard. Isolation means a container or VM with no network and nothing mounted that you'd miss.
+> A temporary directory and process limits help with trusted local tests, while untrusted code needs an isolated environment with restricted files and network access.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; resource limits need macOS or Linux)
@@ -16,14 +16,7 @@
 
 ## The Problem
 
-Your coding agent runs the tests it just wrote. Four things can go wrong:
-
-1. One test has `while True:`.
-2. Another prints a 2 GB log.
-3. A third was suggested by a README the agent read, and it does `print(os.environ)`. That sends your `OPENAI_API_KEY` into the transcript, and on to wherever transcripts go.
-4. A fourth starts a background server and exits, leaving a process running on your laptop for days.
-
-`subprocess.run(code, timeout=10)` handles exactly one of these, and not fully (see Step 4).
+Running a generated test suite takes more than a time limit. A test might loop forever, print a 2 GB log, expose environment variables in the transcript, or leave a background server behind. A timeout on `subprocess.run` only addresses the wait, and a child that inherits an output pipe can complicate even that (Step 4).
 
 ## The Concept
 
@@ -39,7 +32,7 @@ Your coding agent runs the tests it just wrote. Four things can go wrong:
 | Uses the network (exfiltration, downloads) | **nothing** | `--network none` |
 | Escalates privileges | **nothing** | non-root user, `--cap-drop ALL`, `no-new-privileges` |
 
-The bottom three rows are why this is a *guard*, not a sandbox. It's what you run on your own trusted code. For untrusted code, which includes anything a model wrote after reading the internet, use the container.
+Read the last three rows before using the runner. A fresh working directory doesn't take away access to host files or the network. Use the local process guard for trusted code. Put untrusted code, including code generated from outside content, inside a restricted container or VM.
 
 ## Build It
 
@@ -58,9 +51,7 @@ def scrubbed_env(workdir, extra=None):
     env.update({"HOME": str(workdir), "TMPDIR": str(workdir), "PYTHONDONTWRITEBYTECODE": "1"})
 ```
 
-A deny-list (`del env["OPENAI_API_KEY"]`) fails the day someone adds `STRIPE_KEY`. An allow-list fails safe.
-
-`python -I` (isolated mode) also ignores `PYTHON*` variables and the user's site-packages.
+Start the child's environment from the short list `SAFE_ENV_KEYS`. A secret added to the parent later stays out unless someone explicitly adds its name. Python's `-I` flag also ignores `PYTHON*` environment variables and the user's site-packages.
 
 ### Step 2: own process group, limits in the child
 
@@ -69,8 +60,8 @@ proc = subprocess.Popen([sys.executable, "-I", "snippet.py"], cwd=workdir, env=s
                         start_new_session=True, preexec_fn=_apply_limits(limits, applied))
 ```
 
-- `start_new_session=True` puts the snippet and everything it spawns in a new process group.
-- `preexec_fn` sets `RLIMIT_CPU`, `RLIMIT_FSIZE` and `RLIMIT_AS` in the child, just before Python starts.
+- `start_new_session=True` starts the snippet in its own session and process group. Ordinary child processes inherit the group.
+- Before executing Python, `preexec_fn` tries to apply `RLIMIT_CPU`, `RLIMIT_FSIZE` and `RLIMIT_AS` in the child.
 
 ### Step 3: kill the group, cap and redact the output
 
@@ -116,7 +107,7 @@ leaves a child running (naive kill):
   child process still alive after timeout: False
 ```
 
-(Flood output trimmed here.) Things to notice:
+Compare each result with the resource the guard limits. The example shows only the beginning and end of the flood output.
 
 - **The secret is gone.** The parent process had `OPENAI_API_KEY`; the snippet saw `None`.
 - **The file limit shows up as an exception, not a kill.** Python ignores `SIGXFSZ`, so the oversized write fails with `OSError: File too large`. The agent gets a readable error.
@@ -131,7 +122,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,size=64m -v /path/to/
   --pids-limit 128 python:3.12-slim python snippet.py
 ```
 
-`main.py` builds this command but doesn't run it. The tests check that every flag is present. Each flag closes a row from the table above.
+The demo prints the container command. Its tests check that the expected flags are present without starting Docker. Read the flags against the threat table to see which resources would be restricted at runtime.
 
 ### Run the tests
 
@@ -150,7 +141,7 @@ python3 -m unittest -v
 | macOS `sandbox-exec`, Linux bubblewrap | OS sandbox profiles | What some local coding agents use for shell commands |
 | Hosted sandboxes (E2B, Modal, Daytona, provider code-execution tools) | VM or container per session | No infrastructure to run yourself |
 
-Claude Code and OpenAI's Codex CLI both offer sandboxed command execution on the developer's machine, built on OS sandboxing features. Check their docs for which platforms and which restrictions (filesystem writes, network) apply.
+Claude Code and OpenAI's Codex CLI also offer OS-level controls for local commands. Consult the documentation for the version and platform you use, especially the rules for filesystem writes and network access.
 
 ## Ship It
 

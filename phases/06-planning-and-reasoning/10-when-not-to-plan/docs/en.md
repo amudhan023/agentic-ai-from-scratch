@@ -1,6 +1,6 @@
 # When Not to Plan
 
-> Every technique in this phase costs calls, latency and code. Most requests need none of them. Route each task to the lightest approach that can do it, and write down why.
+> Choose a workflow by asking what tools the task needs and whether you can know the next step before seeing the last result.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,13 +16,13 @@
 
 ## The Problem
 
-After nine lessons on planning, decomposition, search, reflection and verification, it is tempting to put all of it in front of every request.
+A router decides how much work a request needs. Two requests going to the same assistant can call for very different workflows.
 
-Say a user asks "what's the difference between a list and a tuple?" The agent writes a plan, executes a one-step plan, and reflects on it. That is two or three model calls and several seconds, for an answer one call gives.
+“What's the difference between a list and a tuple?” needs no tools. Writing a plan and reviewing a one-step answer adds two or three calls to a question the model could answer directly in one.
 
-The opposite mistake is just as common. "Why is checkout slow since this morning?" can't be planned up front. The second step depends on what the first one finds. A fixed plan written before looking at any data is a guess with extra steps.
+Now consider “Why is checkout slow since this morning?” A check of database latency might send the investigation in a different direction from a check of recent deployments. The next useful action depends on what you find.
 
-Anthropic's guidance on building agents makes the same point. Start with the simplest thing that works, a single call or a fixed workflow. Add agentic loops only when the task needs them.
+Anthropic's guidance on building agents starts with a single call or a fixed workflow. Add a loop when the task needs decisions between steps.
 
 ## The Concept
 
@@ -47,7 +47,7 @@ Anthropic's guidance on building agents makes the same point. Start with the sim
 | ...and irreversible | ...plus validation and approval before running | 2 + a human |
 | ...and checkable | Verify results (Lesson 7) rather than adding reasoning | — |
 
-The order matters. "Path not known" wins over "irreversible". You can't approve a plan you can't write. An exploratory task with risky steps needs approval at those steps, inside the loop (Phase 2 · Lesson 8).
+Read the rules from top to bottom. If the path is unknown, you can't review the exact sequence at the start. You can still require approval before individual risky actions inside the exploratory loop (Phase 2 · Lesson 8).
 
 ## Build It
 
@@ -92,7 +92,7 @@ total, all 8 tasks                                              27            35
 total, the 6 tasks a fixed plan can do                          10            18           12
 ```
 
-The task properties are hand-labelled. The call counts assume every run goes as planned: no repairs, retries or replans. Those would add to every column.
+The example supplies hand-labelled properties for each task. Its counts assume that tools succeed on the first try. Repairs, retries and replans would add calls to the workflows that need them.
 
 What the table shows:
 
@@ -103,18 +103,18 @@ What the table shows:
 
 ### Step 1: `Task`
 
-It has five fields. The hard one is `path_known`: "could you write the steps down before seeing any result?"
+Read `path_known` as a practical question. Could you list the next actions before the first tool reports back? A release often permits that. An investigation often doesn't.
 
 - Releases, migrations and form-filling: yes.
 - Debugging, research and anything that starts with "why": usually no.
 
 ### Step 2: `route()`
 
-It has five rules in order. Each is one line and returns a reason. They are meant to be argued with. Your product may need a sixth, for example "latency budget under 2 seconds → direct answer or single tool call only".
+`route()` applies the first matching rule and returns its reason. These five rules encode choices for this example. A product with a strict two-second latency target might allow a narrower set of workflows.
 
 ### Step 3: `compare()`
 
-It gives calls per approach for one task, and `None` where the approach can't do the task. The last line of the output compares like with like: only the tasks every approach can do.
+`compare()` estimates calls for one task under each workflow. A `None` means the workflow can't handle that task. The last row compares only tasks all the approaches can complete.
 
 ### Step 4: Let a model label the tasks
 
@@ -126,7 +126,7 @@ python3 main.py --live
 
 The model labels each request's properties as JSON. The same rules then route it. The output marks where its route differs from the hand-labelled one.
 
-Ask which property it gets wrong most often. A router is only as good as its labels, and `path_known` is the hardest to judge from a request alone.
+Inspect disagreements one property at a time. If the labeler treats an investigation as a known sequence, the fixed rules may choose a plausible but unsuitable plan.
 
 ### Run the tests
 

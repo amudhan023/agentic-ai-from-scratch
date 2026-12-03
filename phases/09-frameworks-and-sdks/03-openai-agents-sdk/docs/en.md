@@ -1,6 +1,6 @@
 # OpenAI Agents SDK
 
-> The Agents SDK is a declarative agent plus a Runner that owns the loop. Its four ideas are function tools from type hints, handoffs that are really tools which switch the active agent, guardrails that can stop a run early, and typed final output. Rebuild them in 250 lines and the SDK reads like a config file.
+> The Agents SDK runner chooses the next turn while your agent definitions specify tools, handoffs, input checks and the shape of the final answer.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_openai_agents.py` needs `openai-agents`)
@@ -16,15 +16,9 @@
 
 ## The Problem
 
-A support bot starts as one agent with ten tools and a 2,000-word system prompt. The prompt covers billing, shipping, returns and "please don't do homework". As the prompt grows, the bot gets worse at everything.
+A support bot has ten tools and 2,000 words of instructions covering billing, shipping, returns and off-topic questions. Splitting that job raises three practical questions. How does triage pass a conversation to billing? Can you reject homework requests cheaply? What does the backend receive when billing finishes?
 
-So you split it into a triage agent and specialists. Now you need three things:
-
-1. A way to pass the conversation between agents.
-2. A cheap way to reject off-topic requests.
-3. A final answer your backend can parse, instead of free text.
-
-The Agents SDK packages exactly those needs. It is small enough to rebuild, and rebuilding is the best way to learn its defaults before they surprise you in production.
+Build a small runner around those questions. Then compare it with the SDK, especially the points where the real runner starts a model call or stops a run.
 
 ## The Concept
 
@@ -37,7 +31,7 @@ The Agents SDK packages exactly those needs. It is small enough to rebuild, and 
 | Input guardrail | A check on the user input that can trip a wire and abort the run | `homework_guardrail` |
 | `output_type` | A schema the final message must parse into | `Resolution` |
 
-**Handoffs vs agents-as-tools.** The difference is who stays in charge.
+Follow who answers the user. With a handoff the specialist takes over. With an agent exposed as a tool the specialist sends its result back to the caller.
 
 | | Handoff | Agent as a tool |
 |---|---------|-----------------|
@@ -45,7 +39,7 @@ The Agents SDK packages exactly those needs. It is small enough to rebuild, and 
 | What the caller gets back | Nothing; control moves | The specialist's answer, as a tool result |
 | Use it for | Routing ("you're talking to billing now") | Orchestration (Phase 8 · Orchestrator–worker) |
 
-**Run trace for the demo:**
+Follow this request from triage to the final answer.
 
 | Turn | Active agent | Model does | Runner does |
 |------|--------------|------------|-------------|
@@ -71,7 +65,7 @@ def function_tool(fn):
     return FunctionTool(fn.__name__, (fn.__doc__ or "").strip(), {...}, fn)
 ```
 
-Parameters with defaults become optional. The real SDK does the same through Pydantic, and it also reads per-argument descriptions from the docstring.
+Check the generated schema. Parameters with defaults are optional here. The SDK uses Pydantic for this step and can also read descriptions for individual arguments from the function's docstring.
 
 ### Step 2: handoffs are tools
 
@@ -82,7 +76,7 @@ for target in agent.handoffs:
         "description": f"Hand off to {target.name}. {target.handoff_description}", ...}})
 ```
 
-In the loop, a call to that tool doesn't run a function. It sets `current = target`. The next turn uses the new agent's instructions and tools, with the same message history.
+When the runner sees a transfer tool, it sets `current = target`. The conversation continues with the same history, but the next model call receives the target agent's instructions and tools.
 
 ### Step 3: guardrails, then the loop
 
@@ -93,13 +87,7 @@ for guard in agent.input_guardrails:
         raise InputGuardrailTripwireTriggered(guard.__name__, result.info)
 ```
 
-Our version checks before any model call.
-
-**The real SDK's default is different.** Input guardrails have `run_in_parallel=True`, so the first agent's model call starts at the same time.
-
-- When the input is fine, this saves latency.
-- When a guardrail trips, you may still have paid for a model call.
-- Set `run_in_parallel=False` when the check must happen first.
+In the local runner the input check finishes before a model call starts. The SDK defaults to `run_in_parallel=True`. The first agent can start while the guardrail checks the input, saving time when the request passes. A failed guardrail can therefore stop a run after a model call has already incurred a cost. Use `run_in_parallel=False` when the check must finish first.
 
 ### Step 4: typed output
 
@@ -109,7 +97,7 @@ def parse_output(agent, text):
     return agent.output_type(**{f.name: data[f.name] for f in dataclasses.fields(agent.output_type)})
 ```
 
-Bad JSON becomes a `ModelBehaviorError`. That is the SDK's name for "the model broke the contract".
+The runner raises `ModelBehaviorError` if it can't parse the final response as the declared output. The backend can then handle the failure before using the data.
 
 ### Step 5: run it
 
@@ -127,7 +115,7 @@ guardrail check:
 
 ### Step 6: the real SDK, offline
 
-`with_openai_agents.py` builds the same two agents on `openai-agents` 0.25.0. Each agent gets the SDK's own test double, `agents.testing.ScriptedModel`. No API key or network is needed.
+To compare this with the library, `with_openai_agents.py` runs both agents on `openai-agents` 0.25.0. It supplies each one with `agents.testing.ScriptedModel`, so you can reproduce the exchange offline without a key.
 
 Output from that run:
 
@@ -144,7 +132,7 @@ final_output: Resolution(action='refund_duplicate', amount=19.99, message="You w
 blocked: InputGuardrailTripwireTriggered: {'matched': ['essay']}
 ```
 
-Two things we hit while porting. Both are worth knowing:
+When using the real package, check the final result's envelope and the tracing configuration. Both affected this example.
 
 1. **Dataclass output types get wrapped.** With `output_type` set to a `@dataclass`, the SDK expected `{"response": {...}}`. It rejected our plain JSON with `ModelBehaviorError: Invalid JSON when parsing model output`. A Pydantic `BaseModel` is used as the schema directly, so we switched to that.
 2. **Tracing is on by default** and exports to OpenAI. Offline, call `set_tracing_disabled(True)` or configure your own trace processor.

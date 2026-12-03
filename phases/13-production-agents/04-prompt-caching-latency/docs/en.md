@@ -1,6 +1,6 @@
 # Prompt Caching & Latency
 
-> An agent sends nearly the same prompt on every step. Put what never changes first, what always changes last, and the provider can skip re-reading most of it.
+> Keep the beginning of repeated requests stable so the model provider can reuse the work of reading that part of the prompt.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,25 +16,25 @@
 
 ## The Problem
 
-Take an agent with a 1,500-token system prompt and 2,000 tokens of tool schemas. It sends both on every step. By step 8 the history adds a few thousand more tokens.
+Your agent sends 1,500 tokens of instructions and 2,000 tokens of tool descriptions at every step. By the eighth call, several thousand tokens of conversation have accumulated too.
 
-Most of each prompt is identical to the one before it. If nothing is reused, you pay for all of it, and wait for all of it to be processed, eight times.
+Look at two consecutive requests. The newest tool result might be just a few lines, but the provider receives the earlier instructions, schemas and messages all over again.
 
-Hosted providers offer **prompt caching** to fix this. If the start of your prompt matches one they processed recently, they reuse that work. They bill those tokens at a discount, and they start answering sooner.
+With prefix caching, the provider can reuse work it recently did on the matching beginning of a prompt. Depending on the provider, cached input can cost less and reduce the wait until the first output token.
 
-The catch is the word *start*. One changing value near the top makes every prompt new from that point on. A line like this in the system prompt is enough:
+A match starts at the beginning. A changing timestamp near the top can prevent reuse of the much longer block of instructions that follows it.
 
 ```text
 Current time: 10:03:41
 ```
 
-There is a second source of waiting too. The model asks for three independent lookups in one turn, and the loop runs them one after another.
+Waiting for the model is only part of the delay. If the next turn asks for three independent lookups, the loop can also waste time by waiting for each one to finish before starting the next.
 
 ## The Concept
 
 ### How prefix caching behaves
 
-Providers implement and price this differently, so check yours. The pattern is common to all of them:
+The simulator uses these rules to make reuse visible. Check your provider's own minimum lengths, expiry rules and billing units before estimating a saving.
 
 | Property | Typical behaviour | In the simulator |
 |----------|-------------------|------------------|
@@ -45,11 +45,11 @@ Providers implement and price this differently, so check yours. The pattern is c
 | Lifetime | Minutes, refreshed on use | Forever (the demo is short) |
 | Explicit or automatic | Some providers cache automatically; some need you to mark cache breakpoints | Automatic |
 
-The simulator's numbers are illustrative units. They show the *relative* effect of layout, not any provider's real prices.
+Treat its prices and timing constants as illustrative. Compare the three layouts within this simulation.
 
 ### Layout rules
 
-The rule of thumb: stable things first, changing things last.
+Arrange the blocks by how often they change. The system instructions and sorted tool definitions usually belong before recent messages and request-specific data.
 
 | Do | Don't |
 |----|-------|
@@ -60,7 +60,7 @@ The rule of thumb: stable things first, changing things last.
 
 ### Latency
 
-Caching is one lever among several. Here is what each one saves.
+Match the optimization to the time you want to reduce.
 
 | Lever | Saves |
 |-------|-------|
@@ -79,7 +79,7 @@ python3 main.py
 
 ### Step 1: a provider that caches prefixes
 
-The simulator walks the prompt block by block and finds the longest prefix it has seen before.
+The simulator hashes progressively longer prefixes in blocks of 128 tokens. It looks for the longest prefix cached on an earlier call.
 
 ```python
 for n in range(1, toks // BLOCK + 1):               # longest seen prefix, block by block
@@ -89,7 +89,7 @@ for n in range(1, toks // BLOCK + 1):               # longest seen prefix, block
         break
 ```
 
-The `break` is the whole story. The first block that differs ends the match, and everything after it is a miss.
+When a block differs, `break` stops the search. Every longer prefix includes that difference, even if the text near the end matches an earlier prompt.
 
 ### Step 2: three layouts of one prompt
 
@@ -99,7 +99,7 @@ The `break` is the whole story. The first block that differs ends the match, and
 "stable prefix":       [SYSTEM, tools_sorted, history, now]
 ```
 
-Each layout contains exactly the same text. Only the order differs. That makes the comparison fair.
+Each layout supplies the same kinds of content and the same tools. The timestamp and tool ordering let you see the effect of changing text early or late in the request.
 
 ### Output
 
@@ -114,12 +114,12 @@ PART 1: one 8-step agent run, three prompt layouts (simulated provider, illustra
   editing one early tool result at step 7 (e.g. redaction or compaction): cached 1,792 of 2,934 tokens; everything after the edit is a miss
 ```
 
-Same tokens, same agent. Moving one line gives about a third of the cost and half the waiting.
+Compare total prompt tokens with cached tokens, then look at cost and summed time to first token. In this simulation the stable layout costs about a third as much as putting the timestamp first, with about half the wait.
 
-- **Timestamp first:** 0% hit rate. The first line changes every call, so nothing ever matches.
-- **Unstable tool order:** 37%. It isn't zero only because some shuffles happen to repeat an earlier order. In a real plugin system the order can change on every deploy, or on every call.
-- **Stable prefix:** 82%. Only the history growth and the timestamp at the end are new.
-- **The edit at step 7** shows the same effect from the other side. Changing one early tool result leaves only the 1,792 tokens before it cached.
+- **Timestamp first.** The clock changes the first block every time, so no prefix matches.
+- **Unstable tool order.** The 37% hit rate includes the stable system instructions. Beyond those instructions, reuse depends on which tool definitions stay in the same positions.
+- **Stable prefix.** Keeping stable text first lets 82% of input tokens come from cache over the eight calls.
+- **Editing history.** On step seven, rewriting the first tool result leaves 1,792 earlier tokens cached. Blocks containing or following the edit have to be processed again.
 
 ```text
 PART 2: three independent tool calls the model asked for in one turn (real time)
@@ -129,9 +129,9 @@ PART 2: three independent tool calls the model asked for in one turn (real time)
   read-only result cache: first call 0.45s, repeat within TTL 0.01ms
 ```
 
-Part 2 is measured in real time, not simulated. Running independent calls in parallel costs the time of the slowest one instead of the sum.
+Part 2 times actual waits in the Python process. The three lookups are independent, so overlapping them brings elapsed time close to the slowest call plus scheduling overhead.
 
-A rule for the result cache: only cache results of read-only tools, and give the cache a TTL. Caching `refund` would be a bug.
+A tool-result cache answers a different question. Can you return a previous lookup result without making a fresh call? Use it for read-only results with a suitable time to live (TTL). A refund changes the outside world and must go through its own execution and idempotency checks.
 
 ### Run the tests
 
@@ -141,7 +141,7 @@ python3 -m unittest -v
 
 ## Use It
 
-Here is what to look up in each provider's docs.
+Use the provider documentation below to find its cache rules and the usage fields it returns.
 
 | Provider feature | What to check in their docs |
 |------------------|-----------------------------|
@@ -150,14 +150,14 @@ Here is what to look up in each provider's docs.
 | Google Gemini context caching | Implicit and explicit caching, storage pricing |
 | Self-hosted (vLLM) | Automatic prefix caching on the server |
 
-Whatever the provider, do two things:
+Once you have a real response, check whether the layout is producing the reuse you expected.
 
-1. Read the cached-token count from the usage field of each response.
-2. Track the hit rate per agent as a metric. A sudden drop means someone changed the prompt layout.
+1. Read the cached input-token count from each response's usage field.
+2. Track cached tokens as a share of input tokens per agent. If it falls, inspect changes to the prompt layout, request mix and cache lifetime.
 
 ## Ship It
 
-`outputs/skill-prompt-cache-audit.md` is a skill for auditing an agent's prompt assembly for cache-breakers and serial waits, using cached-token counts from real responses.
+Use `outputs/skill-prompt-cache-audit.md` while inspecting a real request. It connects prompt assembly and serial tool waits to cached-token counts and observed latency.
 
 ## Exercises
 

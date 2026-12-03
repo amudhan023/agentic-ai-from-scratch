@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Your agent dev environment
 **Time:** ~40 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - List your local models and check their capabilities.
 - Measure model load time, response time, and generation speed.
 - Make test runs more repeatable with `temperature: 0` and a fixed `seed`.
 - Detect when Ollama has silently dropped part of a long prompt.
 
-## Why this matters
+## The Problem
 
 Imagine you load `llama3.2`, send it a long document, and get a confident answer. The answer looks fine, but the model never saw the first half of the document. Ollama did not raise an error. Your agent may not know anything went wrong.
 
@@ -26,7 +26,7 @@ Local models have a few behaviors you should check before using them:
 
 This lesson builds a small client so you can see these details instead of guessing.
 
-## Understand Ollama's APIs
+## The Concept
 
 Ollama listens on port `11434` and provides two useful APIs:
 
@@ -72,7 +72,7 @@ Durations are in nanoseconds. You can calculate generation speed as `eval_count 
 
 Pay special attention to `prompt_eval_count`. It tells you how many prompt tokens the model actually processed. It can help you spot a prompt that was cut off.
 
-## Build it
+## Build It
 
 Run the example from the lesson's `code` folder:
 
@@ -147,14 +147,14 @@ The rough `characters / 4` estimate is not exact. Here it predicted 5,307 tokens
 python3 -m unittest -v test_main
 ```
 
-## Use these tools in a real project
+## Use It
 
 - **Modelfiles** let you save model settings. For example, `FROM llama3.2` with `PARAMETER num_ctx 16384`, followed by `ollama create`, creates a model configured with a larger context window.
 - **`OLLAMA_CONTEXT_LENGTH`** and **`OLLAMA_KEEP_ALIVE`** set server-wide defaults. **`OLLAMA_NUM_PARALLEL`** controls how many requests a model can handle at once. You will explore that in Phase 8.
 - **`ollama ps`** shows which models are loaded, how much memory they use, and their load state.
 - **LM Studio**, **llama.cpp server**, and **vLLM** also provide OpenAI-compatible APIs. The agent code in this course can use them without provider-specific changes.
 
-## Take it further
+## Ship It
 
 `outputs/skill-local-model-check.md` contains instructions for a coding agent to inspect your local models and choose one for a task. It also explains how to set `num_ctx`, `temperature`, `seed`, and `keep_alive`.
 
@@ -165,7 +165,7 @@ python3 -m unittest -v test_main
 3. **Medium.** Measure tokens per second for each chat model at context sizes 2048, 8192, and 32768. Does a larger context slow generation?
 4. **Hard.** Pull `qwen3` or another model that supports tools. Run the agent loop from Phase 3, Lesson 1 with it and with `llama3.2`. Which model writes tool calls as plain text instead of returning `tool_calls`?
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -175,7 +175,7 @@ python3 -m unittest -v test_main
 | Cold start | The first request, when the model needs to load into memory. |
 | `keep_alive` | How long Ollama keeps a model in memory after its last request. |
 
-## Further reading
+## Further Reading
 
 - [Ollama API reference](https://github.com/ollama/ollama/blob/main/docs/api.md)
 - [Ollama FAQ: context window, keep_alive, and parallel requests](https://github.com/ollama/ollama/blob/main/docs/faq.md)

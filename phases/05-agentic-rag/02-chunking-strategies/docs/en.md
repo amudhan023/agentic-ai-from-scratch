@@ -1,6 +1,6 @@
 # Chunking Strategies
 
-> Where you cut a document decides which facts can ever be found whole. Cut on meaning, not on character counts, and tell every chunk where it came from.
+> Try reading a chunk on its own. A hotel price is much easier to find when the chunk says which city it applies to.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-In Lesson 1, the answer to "who is the deputy?" came back as "Luis Fe". The retriever found the right chunk. The chunker had cut the name in half.
+The deputy in the handbook has a full name, yet Lesson 1 returned only “Luis Fe”. Look at the retrieved passage and you can see why. The chunk ended halfway through the surname.
 
-Chunking looks like plumbing. You split documents so they fit the embedding model, pick 500 tokens because the tutorial did, and move on. But every later step works on chunks, and three things go wrong:
+Your choice of chunk sets the unit of search. A length that fits the embedding model might still produce passages that are hard to use. Watch for three problems.
 
 - A fact split across two chunks can only be retrieved in halves.
 - A chunk that says "the nightly limit is 150 euros" with no mention of hotels may never match a question about hotels.
@@ -43,13 +43,13 @@ Chunking looks like plumbing. You split documents so they fit the embedding mode
 | **Facts intact** | Is each needed fact fully inside at least one chunk? If not, no retriever can find it whole. |
 | **Top-1 has fact** | Does the best-ranked chunk for each question contain the whole fact? |
 
-The first measures the chunker alone. The second measures the chunker and retrieval together. A chunker can keep every fact intact and still lose on the second, if its chunks are noisy or missing context.
+Check the intact-fact count first. It tells you whether any chunk could have answered the question. Then check the top result. A fact can survive the split and still be hard to find if its chunk covers several topics or has lost its heading.
 
 ### Put the context in the chunk
 
-Take a section under "### Hotels / #### Most cities". It may say only "The nightly limit is 150 euros, including breakfast." The words *hotel* and *city* are in the headings, not in the text.
+Suppose a chunk reads “The nightly limit is 150 euros, including breakfast.” In the handbook, the headings above it say “Hotels” and “Most cities”. Searching the isolated sentence for a hotel limit loses both clues.
 
-Prefixing the heading path puts them back. Anthropic's Contextual Retrieval goes further: a model writes a short context sentence for every chunk. The heading path is the free version of the same idea.
+Put the heading path before the sentence when you index it. Anthropic's Contextual Retrieval uses a model to write a short description for each chunk. With well-structured Markdown, you can recover some of that context directly from the headings.
 
 ## Build It
 
@@ -74,7 +74,7 @@ the Paris chunk, as each chunker cuts it:
   sections+path   'Travel > Hotels > Capital cities: In London, Paris and Zurich the nightly limit is 220 euros. Book through the travel portal so the rate is applied.'
 ```
 
-The setup is seven questions over one Markdown handbook, 120-character chunks, and offline hashed embeddings. Here is what the table says:
+Here you ask seven questions about one Markdown handbook. The fixed windows use 120 characters, and the offline retriever uses hashed embeddings. Read the intact-fact and top-1 columns separately.
 
 - **Fixed** cut two facts in half (5/7 intact) and found the whole fact for only 3 questions.
 - **Fixed + overlap** keeps every fact intact somewhere. But the extra half-chunks compete with the good ones, so top-1 is 4/7. Overlap helps the first number more than the second.
@@ -85,13 +85,13 @@ The bottom half prints the first chunk that mentions Paris under each chunker. R
 
 ### Step 1: `fixed()`
 
-It takes `text[i:i+size]` with a step of `size - overlap`. With no overlap, joining the chunks gives back the document exactly (a test checks this). Nothing is lost, only cut.
+`fixed()` takes `text[i:i+size]` and advances by `size - overlap`. With zero overlap you can join the pieces to recover the exact document. The problem is where each piece ends.
 
 ### Step 2: `sentences()`
 
 It splits on sentence ends and line breaks, then packs the pieces into chunks of up to `size`. A single sentence longer than `size` stays whole rather than being cut.
 
-For production text with abbreviations ("e.g.", "Dr."), use a real sentence splitter.
+Real text includes abbreviations such as “Dr.” and “e.g.”. A period there can be part of a sentence, so use a sentence splitter that handles your documents' conventions.
 
 ### Step 3: `sections()`
 
@@ -117,7 +117,7 @@ export AGENT_EMBED_MODEL=nomic-embed-text
 python3 main.py --live
 ```
 
-"Facts intact" doesn't depend on the embedder. "Top-1" does. The question to answer: does a neural embedder close the gap between sections and sections + path, or does the heading path still help?
+Changing the embedder leaves the chunks alone. Look at the top-1 column to see whether a neural embedder can find the right section without the heading path.
 
 ### Run the tests
 
@@ -145,7 +145,7 @@ There are eight tests:
 | Unstructured, Docling | Parse PDFs and Office files into elements (titles, tables, lists) before chunking |
 | Anthropic Contextual Retrieval | A model writes a context sentence for each chunk before embedding |
 
-Parse structure first, chunk second. A PDF flattened to plain text has already lost the headings this lesson relies on.
+Keep headings when you extract a PDF. Once the text has been flattened, a heading-aware splitter has little structure left to work with.
 
 ## Ship It
 

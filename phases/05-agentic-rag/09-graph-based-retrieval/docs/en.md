@@ -1,6 +1,6 @@
 # Graph-Based Retrieval
 
-> When the answer is a chain (this service depends on that one, which that team owns, which that person leads), store the links and walk them. Similarity search finds documents that look like the question; a graph finds the documents connected to it.
+> Store the connections between services, teams and people so a search can follow a chain of facts across documents.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,25 +16,25 @@
 
 ## The Problem
 
-"Who should I page if a checkout dependency breaks?" The answer is spread over six sentences in the documentation:
+The checkout service is failing and you need to page the owner of a dependency. No single sentence gives you the whole answer. Follow the links in these six statements.
 
 ```
 checkout service --depends_on--> inventory service    inventory service <--owns-- warehouse team <--leads-- Mina Shah
 checkout service --depends_on--> fraud service        fraud service     <--owns-- risk team      <--leads-- Tom Berg
 ```
 
-None of those six sentences looks like the question. "Mina Shah leads the warehouse team" shares no words with "page if a checkout dependency breaks".
+A sentence about Mina Shah leading the warehouse team looks unrelated to a query about checkout. It becomes relevant once you know which service checkout needs and which team owns that service.
 
 - **Vector search** finds the first hop (the sentences that mention checkout) and stops.
 - **Lesson 5's decomposition** can chain searches, but it costs one model call per hop, and only works if the model plans the right steps.
 
-Many organisational and technical questions have this shape: ownership, dependencies, reporting lines, which policy applies to which product. Their answers are paths. Graphs store paths.
+You can use the same approach for reporting lines and product policies. Represent each entity as a node and each relationship as an edge. Retrieving the answer then means finding a path between nodes.
 
 ## The Concept
 
 ### Text to triples
 
-A **triple** is one fact in the form (subject, relation, object).
+Write each fact as three pieces, called a **triple**. The subject and object are the entities, and the relation tells you how they connect.
 
 | Sentence | Triple |
 |----------|--------|
@@ -43,9 +43,9 @@ A **triple** is one fact in the form (subject, relation, object).
 | The checkout service depends on the fraud service. | (checkout service, depends_on, fraud service) |
 | The payments team meets on Tuesdays. | *(nothing: no pattern for it)* |
 
-Here, extraction is a list of regular expressions. In practice a model does it, with a schema of allowed relations (Phase 1 · Lesson 6).
+The example recognizes a few sentence patterns with regular expressions. A model can also extract triples if you give it the allowed relationships as a schema (Phase 1 · Lesson 6).
 
-Either way, extraction **loses information**. Anything that doesn't fit a relation is gone from the graph. Keep the source sentence id on every triple, so you can get back to the text.
+Save the source sentence ID with each triple. A graph of ownership and dependencies can't express a meeting day unless its schema includes that relation. The original sentence still holds that detail.
 
 ### Graph retrieval
 
@@ -55,7 +55,7 @@ Either way, extraction **loses information**. Anything that doesn't fit a relati
 
 ### Hops cost context
 
-Each hop adds every neighbour of every node reached so far. In a real graph, popular nodes (a shared library, a large team) have hundreds of edges. Three hops can then reach most of the graph.
+A hop follows one edge. A team with hundreds of connections can bring hundreds of facts into the next search step. Even a small hop limit can fill the reader's context.
 
 Two ways to keep this manageable:
 
@@ -97,7 +97,7 @@ Q (3 hops): Who should I page if a checkout dependency breaks?
   graph 3 hops  facts on path 6/6   context 12 lines
 ```
 
-"Facts on path" counts how many of the facts the answer needs are in the context. A fact counts when both of its entities appear on one line.
+In the output, “facts on path” is a coverage check. It counts a needed fact when both of its entities occur on one line. That's an inexpensive proxy for whether the reader can reconstruct the answer.
 
 Read across each block:
 
@@ -115,7 +115,7 @@ Read across each block:
 
 It matches node names in the question, or a node's first word ("mina" finds `mina shah`).
 
-Real entity linking also handles aliases, abbreviations and typos. It is often the weakest step in graph RAG. A question that links to no entity retrieves nothing.
+Users may shorten a service name, misspell it or use an alias. If linking misses the starting node, expanding the graph can't recover it. Inspect this step before increasing the hop limit.
 
 ### Step 3: `neighbourhood()`
 
@@ -124,7 +124,7 @@ It works breadth-first. Each hop:
 1. Collects all triples touching the current frontier.
 2. Moves the frontier to their other ends.
 
-Triples are deduplicated, and each node is visited once.
+Keep a set of visited nodes and a set of collected triples. A second route to the same team should neither repeat its facts nor expand that team again.
 
 ### Step 4: Ask a real model
 

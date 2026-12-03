@@ -1,6 +1,6 @@
 # Naive RAG and Where It Breaks
 
-> Chunk, embed, retrieve, stuff, answer: five steps, one screen of code. Then ask it six questions and watch five of them fail, each for a different reason.
+> A citation tells you which chunk the reader used. Check that chunk to see whether it could actually answer the question.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,19 +16,19 @@
 
 ## The Problem
 
-A model doesn't know your company's refund policy, your on-call rota, or last month's travel rules. Retrieval-augmented generation (RAG) fixes that in three moves:
+Someone asks how many days of paid leave they get. The answer lives in your company handbook. Retrieval-augmented generation (RAG) gives a model access to that handbook in three steps (Lewis et al., 2020).
 
 1. Find the relevant text.
 2. Put it in the prompt.
-3. Let the model answer from it (Lewis et al., 2020).
+3. Ask the model to answer from those passages and cite its source.
 
-It is the most common way to connect an agent to private knowledge.
+You can use the same approach with private documents such as refund policies, on-call schedules and travel rules.
 
-The basic version takes an afternoon, and it demos well. You ask "how many days of leave do I get?", it finds the leave policy, and it answers correctly with a citation.
+The leave question works because one passage contains the whole answer. Now try a refund question when two versions of the policy are still online.
 
-Then real users ask real questions. It starts giving confident answers from last year's policy, half a name, or a document about something else entirely.
+Both versions mention returns. The earlier one can match the question more closely, even if its deadline has expired.
 
-The fix is not "a better model". Each failure has a specific cause, and you can't fix a cause you haven't seen. So this lesson builds the naive pipeline and breaks it on purpose.
+Run the same pipeline on six questions. For each wrong answer, look first at what the search returned and then at what the reader did with it.
 
 ## The Concept
 
@@ -49,7 +49,7 @@ The fix is not "a better model". Each failure has a specific cause, and you can'
 | **Retrieval failure** | The right text never reached the model | The `retrieved` list: the right document is missing |
 | **Reading failure** | The right text was there, the answer is still wrong | The prompt: conflicting, cut or noisy context |
 
-Always log what was retrieved. Without it, every wrong answer looks like "the model got it wrong". Then you tune the prompt when the problem is the chunker.
+Keep the retrieved chunks alongside the answer. If the answer ends halfway through someone's name, reading the source chunk tells you whether to change the splitting rule or look more closely at the reader.
 
 ### The map of Phase 5
 
@@ -107,9 +107,9 @@ python3 main.py
 
 ![The five naive RAG steps with the failure each can cause, grouped into retrieval failures and reading failures, and the result of the six test questions: one correct](assets/naive-rag.svg)
 
-The offline reader is `extractive_reader()`. It returns the context sentence that shares the most words with the question. It is a crude stand-in for a model, but it has the property that matters: like a naive pipeline, it always answers from whatever it was given.
+In offline mode, `extractive_reader()` picks a sentence by counting words it shares with the question. It always picks one when it has text to read. That lets you trace a wrong answer all the way back to the evidence it saw.
 
-Read each failure:
+Compare the citations with the retrieved IDs in each example.
 
 - **Outdated doc.** Both refund policies were retrieved. The 2024 one, marked "superseded", ranked first and won. Retrieval was fine; the context contradicted itself.
 - **Split across chunks.** The right chunk was retrieved, and it ends with "Luis Fe". The rest of the name is in the next chunk, which wasn't retrieved.
@@ -129,13 +129,13 @@ It does three things:
 2. Scores every chunk by dot product (the vectors are normalised).
 3. Returns the top `k` with their scores.
 
-Chunk vectors are computed once and cached on the chunk.
+The index stores the vector on each chunk. You only need to embed the new question when you search again.
 
 ### Step 3: `prompt()`
 
 Every chunk is labelled with its id. The model is told to answer only from the context and to cite ids.
 
-Citations are what make the failures above debuggable: you can see which chunk an answer came from.
+Follow the citation to inspect the passage that supplied the answer. In the refund example, it points straight to the older policy.
 
 ### Step 4: `run_case()`
 
@@ -144,7 +144,7 @@ It checks two things separately:
 1. Was the right document in the top-k? (**retrieval**)
 2. Does the answer contain the expected string? (**answer**)
 
-The outdated and split cases have retrieval `True` and answer `False`, so they are reading failures. Multi-hop and vocabulary are retrieval failures.
+A document-level hit can hide a missing passage. In the split-name case, retrieval found the right document but left part of the name behind. For the refund question, the reader had both policies and chose the old one. The multi-hop and vocabulary cases missed a required document altogether.
 
 ### Step 5: Run it with real models
 
@@ -183,7 +183,7 @@ There are ten tests:
 | OpenAI | File search tool over a vector store |
 | Anthropic | Contextual Retrieval write-up; Citations in the Messages API |
 
-All of them are this pipeline with better defaults. The failures in this lesson still happen with them. Only the frequency changes.
+These tools handle parts of the pipeline for you. Log their retrieved passages as well as their answers so you can investigate the same failure cases in an application.
 
 ## Ship It
 

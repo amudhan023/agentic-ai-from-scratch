@@ -1,6 +1,6 @@
 # Tools, Resources & Prompts
 
-> A server offers three kinds of thing, and the difference is who decides when they're used. The model calls tools. The application attaches resources. The user picks prompts. Put a capability in the wrong bucket and either the model can't reach it or it reaches things it shouldn't.
+> A model can call a tool, an application can attach a resource, and a user can choose a prompt from a menu.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,12 +16,12 @@
 
 ## The Problem
 
-Lesson 3's server had only tools. Everything a model could get from it, it had to ask for with a tool call. That is wrong for two kinds of content:
+An assistant has a handbook open and a user has selected “summarize this policy”. Making the model discover both the page and the workflow through tool calls adds work. Consider the two kinds of context the host already has.
 
 - **Context the application already knows it needs.** An IDE knows which file is open. A support app knows which ticket the agent is working on. Making the model call `read_file` first costs a turn, and it might not happen at all. The application should just attach the content.
 - **Workflows the user starts on purpose.** "Summarize this policy for new joiners" or "check this expense" are tasks someone runs by name, with arguments, the same way every time. Hiding them in a tool means the model has to guess when to use them.
 
-There is also a safety side. Anything exposed as a tool is something the model can call whenever it decides to, including after reading a prompt injection (Phase 12 · Lesson 2). Data a model never needs to fetch on its own shouldn't be a tool.
+Exposing a capability as a tool gives the model a way to request it. When the user or application already controls the choice, that capability can stay outside the model's tool list (Phase 12 · Lesson 2).
 
 ## The Concept
 
@@ -49,11 +49,11 @@ There is also a safety side. Anything exposed as a tool is something the model c
 
 ### Links between them
 
-A tool result can contain `resource_link` blocks that point at resources. The model gets a short answer plus pointers. Then the host (or the model, with another call) reads only what it needs (Phase 2 · Lesson 9).
+A `resource_link` names a resource without returning its full contents. A handbook search can give a short list of matches, then the host can fetch the chosen page only when it's needed (Phase 2 · Lesson 9).
 
 ### Caching
 
-List and read results carry two fields:
+Before caching a list or a read, check both fields on the result.
 
 - `ttlMs`: how long a client may reuse the result.
 - `cacheScope`: `public` means the same for every user. `private` means this user's data, so don't share it across users.
@@ -65,7 +65,7 @@ cd code
 python3 main.py
 ```
 
-The handbook server runs in-process (`server.handle(method, params)`). The transport is Lesson 2's, and it adds nothing new here.
+Here the client calls `server.handle(method, params)` in the same process. You can concentrate on which method is used for each primitive. Lesson 2 covers transporting those methods between processes.
 
 ### Step 1: list and read resources
 
@@ -131,7 +131,7 @@ The flow, from the user's side:
 3. It calls `prompts/get`.
 4. It appends the returned messages to the conversation.
 
-The prompt embeds the policy text itself, so the model has the context without a tool call. Missing required arguments give -32602, and the error lists which ones.
+The returned messages already contain the policy. The model can summarize it without a tool lookup. If the caller leaves out a required argument, error -32602 identifies the missing field.
 
 ### Step 4: tools that point at resources
 
@@ -147,7 +147,7 @@ links = [{"type": "resource_link", "uri": u, "name": ..., "title": t, "mimeType"
 return {"content": [{"type": "text", "text": f"{len(links)} page(s) match."}, *links], "isError": False}
 ```
 
-The search result stays small. Reading a linked page is a separate `resources/read`. The host can do it directly, or show it to the user.
+Search returns a link to the expense policy even if the policy is many paragraphs long. A separate `resources/read` fetches its contents if the host or user selects it.
 
 ### Step 5: cache by `ttlMs`
 
@@ -161,7 +161,7 @@ Caching by ttlMs (page ttlMs=60000, list ttlMs=300000)
   t=362s resources/list  miss (sent to server)
 ```
 
-The client stores each result with an expiry of `now + ttlMs`. The page read is `cacheScope: "private"`, so a host serving several users keys it per user. The lists are `public`.
+Compare the second read with the read at 61 seconds. The page has a shorter lifetime than the list, so the page needs fetching sooner. The page's private cache entry also belongs to one user.
 
 ### Run the tests
 
@@ -178,7 +178,7 @@ python3 -m unittest -v
 | An approval dialog before an action runs | Tool call |
 | A model asking for a page it found in search results | `resource_link` followed by a read |
 
-Host support varies. Tools are universal. Resources and prompts are supported less often. If your server's main value is a resource, also offer a read-only tool that returns it. Then hosts that only support tools can still reach it.
+Check which primitives your target hosts expose. If a tools-only host needs the same data, consider a narrowly scoped read-only tool and keep the underlying resource's access checks in place.
 
 ## Ship It
 

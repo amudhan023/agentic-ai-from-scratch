@@ -1,6 +1,6 @@
 # Model Selection for Agent Work
 
-> Don't pick a model from a leaderboard. Screen out the ones that can't do the job, score the rest on tasks shaped like yours, and make the weights a decision you write down.
+> Choose a model by checking your requirements first and then measuring the tasks your agent actually performs.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,9 @@
 
 ## The Problem
 
-Benchmarks rank models on general tasks. Your agent doesn't do general tasks. It does *your* tool calls, on *your* schemas, under *your* latency and budget.
+Ask a model for the weather in Pune and Oslo. It may call the right weather tool for Pune, read the result, then answer as though the task were finished. A benchmark that checks only the first call would give it full marks.
 
-So a model can top a leaderboard and still be unable to make a second tool call in a row. And a small local model might be all you need for routing, yet far too weak for planning.
-
-Model choice is also the most expensive decision to change late. Prompts, schemas and evals all get tuned to one model's quirks. It deserves a small, repeatable process instead of a guess.
+The same model could still suit an agent that routes requests with a single call. To decide, describe the job before testing candidates. How much context must fit? How long can a user wait? Which calls must the agent make in sequence? Record those constraints early, before tuning prompts and schemas for one model.
 
 ## The Concept
 
@@ -32,7 +30,7 @@ Model choice is also the most expensive decision to change late. Prompts, schema
 | Score | How well, on tasks like ours? | Tool calls 3/3, multi-step 0/3, JSON 3/3, formatting 3/3 |
 | Weigh | What matters most here? | Multi-step 30%, tool calls 30%, JSON 20%, formatting 20% |
 
-A failed requirement is final. No score makes up for a model that can't call tools, can't fit your prompt, or costs ten times your budget.
+Apply the screen before averaging scores. An agent that requires a second tool call can't use a model without tool support, however well that model formats JSON.
 
 ### Probes shaped like agent work
 
@@ -83,7 +81,7 @@ A screened-out model still appears at the bottom of the ranking, *with its reaso
 
 ### Step 2: `rank`
 
-This is a weighted average of measured scores, with the weights normalised. A missing score counts as zero. If you didn't measure it, you don't get credit for it.
+Give each measured skill a weight that reflects how often or how critically the agent uses it. `rank` divides by the total weight, so weights of 3 and 1 have the same effect as 75 and 25. A missing score contributes zero.
 
 ### Step 3: Probe every installed model
 
@@ -111,11 +109,11 @@ Three things to notice:
 
 ### Step 4: The probe set that was too easy
 
-The first version of this lesson had no multi-step probe. llama3.2 scored **1.0: perfect on everything**. But Phase 3 had already shown this model failing real agent tasks most of the time. A perfect score meant the probes were too easy. It did not mean the model was good.
+The first set asked llama3.2 to make single calls, extract JSON and format replies. It scored 1.0. Yet Phase 3 had seen the same model stop before finishing multi-step tasks. The suite never gave it a chance to make that particular mistake.
 
 Adding the one probe that matched the real workload (three multi-step cases) dropped its total from 1.0 to 0.7. It also exposed exactly the weakness that matters.
 
-When every candidate aces your probes, add harder ones. Copy them from real transcripts, especially the ones where things went wrong.
+If scores bunch up at the top, look for a task in your transcripts that the suite hasn't captured. A difficult case earns its place when its outcome would change your model choice.
 
 ### Run the tests
 

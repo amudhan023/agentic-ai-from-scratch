@@ -1,6 +1,6 @@
 # Pydantic AI Typed Agents
 
-> Pydantic AI treats an agent like a typed function: dependencies go in, a validated object comes out, and anything in between that fails validation goes back to the model as an error it can fix. The final answer is itself a tool call, `final_result`, so the same validate-and-retry machinery covers tools and output.
+> A typed refund agent checks both the shape of an answer and whether the refund makes sense for the order.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_pydantic_ai.py` needs `pydantic-ai-slim`)
@@ -16,17 +16,9 @@
 
 ## The Problem
 
-Your refund agent returns JSON that your backend parses. Most of the time it's fine. But sometimes:
+A refund of $120 can be perfectly valid JSON and still be wrong for a $79 order. Other mistakes show up earlier, such as a missing field or a string where the backend expects a number. The agent needs to distinguish these cases before the result reaches the backend.
 
-- the amount is a string
-- a field is missing
-- once, it refunded $120 on a $79 order
-
-Your code either crashes on the bad JSON or, worse, accepts it.
-
-Validation alone isn't enough. A crash or a silent rejection fixes nothing. You want every violation to go back to the model as a precise message. That covers type errors, missing fields and business rules. You also want a limit on how many times the model may try.
-
-That is the core of Pydantic AI.
+Return specific validation errors to the model so it can correct the answer. Limit retries so an impossible request can't keep the runner busy indefinitely.
 
 ## The Concept
 
@@ -44,7 +36,7 @@ That is the core of Pydantic AI.
 
 ### The retry loop for output
 
-Every reply from the model falls into one of four cases:
+Follow one response through the runner. Its next action depends on what the model supplied and which checks pass.
 
 | Model sends | Check | Result |
 |-------------|-------|--------|
@@ -71,7 +63,7 @@ def get_order(ctx: RunContext[Deps], order_id: str) -> dict:
     return ctx.deps.orders[order_id]
 ```
 
-`ctx` is skipped when the tool's schema is built. The model only sees `order_id`.
+The schema builder skips `ctx`. Only `order_id` is exposed to the model. The application supplies the services used to look up that order.
 
 - In tests, `deps` is a dict.
 - In production, it's your database client.
@@ -86,13 +78,13 @@ def get_order(ctx: RunContext[Deps], order_id: str) -> dict:
 - `ge` / `le` constraints
 - unexpected fields
 
-It reports all errors at once:
+Collect the field errors before returning them. For example, the same reply might omit one field and use the wrong type for another.
 
 ```text
 4 validation error(s) for RefundDecision: order_id: Input should be a valid string, got 7; refund: Input should be a valid boolean, got 'yes'; amount: Field required; unexpected fields: ['extra']
 ```
 
-One message with every problem saves retries. Fixing one field per round costs one model call per field.
+With both errors in one message, the model can fix them in one turn. Reporting them one at a time can cost an extra call per field.
 
 ### Step 3: output is a tool
 
@@ -102,7 +94,7 @@ schemas.append({"type": "function", "function": {
     "parameters": schema_for(self.output_type)}})
 ```
 
-Calling `final_result` is how the model says "I'm done". Its arguments go through `validate()`, and then through each output validator.
+A `final_result` call proposes the final answer. Before returning it, the runner passes the arguments through `validate()`, then applies the output validators to the resulting object.
 
 ### Step 4: bounded retries
 
@@ -113,7 +105,7 @@ def retry(key, call_id, msg):
         raise UnexpectedModelBehavior(f"Exceeded maximum retries ({self.retries}) for {key}: {msg}")
 ```
 
-There is one counter per tool and one for output. A flaky search tool can't use up the output's retries.
+Track the remaining retries separately for each tool and for the final output. A search that fails repeatedly can't consume the refund validator's retries.
 
 ### Step 5: run it
 
@@ -129,7 +121,7 @@ output: RefundDecision(order_id='A-1001', refund=True, amount=79.0, reason='arri
 requests: 3, tool calls: 1
 ```
 
-The $120 refund passed type validation but failed the business rule. The model got the reason and fixed it.
+Read the reason attached to the $120 refund. Its amount had the right type, but exceeded the order total. That message gave the model enough information to propose a valid amount on its next turn.
 
 ### Step 6: the real library
 
@@ -143,7 +135,7 @@ output: RefundDecision(order_id='A-1001', refund=True, amount=79.0, reason='arri
 requests: 3, tool calls: 1
 ```
 
-The output is the same, with the same 3 requests and 1 tool call. Pydantic AI lists output tools separately from function tools. To the model, both are just tools, and the default output tool is named `final_result`.
+Both versions produced the same result in three requests and one function tool call. Pydantic AI lists output tools separately. From the model's side, `final_result` is another tool it can call.
 
 ### Run the tests
 

@@ -1,6 +1,6 @@
 # Tracing with OpenTelemetry
 
-> A trace is the agent's run as a tree. One span for the agent, children for every model call and tool call, grandchildren in the services those tools call, all sharing one trace ID. OpenTelemetry standardises the shape, and its GenAI semantic conventions standardise the names (`gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.tool.name`), so any backend can read your agent's traces. Build the data model by hand, then swap in the real SDK in 30 lines.
+> Give one agent run a shared trace ID so you can follow a model request all the way to the service that answered a tool call.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_otel.py` needs `opentelemetry-sdk`)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-A user reports: "the agent said it couldn't find the price". Your logs have a line per model call and a line per tool call. They come from three processes and are mixed in with other users' requests.
+A shopper reports that the agent couldn't find a price. The model, tool and price service each logged a line, but three processes handled many shoppers at the same time. Searching for “price” brings back pieces of everyone’s run.
 
-You want answers to three questions:
+To investigate this shopper's run, you need to answer three questions.
 
 1. Which tool call belonged to that conversation?
 2. Did the price service fail, or did the agent pass it a bad argument?
 3. How many tokens did the whole run cost?
 
-Logs tell you what happened at one moment. Traces tell you what happened in one request. They add parent-child structure, timings, and the same ID across every service the request touched.
+A *span* records one operation, including when it started and ended. Link each child span to the operation that called it, and give the whole tree one trace ID. Now you can follow the shopper's request across services.
 
 ## The Concept
 
@@ -38,7 +38,7 @@ Logs tell you what happened at one moment. Traces tell you what happened in one 
 | Propagation | `traceparent: 00-<trace_id>-<span_id>-01` carries context to another process |
 | Exporter | Sends finished spans somewhere: console, file, or an OTLP endpoint |
 
-**GenAI semantic conventions** (checked against `opentelemetry-semantic-conventions` 0.66b2):
+OpenTelemetry's GenAI semantic conventions give these attributes standard names. The example uses `opentelemetry-semantic-conventions` 0.66b2.
 
 | Span | Name | Key attributes |
 |------|------|----------------|
@@ -46,10 +46,10 @@ Logs tell you what happened at one moment. Traces tell you what happened in one 
 | Model call | `chat {model}` | `gen_ai.operation.name=chat`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons` |
 | Tool call | `execute_tool {tool}` | `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.call.id` |
 
-Two cautions:
+Two configuration choices affect the data you collect.
 
-- **The conventions can change.** The GenAI conventions are still marked as in development, so names can change between versions. Pin the version you follow.
-- **Content is opt-in.** Prompts and completions can contain personal data. The conventions treat capturing them as optional, and so does this lesson (`TRACE_CAPTURE_CONTENT=1`).
+- Pin the conventions version. The GenAI names used here come from a version marked as in development.
+- Choose whether to capture message content. Prompts and completions can contain personal data, so this example requires `TRACE_CAPTURE_CONTENT=1` to collect it.
 
 ## Build It
 
@@ -82,13 +82,13 @@ def start_as_current_span(self, name, kind="INTERNAL", parent=None, **attributes
         _current.reset(token)
 ```
 
-`contextvars` follows the call stack. It also works across `asyncio` tasks, which is why OpenTelemetry's Python SDK uses it.
+The context manager makes the new span current while its block runs, then restores its parent on exit. A Python `ContextVar` lets nested calls find the active span, including when different `asyncio` tasks run on the same thread.
 
 ### Step 2: instrument the agent
 
-- `traced_llm` wraps the model function in a `chat {model}` CLIENT span and records token usage.
-- `run_agent` opens `invoke_agent shopper`, and an `execute_tool {name}` span for each tool call.
-- A tool exception is recorded on the tool span and returned to the model as an observation (Phase 2). The trace shows the error, and the agent keeps going.
+1. `run_agent` opens the outer span, `invoke_agent shopper`. Calls made while it runs can use it as their parent.
+2. Each call through `traced_llm` creates a `chat {model}` CLIENT span and records token usage.
+3. A tool call gets an `execute_tool {name}` span. If the tool raises an exception, the agent records it on that span and gives the model an error observation so it can try again.
 
 ### Step 3: cross a process boundary
 
@@ -99,7 +99,7 @@ with REMOTE.start_as_current_span(f"GET /price/{item}", kind="SERVER",
                                   parent=parse_traceparent(traceparent)): ...   # the service side
 ```
 
-The price service is a separate `Tracer` standing in for another process. It continues the trace from the header, so its spans join the agent's tree. Over HTTP, including MCP's Streamable HTTP transport and A2A's HTTP calls, the context travels as an ordinary HTTP header.
+The price service has its own `Tracer`, just as it would in another process. The caller sends a W3C `traceparent` header. The service reads the shared trace ID and the caller's span ID before starting its server span. This same header can travel over HTTP, including MCP Streamable HTTP and A2A calls.
 
 ### Step 4: run it
 
@@ -121,18 +121,18 @@ tokens: 1168 in / 78 out · spans with errors: ['execute_tool price', 'GET /pric
 OTLP-shaped JSON: 9,646 bytes written
 ```
 
-The user's question is answered in one glance:
+Follow the failing branch in the tree and then look at the model's next turn.
 
 1. The agent asked for `pens` (plural).
 2. The price service had no such item.
 3. The agent retried with `pen` on its next turn.
 4. The whole run used 1,168 input tokens.
 
-The model is scripted, so the token counts come from the script.
+The token counts in this example come from the scripted model. On a live run, look for the usage returned by the model provider.
 
 ### Step 5: the real SDK
 
-`with_otel.py` reuses `run_agent` and `traced_llm` unchanged. It adds a 30-line adapter over `opentelemetry-sdk` 1.45.2, with an in-memory exporter and the official `TraceContextTextMapPropagator` on the service side:
+To see what changes when you adopt the SDK, open `with_otel.py`. It keeps `run_agent` and `traced_llm` and supplies an adapter for `opentelemetry-sdk` 1.45.2. An in-memory exporter collects the spans, and the service reads the header with `TraceContextTextMapPropagator`.
 
 ```text
 10 spans, trace ids: ['938d60a7a62aa9a2ed5fe5e1706e1e9a']
@@ -145,9 +145,9 @@ invoke_agent shopper                 INTERNAL status=UNSET
   ...
 ```
 
-You get the same tree, with one trace ID across both "services". The real SDK set `ERROR` on the server span by itself, because `start_as_current_span` records exceptions and sets the status by default.
+Check the IDs first. Both simulated services contributed spans to one trace. Also notice the server span's `ERROR` status. By default the SDK's `start_as_current_span` records an exception that escapes the block and sets the error status.
 
-To ship the spans, swap the in-memory exporter for an OTLP exporter. They then go to Jaeger, Grafana Tempo, Honeycomb, Langfuse, Phoenix or any OTLP backend.
+For a deployed service, send the spans with an OpenTelemetry Protocol (OTLP) exporter. An OTLP backend such as Jaeger, Grafana Tempo, Honeycomb, Langfuse or Phoenix can then display the tree.
 
 ### Run the tests
 
@@ -164,11 +164,11 @@ python3 -m unittest -v
 | Langfuse, Arize Phoenix, LangSmith, Braintrust, Honeycomb, Datadog | Backends that accept OTLP traces (many also have their own SDKs) |
 | Framework tracing (Agents SDK, LangGraph, Pydantic AI/Logfire) | Built-in tracing, often exportable to OTLP |
 
-Instrument once with OpenTelemetry and you can change backends without touching agent code.
+Keep span creation in the agent and choose the exporter when you configure the service. That lets you send the same instrumentation to a different backend.
 
 ## Ship It
 
-`outputs/skill-agent-tracing.md` is a skill for adding tracing to an agent. It covers:
+Use `outputs/skill-agent-tracing.md` to decide how someone on call will find and read a run. It covers the following pieces.
 
 - span names and GenAI attributes for agent, model and tool spans
 - error status

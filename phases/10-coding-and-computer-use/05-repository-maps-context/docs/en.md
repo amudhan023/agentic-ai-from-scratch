@@ -1,6 +1,6 @@
 # Repository Maps & Context
 
-> A coding agent can't read the whole repo, and it can't search for what it doesn't know exists. A repository map fixes both: signatures, not bodies, of the files that matter most for this task, in a few hundred tokens. Build it by parsing the code, linking "uses" to "defines", ranking with PageRank biased toward the task's words, and stopping at a token budget.
+> A repository map shows relevant files and signatures within a token budget so an agent knows where to start reading.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,12 +16,9 @@
 
 ## The Problem
 
-"Fix the discount being applied after tax." Two things can go wrong:
+The customer says the discount is applied after tax. Searching for “discount” leads the agent to `apply_discount` in `pricing.py`. The function can be correct while the order of operations in `checkout.py` is wrong. Reading forty entire files to find that relationship would consume much of the window.
 
-1. The agent searches for `discount`, finds `apply_discount` in `pricing.py`, edits it, and the bug remains. The bug is in the *order of calls* in `checkout.py`, which never mentions the word "discount" in a way the agent searched for.
-2. The agent reads 40 files one by one to get oriented. It uses a third of its context before it writes a line.
-
-What the agent lacks is a table of contents: what's defined where, what calls what, and which of that matters for this task. Humans build this in their heads over weeks. A repo map builds it in milliseconds.
+Build a compact map of definitions and uses. It gives the agent a few likely starting points, then the file tools can show the actual code.
 
 ## The Concept
 
@@ -33,7 +30,7 @@ What the agent lacks is a table of contents: what's defined where, what calls wh
 | Rank | PageRank: score flows along edges toward heavily used definitions | Central code (models, utilities) and task-relevant code float up |
 | Render | Highest-ranked files' signatures until the budget is spent | A predictable, bounded context cost |
 
-**PageRank in one line:** each round, every file passes 85% of its score to the files it uses (split by how often it uses them), and 15% comes back from the task bias. After ~40 rounds, the scores settle.
+In each PageRank round here, a file distributes 85% of its score across the files it uses, weighted by use count. The other 15% comes from the task-specific starting weights. Repeating this about 40 times lets the scores settle.
 
 ## Build It
 
@@ -53,7 +50,7 @@ def signature(node, prefix=""):
         return f"{prefix}def {node.name}({args}){ret}"
 ```
 
-`ast.unparse` turns the parsed arguments back into source text, defaults and annotations included. Files that don't parse are skipped instead of crashing the map.
+After parsing the file, `ast.unparse` turns the parsed arguments into readable signatures, including defaults and annotations. The map skips files it can't parse so one syntax error doesn't stop indexing the repository.
 
 ### Step 2: words from identifiers and prose
 
@@ -61,7 +58,7 @@ def signature(node, prefix=""):
 words("apply_discount CartTotal to") == {"apply", "discount", "cart", "total"}
 ```
 
-Splitting snake_case and CamelCase lets "discount" in the task match `apply_discount` in the code.
+Split both snake_case and CamelCase identifiers into words. Then a task mentioning “discount” can give extra weight to a file defining `apply_discount`.
 
 ### Step 3: personalised PageRank
 
@@ -71,7 +68,7 @@ bias[f] = 1.0 + 10.0 * hits          # hits = task words found in f's path or de
 nxt[target] += damping * score[f] * w / weight
 ```
 
-Files that define nothing used elsewhere and match nothing in the task end up near the bottom.
+A file can rank low for two different reasons here. Few other files refer to its definitions, and its names have little in common with the task.
 
 ### Step 4: run it
 
@@ -106,7 +103,7 @@ shop/api.py:
   def post_checkout(request) -> dict
 ```
 
-With 103 tokens the agent sees that `checkout_total` combines `subtotal`, `apply_discount` and `add_tax`, which is exactly where the call order lives. Auth, emails and reports are left out.
+The 103-token map puts `checkout_total` next to the functions it uses, including `subtotal`, `apply_discount` and `add_tax`. That's enough to direct the agent to the call order without spending this task's budget on authentication, emails or reports.
 
 ### Step 5: a different task, and the method's limits
 
@@ -116,7 +113,7 @@ same repo, different task: 'Users get logged out when they log in with a long pa
 files skipped because they don't parse: ['shop/legacy/broken.py']
 ```
 
-`auth.py` jumps from sixth to third, but `models.py` and `pricing.py` stay above it. Two reasons, both worth knowing:
+Changing the task moves `auth.py` from sixth to third. To understand why it stays below `models.py` and `pricing.py`, examine both parts of the score.
 
 1. **Structure dominates in small repos.** Everything uses `models.py`, so PageRank keeps it high whatever the task. That's often right: core types are context the agent needs.
 2. **Word overlap is crude.** The task says "log in", the code says `login`. Only `password` (a parameter of `login`) matched. Stemming, synonyms, or embeddings (Phase 5) would do better, and so would raising the bias weight (Exercise 2).
@@ -142,7 +139,7 @@ The trade-off:
 - A precomputed map costs a fixed number of tokens on every turn. It helps the first few steps most.
 - Exploration costs nothing up front and more turns later.
 
-Many agents combine a short map or instruction file with search tools.
+A short map can guide the first read. Search tools can then answer the specific questions that come up as the agent works.
 
 ## Ship It
 

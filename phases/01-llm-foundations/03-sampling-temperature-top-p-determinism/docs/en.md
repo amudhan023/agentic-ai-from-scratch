@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 1 · Lessons 1 and 2
 **Time:** ~40 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Implement softmax, temperature, top-k, top-p, and seeded sampling.
 - Choose sampling settings for tool calls, extraction, normal answers, and brainstorming.
 - Compare how repeatable a real model is at different temperatures and with a seed.
 - Understand why identical requests can still produce slightly different results at temperature 0.
 
-## Why the same prompt can give different answers
+## The Problem
 
 Your agent passes an eval on Monday, then fails the same eval on Tuesday. You did not change the code. Or the score moves from 7/10 to 5/10 and then to 8/10.
 
@@ -26,7 +26,7 @@ That variation can come from a few places:
 
 Before you can debug this, you need to know what each sampling setting changes.
 
-## Understand the sampling process
+## The Concept
 
 ### From model scores to the next token
 
@@ -55,7 +55,7 @@ A useful starting point is: use less randomness when there is one correct result
 
 These are starting points, not universal rules. Test the settings with your own model and task.
 
-## Build it
+## Build It
 
 Run the example from the lesson's `code` folder:
 
@@ -171,7 +171,7 @@ python3 -m unittest -v test_main
 
 The nine tests check that softmax probabilities add up and stay in order, temperature 0 is greedy, entropy increases with temperature, large scores do not overflow, top-k and top-p work, seeds are repeatable, sampled frequencies follow the probabilities, and rounding works at the end of the distribution.
 
-## Use sampling settings with real providers
+## Use It
 
 Provider APIs expose similar controls, but the available options differ:
 
@@ -182,7 +182,7 @@ Provider APIs expose similar controls, but the available options differ:
 | Ollama | `temperature`, `top_p`, `top_k`, `min_p`, `seed`, and `repeat_penalty` in `options`; several are also available through `/v1`. |
 | vLLM / llama.cpp | Similar options, with deterministic or batch-invariant modes available in some builds. |
 
-## Take it further
+## Ship It
 
 `outputs/skill-sampling-settings.md` contains instructions for a coding agent to review sampling settings for different call types, such as tool calls, extraction, normal answers, and brainstorming. It also recommends where to use seeds and how to evaluate run-to-run variation.
 
@@ -193,7 +193,7 @@ Provider APIs expose similar controls, but the available options differ:
 3. **Medium.** Run the live trials from Phase 3, Lesson 3 at temperature 0 instead of 0.8. Do the scores become more stable? Do they improve?
 4. **Hard.** Find a prompt where the two most likely first tokens from `llama3.2` are within five percentage points of each other. Run it 20 times at temperature 0, alternating cached and uncached requests. Does the selected token ever change?
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -204,7 +204,7 @@ Provider APIs expose similar controls, but the available options differ:
 | Seed | A starting value for random sampling that can make the sequence repeatable |
 | Entropy | A measure, in bits, of how spread out the probability distribution is |
 
-## Further reading
+## Further Reading
 
 - [Holtzman et al.: The Curious Case of Neural Text Degeneration (2019)](https://arxiv.org/abs/1904.09751)
 - [Thinking Machines Lab: Defeating Nondeterminism in LLM Inference (2025)](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/)

@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 1 · Lesson 1
 **Time:** ~50 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Understand what a token is and build a simple byte-level BPE tokenizer.
 - See why real tokenizers split text into chunks before merging tokens.
 - Compare token counts for English, code, JSON, numbers, other scripts, and emoji using a real tokenizer.
 - Calculate how much conversation history fits inside a model's context window.
 
-## Why token counts matter
+## The Problem
 
 You may hear that a model has a 128K context window and assume that is plenty of space. But an agent can fill that space with tool results, previous messages, and instructions.
 
@@ -28,7 +28,7 @@ In Phase 0, Lesson 3, you saw how a local model can silently drop part of a prom
 
 In this lesson, you will build a small tokenizer to understand how tokenization works. Then you will compare it with a real model tokenizer.
 
-## Understand tokens
+## The Concept
 
 ### A token is a learned piece of bytes
 
@@ -84,7 +84,7 @@ The context window is not reserved only for your prompt. Several things use it o
 
 ![Characters per token for six kinds of text with the llama3.2 tokenizer, how our BPE splits a seen phrase and an unseen word, and one context window shared by system prompt, tool definitions, growing history and reserved output](assets/context-window.svg)
 
-## Build it
+## Build It
 
 Run the example from the lesson's `code` folder:
 
@@ -178,7 +178,7 @@ python3 -m unittest -v test_main
 
 The eight tests check text round-trips, compression on trained text, the merge operation, merges staying inside chunks, byte fallback for unseen scripts, the minimum vocabulary, and context budgeting.
 
-## Use real tokenizers in your projects
+## Use It
 
 You normally will not train your own tokenizer for production. Use the tokenizer that matches your model:
 
@@ -191,7 +191,7 @@ You normally will not train your own tokenizer for production. Use the tokenizer
 
 Use the model's own tokenizer whenever possible. Estimates are useful for rough planning, but do not rely on them for a hard context limit.
 
-## Take it further
+## Ship It
 
 `outputs/skill-token-budget-check.md` contains instructions for a coding agent to inspect how an agent uses its context window. It estimates the tokens used by the system prompt, tools, history, tool results, and reserved output. It uses the model's real tokenizer and flags content that costs more tokens than expected.
 
@@ -202,7 +202,7 @@ Use the model's own tokenizer whenever possible. Estimates are useful for rough 
 3. **Medium.** Compare one tool result as pretty-printed JSON, minified JSON, and a plain-text table. Which version uses the fewest tokens with a real tokenizer?
 4. **Hard.** Train a tokenizer with a vocabulary of 1,000 entries using a larger English text, such as a public-domain book. Plot characters per token against vocabulary size.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -212,7 +212,7 @@ Use the model's own tokenizer whenever possible. Estimates are useful for rough 
 | Context window | The maximum number of input and output tokens allowed for one model call |
 | BOS token | A special beginning-of-text token. It is counted even though you do not see it in the text. |
 
-## Further reading
+## Further Reading
 
 - [Sennrich et al.: Neural Machine Translation of Rare Words with Subword Units (2016)](https://arxiv.org/abs/1508.07909)
 - [Andrej Karpathy: Let's build the GPT Tokenizer and minbpe](https://github.com/karpathy/minbpe)

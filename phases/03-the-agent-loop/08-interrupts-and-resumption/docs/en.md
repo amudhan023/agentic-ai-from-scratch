@@ -1,6 +1,6 @@
 # Interrupts and Resumption
 
-> If the whole run lives in one serialisable state, then pausing for a human, surviving a crash, and resuming tomorrow are the same feature.
+> Save the run before asking for approval so another process can pick up the same request later.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,19 @@
 
 ## The Problem
 
-Picture a support agent. A customer writes in, and the agent decides to refund ₹2,400 and email them. You want a person to look before the money moves.
+A support agent proposes a ₹2,400 refund followed by an email. You want a person to check the order, amount, and recipient before either action goes ahead.
 
-That person might answer in ten seconds. They might answer tomorrow morning. In the meantime, the process that ran the agent could be redeployed, crash, or be one of fifty workers behind a load balancer.
+The reviewer might reply tomorrow. By then a different worker may own the request, or the original process might have restarted.
 
-So "pause for approval" cannot mean "block on `input()`". It has to mean this: **write everything down, stop, and let any process pick it up later.**
+Waiting inside `input()` ties the decision to one process. Save the pending call and conversation, then let the worker exit.
 
-The same mechanism also solves crashes. Say a run dies after two of its three tool calls. It should resume with the third. It must not redo the first two, especially if the first one charged a card.
-
-Approval and crash recovery look like two features. They are one feature with two triggers.
+The same saved history helps after a crash. If two of three calls have recorded results, a new worker can find the remaining call instead of repeating the entire assistant turn.
 
 ## The Concept
 
 ### The run is a document
 
-The trick is to keep every piece of run state in one object that you can write to JSON. Here is what that object holds:
+A checkpoint captures what the next worker needs to continue. This example keeps it in a JSON-serializable object.
 
 | Field | What it holds |
 |-------|---------------|
@@ -41,11 +39,11 @@ The trick is to keep every piece of run state in one object that you can write t
 | `pending` | Tool calls waiting for a human |
 | `answer` | The final answer, once done |
 
-Nothing about the run lives anywhere else. Not in local variables, not in the model client, not in the scripted model. The test is simple: if you can `json.dump` it, you can resume it.
+Try loading that object in a fresh process. The new worker still needs access to the same tools and model, but the position in the run comes from the saved document.
 
 ### Where a run can stop
 
-A run can stop for four reasons, and each one has its own way back:
+Read the status before choosing what to do next.
 
 | Stop | Status | How it resumes |
 |------|--------|----------------|
@@ -56,13 +54,13 @@ A run can stop for four reasons, and each one has its own way back:
 
 ### Crash-safe tool execution
 
-How does the loop know what has already run? It never asks "where was I?". It reads the history.
+Match each tool result to the ID in the assistant's request. This tells you which calls have recorded outcomes.
 
-If the last assistant message has tool calls with no matching `tool` result, those calls are unfinished. The loop runs only those, and it checkpoints after each one. A crash between two calls loses at most the call that was in flight. That in-flight call is exactly the case that Lesson 6's idempotency keys protect.
+If a requested call has no result, the loop still owes the conversation a result. It saves after each completed call. A crash after an external service acts but before the next save leaves an ambiguous outcome. Use service-side idempotency or reconcile with the service before replaying such a call (Lesson 6).
 
 ## Build It
 
-Run the demo. It simulates two separate processes with a checkpoint file between them:
+Run the demo and follow the proposed amount through the checkpoint into the approved tool call.
 
 ```bash
 cd code
@@ -85,22 +83,22 @@ emails sent:    ['Your refund for A-1001']
 checkpoint:     code/runs/demo.json (9 messages)
 ```
 
-Look at the refund. The agent asked for 2,400, the human edited it to 1,200 before approving, and 1,200 is what was issued. Then the human approved the email as written.
+The reviewer changes the proposed refund from 2,400 to 1,200. The tool receives 1,200. The email pauses separately and goes ahead with its original arguments.
 
 ### Step 1: `RunState` and `Checkpointer`
 
-`Checkpointer.save` does not write to the checkpoint file directly. It writes to a temporary file in the same directory, then calls `os.replace`. That call is atomic on POSIX and Windows. A reader sees either the old checkpoint or the new one, never half of each.
+`Checkpointer.save` writes JSON to a temporary file beside the checkpoint, then calls `os.replace`. A reader opening the destination sees one complete version after a successful atomic replacement.
 
-Why care? Because a crash in the middle of a normal write leaves a corrupt file, and a corrupt checkpoint means a lost run.
+This protects a reader from a partially written JSON document. It doesn't coordinate simultaneous writers or make a payment and a file write one transaction.
 
 ### Step 2: `advance`, a loop you can call again at any time
 
-`advance(state, llm, cp)` loops while the status is `running`. On each pass it does one of two things:
+`advance(state, llm, cp)` runs while the status is `running`. Each pass decides whether the saved assistant turn still has work pending.
 
 1. **If the latest assistant message has unfinished tool calls,** it runs them one by one and checkpoints after each. A call to a tool marked `needs_approval` sets `waiting_approval`, stores the call in `pending`, saves, and returns.
 2. **Otherwise,** it asks the model for the next move, appends the reply, and saves.
 
-`advance` works only from the saved state. So calling it on a freshly loaded checkpoint continues exactly where the last process stopped. This is the property everything else depends on.
+Loading a checkpoint restores the messages and status that drive this decision. The next worker doesn't need an iterator or program counter from the previous one.
 
 ### Step 3: `resume` with a human decision
 
@@ -112,11 +110,11 @@ When a person looks at a pending call, they have three options:
 | `edit '{"amount": 1200}'` | Arguments are merged, then it runs | The result, plus "(arguments edited by a human)" |
 | `reject "refund only half"` | Nothing runs | `error: a human rejected this call. Reason: refund only half. Do not retry it as-is.` |
 
-Notice that a rejection is an observation, like every other failure in this phase. The model can adjust (refund half) instead of the run dying.
+A rejection becomes a tool observation. The agent can use the reviewer's explanation to propose a corrected action.
 
 ### Step 4: Resuming from another process
 
-The command line proves the point. Each command runs in a fresh process, and nothing is shared except the JSON file:
+Use the CLI to cross a real process boundary. The next command gets the saved JSON file, including the pending call.
 
 ```bash
 python3 main.py run "Order A-1001 arrived broken. Refund it and email the customer."
@@ -128,11 +126,11 @@ python3 main.py resume 4199e954 approve
 # run 4199e954: done after 4 model step(s)
 ```
 
-The scripted model has to cooperate for this to work. `by_position` picks its reply by counting the assistant messages in the history it receives. It keeps no memory of its own, just like a real model that reads the saved history. A scripted model with an internal iterator would have broken on the first resume, because the new process would start it from the beginning.
+The scripted model uses `by_position` to select a reply from the number of assistant messages in the restored history. An in-memory iterator would reset every time you launched the CLI and repeat the first reply.
 
 ### Step 5: Against a real model
 
-With `AGENT_BASE_URL` set, `run` and `resume` use a real model. This is what happened with `llama3.2`:
+Set `AGENT_BASE_URL` to let `run` and `resume` use a model endpoint. Read the recorded `llama3.2` trace carefully before trusting its final message.
 
 ```text
 $ python3 main.py run "Order A-1001 arrived broken. Refund it and email the customer."
@@ -161,9 +159,9 @@ After checking, I found that the customer's email address is [customer@example.c
 I will send this email now.
 ```
 
-The model **narrated** looking up the order and finding the email, but it called no tool. Nothing happened in the world: no refund, no email. Both gates did their job. Yet the final answer describes actions that never took place.
+The transcript contains a claim that the agent looked up the order, but the tool history has no such call. Both gated requests were rejected. Neither the refund nor the email happened.
 
-Two lessons come out of this:
+Distinguish two checks when reviewing a run like this.
 
 1. **Approval gates protect actions, not words.** A model cannot move money past a gate, but it can still claim that it did. Check final answers against the tool results (Lesson 10's `check` node). Or do not show the user an answer from a run that had rejections, unless someone reviews it.
 2. **The model could not have looked the order up anyway.** As Lesson 11 shows, the `llama3.2` chat template only lists the tools next to the last *user* message. After a rejection (a tool result), the model no longer saw `lookup_order`, so it wrote prose. A rejection that asks for a different tool call needs the tools to still be visible.
@@ -194,11 +192,11 @@ There are nine tests. They cover:
 | Temporal / Inngest | Durable execution: each step's result is persisted; workflows wait on signals for days |
 | Claude Agent SDK | Permission callbacks (`canUseTool`) to approve, deny or modify each tool call |
 
-The common thread is the same in all of them. State is saved outside the process, side effects are gated, and resuming means replaying from the saved state.
+In each design, the saved state locates the pending action. The approval decision controls whether that action can run.
 
 ## Ship It
 
-`outputs/skill-human-approval.md` is a skill that adds approval gates and resumability to an agent. It marks side-effecting tools, moves all run state into one serialisable object, adds atomic checkpoints, and writes the crash-and-resume tests.
+Review gated tools and checkpoints with `outputs/skill-human-approval.md`. Its crash-and-resume tests help check what survives the handoff between workers.
 
 ## Exercises
 

@@ -1,6 +1,6 @@
 # Tool-Call Accuracy
 
-> Tool calling fails in four separate ways: wrong tool, a tool call when none was needed, arguments that break the schema, and well-formed arguments with wrong values. One accuracy number hides which one you have. Score each separately, include requests that should get no tool call at all, and normalise values before comparing so "Paris" and "paris" don't count as a miss.
+> Grade the decision to call a tool, the tool name, the argument types and the argument values so you can see what needs fixing.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,13 +16,13 @@
 
 ## The Problem
 
-You switch to a cheaper model. A quick demo shows it "still calls tools fine". In production it starts to:
+A cheaper model gets the weather demo right. Before switching over, try requests that resemble an ordinary conversation. You might see it do any of the following.
 
 - book calendar events when users say "thanks"
 - send `"1,200"` as a string to a currency API that wants a number
 - create events dated `18/12/2026` when the API wants `2026-12-18`
 
-A single "tool-call accuracy" metric, measured on happy-path requests where a tool is obviously needed, would never show any of that.
+An eval made up entirely of obvious tool requests gives the model no chance to show that it calls tools too often. A single score also makes a wrong date look like a wrong tool.
 
 ## The Concept
 
@@ -34,7 +34,7 @@ A single "tool-call accuracy" metric, measured on happy-path requests where a to
 | Fully correct | All of the above | Anything |
 | False calls / missed calls | Which way does selection fail? | Over-eager vs timid models |
 
-**What goes in the test set:**
+Include requests that call for different kinds of decisions.
 
 | Kind | Example | Expected |
 |------|---------|----------|
@@ -45,7 +45,7 @@ A single "tool-call accuracy" metric, measured on happy-path requests where a to
 | No tool needed | "Thanks, that's all!", "What is 12 times 7?" | no call |
 | Missing information | "Book a meeting with Priya" (no date) | no call: ask |
 
-Only the arguments that matter are checked (`want`). The event title for "team lunch" is free. The date isn't.
+Use `want` for values that matter to the user. For “team lunch,” a few different event titles could work. The date needs to land on the requested day.
 
 ## Build It
 
@@ -72,11 +72,11 @@ def norm(v):
         return float(s.replace(",", "")) if re.fullmatch(r"-?[\d,]+(\.\d+)?", s) else s
 ```
 
-`"Paris"` equals `"paris"`, and `"1,200"` equals `1200`. For free text, the case gives a predicate instead: `lambda q: "parental" in q.lower()`.
+Lowercasing and trimming make `"Paris"` and `"paris"` equivalent for a value comparison. Removing number formatting can likewise make `"1,200"` match `1200`. The separate schema check still catches a string where the API needs a number. For free text, a predicate such as `lambda q: "parental" in q.lower()` checks just the relevant part of the query.
 
 ### Step 3: scripted predictions
 
-A hand-written set of predictions with typical mistakes:
+Start with the scripted predictions. Because these mistakes are fixed in advance, you can see which part of the score changes for each one.
 
 ```text
  ✓ What's the weather in Paris?                         -> get_weather
@@ -92,11 +92,11 @@ tool selection 92% · schema-valid calls 89% · argument values 75% · fully cor
 called when it shouldn't: 1 · didn't call when it should: 0
 ```
 
-"Bangalore" vs "Bengaluru" is a genuine ambiguity: the city's old and new names. Whether your weather API accepts both decides if this is a real failure or a checker that needs an alias list.
+“Bangalore” and “Bengaluru” name the same city. Check which names the weather service accepts before calling this an agent error. If both work, teach the value checker the alias.
 
 ### Step 4: a real model
 
-`llama3.2` (3.2B) through Ollama, temperature 0, the same 12 cases:
+The lesson author's recorded Ollama run uses `llama3.2` (3.2B) at temperature 0 on the same 12 cases.
 
 ```text
 model: llama3.2
@@ -118,13 +118,13 @@ tool selection 75% · schema-valid calls 82% · argument values 100% · fully co
 called when it shouldn't: 3 · didn't call when it should: 0
 ```
 
-The breakdown shows this model's real problem:
+Read the false calls and the schema failures separately.
 
-1. **It never misses a needed tool, and every value is right** (after normalisation).
-2. **It calls tools when it shouldn't.** 3 of the 4 no-call requests triggered a tool, including `get_weather` for "Thanks, that's all!". A happy-path-only test set would score this model 100%.
-3. **It sends numbers as strings** (`"250"`). A strict API would reject 2 of 11 calls. The value is right but the schema is broken, which is why the two are scored separately.
+1. The model chose a tool for every request that needed one. The checked argument values matched after normalization.
+2. Three of the four no-call requests still triggered a tool. “Thanks, that's all!” triggered `get_weather`. The model would get full marks for tool selection on the happy-path cases alone.
+3. Two of the 11 calls sent a number as a string, such as `"250"`. The value checker can recognize 250, but a strict API will reject the type.
 
-The fix depends on the failure:
+Use the failing column to decide what to change.
 
 | Failure | Fix |
 |---------|-----|
@@ -145,11 +145,11 @@ python3 -m unittest -v
 | τ-bench (Lesson 9) | Tool use inside full conversations, graded by end state |
 | Your own set | The tools, argument formats and refusal cases *your* agent sees |
 
-Public leaderboards tell you roughly which models are good at tool calling. Only your own set tells you which failure mode you'll hit with your tools.
+Public tool-calling benchmarks can narrow the models to try. Run the shortlisted models against your own tool schemas and include ordinary requests that should end without a call.
 
 ## Ship It
 
-`outputs/skill-tool-call-test-set.md` is a skill for building a tool-call test set and report for an agent. It covers:
+Use `outputs/skill-tool-call-test-set.md` to plan cases and interpret the resulting report. It walks through these choices.
 
 - cases per tool
 - argument-normalisation rules

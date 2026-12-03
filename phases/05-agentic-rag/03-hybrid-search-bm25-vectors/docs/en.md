@@ -1,6 +1,6 @@
 # Hybrid Search: BM25 + Vectors
 
-> Keyword search finds the exact error code. Vector search finds the paraphrase. Fuse their rankings, not their scores, and drop the non-matches before you do.
+> Search by the exact error code and by the meaning of the question, then combine the positions of the matching articles.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,22 +16,22 @@
 
 ## The Problem
 
-Support agents get two kinds of questions.
+A support ticket can give you the exact code on a screen, or just a description of what went wrong.
 
 - **Exact identifiers:** "what does ERR-4012 mean?", "KT-250 warranty".
 - **Paraphrases:** "stop my membership", for a document that says "cancel a subscription".
 
-Dense embeddings are good at paraphrases and often bad at identifiers. To many embedding models, `ERR-4012` and `ERR-4021` are nearly the same string. To your customer, one is a declined card and the other is a timeout.
+A vector represents text by numbers that capture patterns in its meaning. That helps when a customer paraphrases an article. It can also put almost identical codes such as `ERR-4012` and `ERR-4021` close together even though a declined card and a timeout need different fixes.
 
-Keyword search is the opposite. It is exact on identifiers and blind to synonyms. This is the vocabulary-mismatch failure from Lesson 1, in both directions.
+A keyword index can distinguish those codes if its tokenizer keeps each one intact. It has a different weakness. A customer and an article can describe the same problem without sharing a keyword.
 
-Running both and combining the results is called **hybrid search**. Almost every production RAG system ends up doing it. Most get the combination step slightly wrong at first.
+**Hybrid search** runs both searches. The remaining question is how to combine their rankings when their scores mean different things.
 
 ## The Concept
 
 ### BM25: one line per idea
 
-BM25 scores a document for a query by summing, over the query's terms:
+BM25 gives each query term a contribution to the document's score, then adds the contributions. Three things determine how much a match counts.
 
 | Ingredient | Formula piece | Effect |
 |------------|---------------|--------|
@@ -39,7 +39,7 @@ BM25 scores a document for a query by summing, over the query's terms:
 | **Saturating TF** | `f (k1 + 1) / (f + k1 · …)` | A term appearing 8 times counts more than once, but not 8 times more |
 | **Length normalisation** | `1 − b + b · len / avg_len` | A long document doesn't win just by containing more words |
 
-The usual defaults are `k1 = 1.5` and `b = 0.75`. BM25 is decades old (Robertson and colleagues, 1990s), fast, needs no model, and is still a strong baseline.
+This implementation uses `k1 = 1.5` and `b = 0.75`. BM25 dates back to Robertson and colleagues in the 1990s and gives you a baseline you can run without a model.
 
 ### Why fuse ranks, not scores
 
@@ -48,7 +48,7 @@ The two sides score on different scales:
 - BM25 scores are unbounded (here, between 0 and about 3.4).
 - Cosine similarities live between −1 and 1.
 
-Adding them weights one side arbitrarily.
+A BM25 score of 3 and a cosine similarity of 0.8 answer different questions. Simply adding them lets the choice of scale change the ranking.
 
 **Reciprocal rank fusion (RRF)** ignores scores (Cormack et al., 2009):
 
@@ -56,15 +56,15 @@ Adding them weights one side arbitrarily.
 2. You sum the votes.
 3. `k = 60` damps the gap between rank 1 and rank 2, so no single list dominates.
 
-A document ranked well by both wins.
+A document near the top of both lists earns votes from both searches.
 
 ### The zero-score trap
 
-If a document shares no word with the query, its BM25 score is 0. That is not a weak match. It is not a match.
+Here a BM25 score of zero means the document matched none of the query terms. Giving that document a position in the keyword list would add a vote with no supporting match.
 
-But a search function that returns every document sorted by score still gives that document a rank, and RRF gives that rank a vote. When BM25 has no real matches, those arbitrary votes pull the fused ranking away from the vector side's correct answer.
+For example, if no article matches any keyword, sorting all the zeroes still produces a first-place article. Its position reflects the order of tied items and can displace a genuine vector match.
 
-The fix: drop zero scores before fusing.
+Filter out zero-score results before reciprocal rank fusion.
 
 ## Build It
 
@@ -87,7 +87,7 @@ hit@1                                                      3/8             5/8  
 MRR                                                      0.375           0.781           0.525             1.0
 ```
 
-The setup is ten support articles and eight queries.
+The example searches ten support articles with eight queries. Compare how the rankings change between code lookups and paraphrases.
 
 A caution about the offline "vectors" column. `concept_embed()` maps words to concepts through a hand-written synonym table, and turns every identifier into one shared `<code>` feature. It is built to caricature a dense embedder: good at paraphrase, unable to tell ERR-4012 from ERR-4021. So the clean 8/8 at the end shows the mechanism, not what to expect on real data. Real embedders are less tidy, and Step 5 lets you measure one.
 
@@ -114,7 +114,7 @@ The tests check each ingredient: rare terms weigh more, term frequency saturates
 
 ### Step 3: `VectorSearch`
 
-A small wrapper: embed every document once, embed the query, sort by similarity. It accepts any embedding and similarity function, so `--live` swaps in a real model with no other changes.
+`VectorSearch` embeds each article once. For a search it embeds the query and sorts the articles by similarity. The constructor accepts the embedding and similarity functions, so the live run can swap them without changing the fusion step.
 
 ### Step 4: `rrf()`
 

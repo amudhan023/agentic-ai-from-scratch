@@ -1,6 +1,6 @@
 # Porting Between Frameworks
 
-> A port isn't done when the new code runs. It's done when the new code makes the same tool calls with the same arguments on the same inputs. Describe the agent once in a framework-neutral spec, generate each framework's code from it, then replay recorded model replies through the old and new runtimes and diff the trajectories. Checking only final answers will pass a port that is badly broken.
+> Replay the same replies through both versions of an agent and compare the tool calls, arguments and results before shipping a port.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,24 +16,9 @@
 
 ## The Problem
 
-You are moving an agent from a hand-written loop to a framework, or from one framework to another. The port compiles. The demo question gives the right answer. You ship it.
+A refund agent appears to survive a migration. Ask it for a refund and it says the payment went through. In the trace, though, the new schema calls the order ID `orderId` while the Python function expects `order_id`. The call failed and no money moved.
 
-A week later, finance notices that refunds stopped going out. Here is what happened:
-
-1. The new tool schema used `orderId`.
-2. The function still took `order_id`.
-3. Every refund call failed.
-4. The model politely told customers their refund was processed.
-
-Porting bugs hide in the space between the model and your functions:
-
-- parameter names
-- defaults
-- approval flags
-- turn budgets
-- extra instructions the framework adds to your prompt
-
-You need a check that looks at what the agent *did*, not just what it *said*.
+Compare the whole sequence on both sides of the port. Parameter names are one source of differences. Defaults, approval flags, turn budgets and extra instructions can also change the agent's behavior.
 
 ## The Concept
 
@@ -45,13 +30,13 @@ You need a check that looks at what the agent *did*, not just what it *said*.
 | 2. Generate | Framework code from the spec, checked to parse | Hand-copy mistakes, inconsistent schemas |
 | 3. Parity | Replay recorded runs through old and new; diff trajectories | Renamed params, changed tool behaviour, early stops |
 
-**What a trajectory contains:**
+Record the observable steps in order so you can compare the two implementations.
 
 - every tool call, with its arguments (keys sorted)
 - every tool result
 - the final answer
 
-Two runs match when every line matches.
+Compare the lines in sequence. A matching final message can hide an earlier tool error.
 
 ### Concept mapping you'll need when porting
 
@@ -84,7 +69,7 @@ SPEC = AgentSpec(
 )
 ```
 
-The business functions (`lookup_order`, `issue_refund`) stay plain Python. The generated code imports them from `impl` instead of copying them.
+Keep `lookup_order` and `issue_refund` in plain Python. Each generated adapter imports those functions from `impl`, so changing frameworks doesn't create a second copy of the refund logic.
 
 ### Step 2: generate and check
 
@@ -95,14 +80,14 @@ The business functions (`lookup_order`, `issue_refund`) stay plain Python. The g
   langgraph       28 lines, parses OK, functions: lookup_order, issue_refund, build, run
 ```
 
-The tests also check that approvals and budgets survive the trip:
+Check that generation also carries the safety and cost controls into each adapter. Look for these settings in the output.
 
 - `@function_tool(needs_approval=True)` on `issue_refund`
 - `request_limit=8`
 - `max_turns=8`
 - `recursion_limit` 17
 
-We went further and imported all three generated files against the real libraries: `pydantic-ai-slim` 2.71.0, `openai-agents` 0.25.0 and `langgraph` 1.2.24. Two things came out of that:
+The original lesson also imported the generated files using `pydantic-ai-slim` 2.71.0, `openai-agents` 0.25.0 and `langgraph` 1.2.24. Checking syntax alone missed two integration details.
 
 1. **An undefined global.** The first LangGraph generator referenced a global `model` that didn't exist. `ast.parse` can't catch that; only importing and running can. The generator now emits `build(model)`.
 2. **A moved API.** LangGraph 1.x warns: `create_react_agent has been moved to langchain.agents. Please update your import to from langchain.agents import create_agent.` APIs move between versions. Pin versions, and re-run parity after every upgrade.
@@ -117,9 +102,7 @@ def parity(spec, task, cassette, buggy_port=False):
     first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), ...)
 ```
 
-The cassette holds model replies recorded from the source agent.
-
-`follow_schema` makes the replay behave like a real model reading the *new* schema. If the schema says `orderId`, the model sends `orderId`.
+A **cassette** stores the source agent's recorded model replies. The `follow_schema` option adapts the replay to the target's declared parameter names. For instance, when the schema says `orderId`, the replay sends that spelling to the function.
 
 ### Step 4: a faithful port
 
@@ -135,9 +118,7 @@ The cassette holds model replies recorded from the source agent.
     +When you have the final answer, reply with JSON only.
 ```
 
-Parity holds, but the prompt diff is a warning. The target runtime added an instruction, as most frameworks do (Lessons 5 and 7 showed real examples).
-
-Replay can't tell you whether a live model behaves differently with the extra text. After the replay passes, run a small live eval (Phase 11).
+The tool traces agree, but the target framework added an instruction to the prompt, as in Lessons 5 and 7. A replay reuses replies, so it can't measure how a live model reacts to that instruction. Once replay passes, run a small live evaluation (Phase 11).
 
 ### Step 5: the bug from the story
 
@@ -150,9 +131,7 @@ Replay can't tell you whether a live model behaves differently with the extra te
      answer {"order_id": "A-1001", "refunded": true, "amount": 79.0}  |  answer {"order_id": "A-1001", "refunded": true, "amount": 79.0}
 ```
 
-Look at the last line: **the final answers match.**
-
-A check that compares only answers passes this port, even though every tool call failed and no refund was issued. Here the answer is replayed. But a live model does the same thing often enough: it reports success it didn't achieve. Compare trajectories.
+Start at the tool error and read down to the final answer. The recorded reply still reports a successful refund. A test that checks only the answer would approve this port even though every tool call failed. Compare the traces before relying on the user-facing text.
 
 ### Run the tests
 

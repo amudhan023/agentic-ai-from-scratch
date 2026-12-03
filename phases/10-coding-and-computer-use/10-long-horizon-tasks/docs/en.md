@@ -1,6 +1,6 @@
 # Long-Horizon Tasks
 
-> Some tasks don't fit in one context window, and some processes don't live long enough to finish them. Put the task's memory on disk instead: a todo list, progress notes and checkpoints. Start every session fresh from that state. Mark an item done only after a check passes. Force a handoff before the context fills. When a session dies mid-item, the next one re-checks that item before trusting it.
+> Store progress and verification results on disk so the next session can resume an unfinished task without reconstructing the whole conversation.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,23 +16,13 @@
 
 ## The Problem
 
-Take this task: "Migrate all 200 modules from `print` to `logging`." Here is how it goes wrong.
+You've been asked to migrate 200 modules from `print` to `logging`. After a few dozen changes the original conversation fills up, or the process stops with one module half-finished. A transcript alone makes it hard to distinguish work that passed its check from work the model only started.
 
-1. The agent starts well.
-2. By module 40, its context is full of old diffs and test output. Quality drops. It forgets the pattern it settled on and re-edits files it already did.
-3. At module 73, the laptop sleeps and the process dies.
-4. On restart, nothing records which modules are done, which are half-done, or why module 51 was skipped.
-
-Long tasks fail for two separate reasons:
-
-- **Context.** One window can't hold the whole history.
-- **Lifetime.** One process can't be trusted to survive.
-
-The fix for both is the same: the agent's memory of the task lives in files, not in its context.
+Keep a todo list, progress notes and checkpoints on disk. On restart, a fresh session can find the unfinished module and verify its state before doing the work again.
 
 ## The Concept
 
-**What goes on disk:**
+Give each file a specific job in recovery.
 
 | State | File | Written when | Read when |
 |-------|------|--------------|-----------|
@@ -40,7 +30,7 @@ The fix for both is the same: the agent's memory of the task lives in files, not
 | Decisions, patterns, gotchas | `PROGRESS.md` | Handoffs, discoveries | Start of every session |
 | How to undo an item | `.checkpoints/<item>/` | Item started | Rollback |
 
-**Item lifecycle:**
+Track each item through these states.
 
 | Status | Meaning | Next session does |
 |--------|---------|-------------------|
@@ -48,7 +38,7 @@ The fix for both is the same: the agent's memory of the task lives in files, not
 | `in_progress` | Started; maybe half-edited, maybe finished but unverified | **Run the check first**, then fix or mark done |
 | `done` + `verified` | Check passed after the last edit | Skip |
 
-**Session loop:**
+At the beginning of each session, reconstruct only what the worker needs next.
 
 1. A fresh context holds the instructions, `PROGRESS.md` and the remaining todo items.
 2. The agent works item by item.
@@ -62,7 +52,7 @@ cd code
 python3 main.py
 ```
 
-The demo migrates 8 modules with a 6,000-character context budget. It kills the process in session 2, right after editing `mod_04`.
+Watch the eight-module demo with a 6,000-character budget. In session 2 the harness stops just after editing `mod_04`, before it can mark the item complete.
 
 ### Step 1: state that survives crashes
 
@@ -73,7 +63,7 @@ def save_todo(self, items):
     tmp.replace(self.todo_path)                     # atomic: a crash never leaves half a todo file
 ```
 
-Write to a temp file, then rename. A rename is atomic on POSIX filesystems, so the todo file is always either the old version or the new one.
+Write a replacement todo file beside the old one and rename it into place. On the same POSIX filesystem that rename is atomic. A reader sees either the old list or the new one.
 
 ### Step 2: done means verified
 
@@ -83,7 +73,7 @@ def mark_done(self, id):
         return f"error: run_check({id!r}) must pass after the last edit before it can be marked done"
 ```
 
-This is the same rule as Lesson 1, applied per item. Edits clear the item's check result.
+Apply the Lesson 1 verification rule to each todo item. As soon as the item changes, its earlier check no longer counts.
 
 ### Step 3: the harness forces handoffs
 
@@ -92,7 +82,7 @@ if size > budget_chars and not warned:
     messages.append({"role": "user", "content": "Context nearly full: write a note for your next session, then stop."})
 ```
 
-The model decides *what* to write. The harness decides *when*. Waiting for the model to notice its context is full doesn't work, because it can't see its own context size.
+The model writes the notes, while the harness measures context size and decides when to request a handoff. That gives the model time to describe the current state before the window fills up.
 
 ### Step 4: a scripted model that only knows its context
 
@@ -109,7 +99,7 @@ While writing it we hit a bug worth knowing:
 2. So it re-read the *original* todo list from its first message.
 3. It kept re-checking and re-marking `mod_08` until the budget stopped it.
 
-The harness's budget turned an endless loop into one wasted session. The fix was to tell "not planned yet" apart from "nothing left".
+An empty list can mean “nothing left” or “haven't planned yet.” Confusing those states made the worker restart completed work. The budget bounded the extra work to one session.
 
 ### Step 5: run it
 
@@ -166,7 +156,7 @@ Compaction and handoff solve the same problem differently:
 - **Compaction** keeps one session going by summarising it.
 - **Handoff** ends the session and starts clean from files.
 
-Handoff is more robust to crashes and drift, because the files are the source of truth, not a summary of a transcript.
+A file-backed handoff lets another process pick up the task after a crash. Its next decision can use the per-item checks and todo file even when the previous transcript is gone.
 
 ## Ship It
 

@@ -1,6 +1,6 @@
 # Trust and Explainability
 
-> Trust isn't a tone of voice. It's three things a user can check: where each claim came from, how often answers like this one turn out right, and what the agent actually did to get there.
+> Help people check an answer by showing the sentence behind each claim, measuring how often similar answers are right and recording the steps the agent took.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-An agent answers: "Unused items can be returned within 30 days for a full refund [policy#returns]."
+Suppose a support agent tells a customer that unused items qualify for a full refund within 30 days. It cites the returns policy and reports 95% confidence.
 
-It cites a real source. It says it's 95% sure. Both the citation and the number look trustworthy. The claim is still wrong: the policy gives 30 days only for *damaged* items, and 14 for unused ones.
+Open the policy and you’ll find two deadlines. Damaged items get 30 days. Unused items get 14. The citation points to the right document, yet the advice could still cost the customer a refund.
 
-Users can't check everything, so they rely on signals: citations, confidence and explanations. Each signal is only worth something if it's honest.
+Give the reader three ways to inspect advice like this.
 
 - **A citation is only useful if the source says the claim.**
 - **"95% sure" is only useful if answers marked 95% are right about 95% of the time.**
@@ -38,20 +38,20 @@ Users can't check everything, so they rely on signals: citations, confidence and
 
 ### Why sentence-level
 
-The first version of the verifier compared a claim with the whole passage. That let a wrong claim through:
+The first verifier pooled words from the entire policy passage. Here’s how that let the agent attach the wrong deadline to unused items.
 
 1. The claim was "Unused items … 30 days".
 2. "unused" and "returned" are in one sentence of the policy.
 3. "30" is in the *next* sentence.
 4. Every piece was in the source, so the claim passed. But the claim wasn't in the source.
 
-Checking against the best-matching *single sentence* catches it.
+Choose one sentence as evidence for this claim. The sentence about unused goods supports 14 days, so it fails the check for 30.
 
-The checker here is lexical: it compares words and numbers. That's a cheap stand-in. Production systems use an entailment (NLI) model or an LLM judge (Phase 11) for the semantic part. Keep a strict numeric check like this one in front of it, because numbers are where wrong claims do the most damage.
+The example uses word overlap and matching numbers. That’s inexpensive, but matching words can still have a different meaning in context. A production verifier might also use natural language inference (NLI) or an LLM judge (Phase 11). Keep an explicit check for quantities that must agree.
 
 ### Calibration
 
-Calibration asks: when the agent says 90%, is it right 90% of the time?
+If you take a group of answers scored around 90%, roughly nine in ten should be right. Calibration measures how closely confidence scores line up with those observed results.
 
 | Term | Meaning |
 |------|---------|
@@ -59,7 +59,7 @@ Calibration asks: when the agent says 90%, is it right 90% of the time?
 | ECE | Expected calibration error: the average gap between stated confidence and accuracy, weighted by how many answers fall in each band |
 | Histogram binning | Replace each band's stated confidence with the accuracy observed in it on held-out data |
 
-Calibrate on one set of answers and measure on another. Otherwise you're grading your own homework.
+Use one sample to fit the mapping and a separate, held-out sample to measure its error. Reusing the fitting sample would hide how well the mapping transfers.
 
 ## Build It
 
@@ -70,7 +70,7 @@ python3 main.py
 
 ### Step 1: verify each claim
 
-Why: a citation is a promise. This step checks it, one claim at a time, before the user sees it.
+Start with one claim and its cited passage. Pick a candidate sentence before looking for numbers, so a number from an unrelated policy rule can’t supply the evidence.
 
 ```python
 best = max(re.split(r"(?<=[.!?])\s+", passage), key=lambda s: len(words(claim) & words(s)))
@@ -87,18 +87,18 @@ return "supported"
 
 ### Step 2: calibrate
 
-Why: stated confidence is not a probability until it has been checked against real outcomes.
+Group the scored answers by confidence and calculate the fraction correct in each group. That observed fraction becomes the estimate for a new answer in the same band.
 
 ```python
 table = fit_binning(train)              # band -> observed accuracy, from answers we've graded
 p = calibrate(stated, table)            # what "95%" has actually meant
 ```
 
-The answers are simulated (seeded) for an overconfident agent. On a real system you'd grade a sample of real answers: by people, against ground truth, or with a careful judge (Phase 11).
+Here a fixed random seed makes the overconfident agent reproducible. For a deployed agent, collect grades on real answers using human review, known answers or a judge you’ve evaluated (Phase 11).
 
 ### Step 3: the card
 
-Why: this is where the signals reach the user. The card:
+Once you’ve checked the evidence and adjusted the score, decide what the customer sees. In this example the answer card does four things.
 
 1. Shows only supported claims, each with its source.
 2. Phrases the calibrated confidence in words ("very likely", "likely", "uncertain").
@@ -143,31 +143,31 @@ Q: Will my refund arrive before Friday?
 I'm not confident enough to answer this (estimated 50% chance of being right). I've passed it to a person.
 ```
 
-How to read Part 1:
+Compare each claim with the single policy sentence selected for it.
 
 1. **Two claims are supported.** Each matched one sentence, with all numbers present.
 2. **The "unused items, 30 days" claim is contradicted.** The matching sentence says 14 days.
-3. **The loyalty-shipping claim is unsupported.** Only 40% of its key words appear anywhere in the source.
+3. **The loyalty-shipping claim is unsupported.** Only 40% of its key words appear in the best-matching sentence.
 4. **The last claim is unsupported.** It had no citation at all.
 
-How to read Part 2:
+Read across each band to compare the stated score with the fraction of answers that were right.
 
 1. **The agent is overconfident in every band.** When it said 95%, it was right 83% of the time. When it said 70%, it was right 39% of the time.
 2. **Calibration cut the error from 0.187 to 0.054** on held-out answers.
 3. **The mapping is what makes the words honest.** A stated 0.93+ now means about 89%.
 
-How to read Part 3:
+Finally, look at what the customer gets after both checks.
 
 1. **The contradicted claim never reaches the user.** The "Not shown" line is there for reviewers and logs. In a product, it belongs in the step view (14.02), not in the answer.
 2. **"How I got this" comes from the trace.** It lists the three steps the agent took, in order.
 3. **The second question abstains.** Its only claim had no source, and "70% sure" has historically meant about 50%. The agent hands it to a person.
 
-One more thing to notice. The calibration mapping isn't monotonic:
+Look closely at the two highest confidence bands. The observed accuracy doesn’t rise with every increase in the stated score.
 
 - 0.97+ maps to 85%, below 0.93+'s 89%.
 - 0.85+ (67%) is barely above 0.75+ (66%).
 
-That's what about 80 answers per band does. Isotonic regression enforces monotonicity (exercise 2). More graded answers also shrink the noise.
+With about 80 answers per band, a few grades can shift a percentage noticeably. More grades reduce that sampling noise. Isotonic regression, which you can try in exercise 2, fits a mapping whose values never decrease.
 
 ### Run the tests
 
@@ -187,7 +187,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-trustworthy-answers.md` is a skill for making an agent's answers checkable: citation and verification rules, a calibration plan with held-out grading, confidence wording, abstention thresholds, and trace-based explanations.
+Use `outputs/skill-trustworthy-answers.md` to decide what counts as support for a claim, how to grade held-out answers and when to hand the question to a person. The trace can then explain how the agent reached the displayed result.
 
 ## Exercises
 

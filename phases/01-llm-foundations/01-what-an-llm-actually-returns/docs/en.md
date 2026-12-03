@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Lessons 3 and 5
 **Time:** ~45 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Read responses from OpenAI-compatible, Anthropic, and Ollama-native APIs.
 - Convert their different response formats into one `Completion` object.
 - Detect incomplete responses by checking the stop reason.
 - Read token log-probabilities and understand what they can and cannot tell you.
 
-## Why the response is more than text
+## The Problem
 
 Many examples use one line and stop there:
 
@@ -31,7 +31,7 @@ That gives you the text, but it hides important information:
 
 Providers use different field names for the same information. For example, a token-limit stop may appear as `finish_reason: "length"`, `stop_reason: "max_tokens"`, or `done_reason: "length"`.
 
-## Find the fields in each API
+## The Concept
 
 | Meaning | OpenAI-compatible | Anthropic | Ollama native |
 |---------|-------------------|-----------|---------------|
@@ -64,7 +64,7 @@ At each generation step, the model assigns probabilities to possible next tokens
 
 This can show where the model had several plausible choices. It is useful for understanding model behavior, but it is **not a measure of truth**. A model can be very confident and still be wrong.
 
-## Build it
+## Build It
 
 Run the example from the lesson's `code` folder:
 
@@ -169,7 +169,7 @@ python3 -m unittest -v test_main
 
 The nine tests cover each provider's response format, stop-reason mapping, unknown stop reasons, `null` content with tool calls, unknown response shapes, converting log-probabilities to probabilities, and formatting small percentages.
 
-## Use these libraries in real projects
+## Use It
 
 Several libraries already normalize provider responses:
 
@@ -182,7 +182,7 @@ Several libraries already normalize provider responses:
 
 Whichever library you use, find where it stores the stop reason and token usage. Check both on every model call.
 
-## Take it further
+## Ship It
 
 `outputs/skill-response-inspector.md` contains instructions for a coding agent to review code that calls LLM APIs. It looks for ignored stop reasons, unchecked truncation, `null` content with tool calls, and discarded usage. It can then add a normalized response type.
 
@@ -193,7 +193,7 @@ Whichever library you use, find where it stores the stop reason and token usage.
 3. **Medium.** Find a question where the first token from `llama3.2` has less than 60% probability. At temperature 0.8, does the answer change across runs?
 4. **Hard.** Parse a streamed response from Phase 0, Lesson 6 into the same `Completion` object. Include the final usage chunk.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -203,7 +203,7 @@ Whichever library you use, find where it stores the stop reason and token usage.
 | Log-probability | The natural log of the probability assigned to the token the model chose |
 | Top log-probabilities | The most likely alternative tokens at a position, with their log-probabilities |
 
-## Further reading
+## Further Reading
 
 - [OpenAI API reference: Chat completion object](https://platform.openai.com/docs/api-reference/chat/object)
 - [Anthropic: Messages API stop reasons](https://docs.anthropic.com/en/api/handling-stop-reasons)

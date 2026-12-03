@@ -1,6 +1,6 @@
 # Task Decomposition Trees
 
-> Split a goal into subgoals until every leaf is one tool call. Mark which splits need everything (AND) and which need any one option (OR), bound the tree, and let failures fall back locally instead of sinking the whole plan.
+> An offsite needs a venue and tickets, but either of two venues will do. A task tree can express both kinds of choice.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-Lesson 2's plan was a flat list. A flat list works when every step is known up front and nothing has alternatives. "Organise the team offsite" is not like that:
+Suppose you're organizing the team offsite. The release plan in Lesson 2 was a single sequence, but your venue might be full and each traveler needs a separate booking.
 
 - "Secure a venue" has alternatives: the Lakeside Hotel, or the Old Mill if Lakeside is full.
 - "Get everyone there" is the same action repeated for each person.
 - Some subgoals are one tool call. Others need more thought before they become tool calls.
 
-A flat plan has two bad options. It commits to Lakeside and fails when Lakeside is full. Or the model must be asked again (Lesson 8). A tree writes the alternative into the plan.
+If your list only says “book Lakeside”, the executor has to stop or ask for a new plan when Lakeside is full (Lesson 8). Put the Old Mill in a fallback branch and the executor already knows what else to try.
 
-There is a second problem with "let the model break it down": it doesn't know when to stop. Without limits, decomposition happily produces 60 subtasks, three levels of "plan the plan", and leaves like "make sure everything goes well" that no tool can do.
+Set a stopping rule for the planner. A goal like “make sure everything goes well” might sound reasonable, but the executor needs a specific tool it can call. Repeatedly subdividing that vague goal also consumes calls.
 
 ## The Concept
 
@@ -36,13 +36,13 @@ There is a second problem with "let the model break it down": it doesn't know wh
 | **OR** | Any one of these will do | One child succeeds | In order, stopping at the first success |
 | **Primitive** | One tool call | The tool succeeds | — |
 
-This shape comes from hierarchical task networks (HTN) in classical planning. It is also what behaviour trees use in games and robotics, where AND is a "sequence" and OR is a "fallback". Here a model fills the tree in.
+Hierarchical task networks (HTN) in classical planning also break goals into smaller tasks. In game and robotics behaviour trees, a sequence requires every child to succeed, and a fallback tries alternatives in order. Here a model proposes the children.
 
 ### One question per node
 
-For each goal, the decomposer answers one question: is this a single tool call? If not, is it AND or OR, and with which subgoals?
+Start with one goal. If a tool can do it directly, return that call. Otherwise ask which smaller goals are required together (AND) or can substitute for one another (OR).
 
-The reply is a small JSON object that code can check. That is easier to verify than one huge plan.
+Each reply describes just one node in JSON. Validate its shape and children there, before paying to expand the rest of the tree.
 
 ### Bounds
 
@@ -55,9 +55,9 @@ The reply is a small JSON object that code can check. That is easier to verify t
 
 ### Order inside AND matters
 
-AND runs its children in order and stops at the first failure. So put the step most likely to fail first. Put the step that everything else depends on first too.
+AND stops on the first failed child. Put prerequisites before their dependents. Among independent children, attempting a likely failure early can save work and avoid bookings you'll have to cancel.
 
-Example: if no venue can be booked, you don't want three train tickets already bought.
+In the offsite plan, secure the venue before buying three train tickets.
 
 ## Build It
 
@@ -115,11 +115,11 @@ It calls the decomposer for the goal. Then it does one of two things:
 - returns a primitive leaf, after verifying that the tool exists
 - recurses into the children
 
-At `max_depth` it forces a leaf. A decomposer that keeps splitting must then produce a real tool call, or fail loudly. A shared counter enforces `max_nodes` across the whole tree.
+At `max_depth`, the next answer must name a real tool. If it can't, the build reports an error. All branches share the `max_nodes` counter so several short branches can't spend more than the whole-tree budget.
 
 ### Step 2: `run()`
 
-It runs depth-first and logs each node with indentation.
+`run()` follows one branch to its leaves before moving to a sibling. Use the indentation in its log to see which action belongs to which parent.
 
 - Python's `all()` and `any()` give AND and OR their short-circuit behaviour for free.
 - Each node records `done` or `failed`.

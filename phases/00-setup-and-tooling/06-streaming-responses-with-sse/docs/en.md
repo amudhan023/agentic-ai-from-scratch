@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Calling an LLM over raw HTTP
 **Time:** ~40 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Read the Server-Sent Events (SSE) format used by many LLM APIs.
 - Build a parser that works even when the network splits data in the middle of a line or a UTF-8 character.
 - Rebuild streamed text and tool calls from small pieces.
 - Measure time to first token (TTFT) and understand when streaming helps an agent.
 
-## Why streaming needs care
+## The Problem
 
 Imagine a local model takes three seconds to return a complete answer. Without streaming, the user sees nothing for all three seconds. With streaming, the first words may appear after half a second.
 
@@ -26,7 +26,7 @@ But a quick implementation can break on a real network:
 
 The common mistake is treating a byte stream as if it were a list of complete messages. This lesson builds a parser that waits until it has enough data.
 
-## Understand the SSE format
+## The Concept
 
 When you send `"stream": true`, the server responds with `Content-Type: text/event-stream`. A response might look like this:
 
@@ -85,7 +85,7 @@ Do not parse the arguments as JSON until the stream has finished. The fragments 
 | Tool call that your code will execute | Wait for the full arguments before running the tool. |
 | Batch jobs and evals | Usually no. A normal response is simpler. |
 
-## Build it
+## Build It
 
 Run the demo from the lesson's `code` folder:
 
@@ -183,14 +183,14 @@ One final detail: token `usage` appears at the end because the request sets `str
 python3 -m unittest -v test_main
 ```
 
-## Use streaming in real projects
+## Use It
 
 - **OpenAI SDK:** Setting `stream=True` returns an iterator of parsed chunks. The chunks contain the same deltas used in this lesson.
 - **Anthropic SDK:** `client.messages.stream(...)` uses named SSE events such as `message_start`, `content_block_delta`, and `message_stop`. Tool arguments arrive through `input_json_delta` events. The parser idea is the same; the event names differ.
 - **Vercel AI SDK** and many agent interfaces stream data to the browser over SSE. The browser's `EventSource` can parse the format. If you use `fetch` with a stream reader, you need the same buffering and decoding logic shown here.
 - **Reverse proxies:** Make sure they do not buffer the response. With nginx, `X-Accel-Buffering: no` can disable buffering for the response. Otherwise, the proxy may hold the chunks and send them all at the end.
 
-## Take it further
+## Ship It
 
 `outputs/skill-streaming-review.md` contains instructions for a coding agent to review streaming code. It looks for common mistakes: splitting each chunk into lines, decoding UTF-8 without an incremental decoder, parsing tool arguments too early, forgetting `include_usage`, and proxy buffering.
 
@@ -203,7 +203,7 @@ It also adds a test that feeds the stream one byte at a time.
 3. **Medium.** Add support for Anthropic's stream format. Handle `event:` names, `content_block_delta` events with `text_delta` and `input_json_delta`, and `message_delta` for the stop reason.
 4. **Hard.** Detect the first real-model failure while the stream is still arriving. If content starts with `{"name":`, buffer it instead of showing it as an answer. At the end, either convert it into a real tool call after schema validation or return an error observation to the agent.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -213,7 +213,7 @@ It also adds a test that feeds the stream one byte at a time.
 | Incremental decoder | A decoder that keeps incomplete UTF-8 bytes until the rest of a character arrives |
 | `include_usage` | A stream option that asks for a final chunk containing token usage |
 
-## Further reading
+## Further Reading
 
 - [WHATWG HTML spec: Parsing a server-sent event stream](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)
 - [OpenAI: Streaming API responses](https://platform.openai.com/docs/api-reference/chat-streaming)

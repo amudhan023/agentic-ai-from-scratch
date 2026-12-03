@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Python and TypeScript for agents
 **Time:** ~35 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Understand traces and spans, and why they are especially useful for agents.
 - Build a tracer with nested spans that works across threads and asyncio tasks using `contextvars`.
 - Record model and tool calls with OpenTelemetry GenAI attribute names (`gen_ai.*`).
 - Export traces as JSONL, remove secrets, and display a waterfall showing time and token usage.
 
-## Why agents need traces
+## The Problem
 
 An agent gives a support customer the wrong answer. Where did things go wrong? The model may have misunderstood the question. Retrieval may have returned the wrong document. Or a tool may have failed, and the agent may have continued without handling the error properly.
 
@@ -29,7 +29,7 @@ Later lessons use these traces too:
 - Phase 11 evals score agent *trajectories*. A trajectory is the sequence of steps recorded in a trace.
 - When a loop gets stuck in Phase 3, the first useful question is often: "Can we look at the trace?"
 
-## Understand traces and spans
+## The Concept
 
 | Concept | Meaning | Example in an agent |
 |---------|---------|---------------------|
@@ -70,7 +70,7 @@ The tests in this lesson check this thread behavior so it is clear when context 
 1. **Record errors and re-raise them.** Mark the span as `error`, add an `exception` event, and let the exception continue to the caller. Do not hide failures just to keep the trace clean.
 2. **Remove secrets before exporting.** Traces may contain prompts, tool arguments, and request headers. Use the redactor from Lesson 04 before writing trace data to a file or sending it to a backend.
 
-## Build it
+## Build It
 
 Run the example from the lesson's `code` folder:
 
@@ -149,14 +149,14 @@ JSONL is easy to append to and search. You can also load it into pandas or DuckD
 python3 -m unittest -v test_main
 ```
 
-## Use tracing in real projects
+## Use It
 
 - **OpenTelemetry SDK** (`opentelemetry-sdk`) provides the same `with tracer.start_as_current_span(...)` pattern, plus exporters that send traces to backends over OTLP.
 - **OpenLLMetry** and **OpenInference** can automatically instrument OpenAI, Anthropic, and LangChain calls with `gen_ai.*` attributes.
 - **Langfuse**, **Arize Phoenix**, **LangSmith**, and **Braintrust** provide trace viewers for LLM applications. Most support OTLP.
 - The **OpenAI Agents SDK** and **Claude Agent SDK** include tracing for agent runs. You will compare their traces with your own in Phase 9.
 
-## Take it further
+## Ship It
 
 `outputs/skill-trace-reader.md` contains instructions for a coding agent to inspect a JSONL trace and explain where time and tokens went. It looks for slow spans, failed tools, growing token counts, retry loops, and repeated operations that may be suspicious.
 
@@ -167,7 +167,7 @@ python3 -m unittest -v test_main
 3. **Medium.** Add a `--slowest N` option when rendering a saved trace. Print the N slowest spans and their attributes.
 4. **Hard.** Add this tracer to the agent loop from Phase 3, Lesson 1, then run it against Ollama. Compare a successful trace with one where the model writes its tool call as plain text.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -177,7 +177,7 @@ python3 -m unittest -v test_main
 | GenAI semantic conventions | OpenTelemetry's standard attribute names for model and agent operations |
 | Waterfall | A timeline that shows spans as bars, nested under their parent spans |
 
-## Further reading
+## Further Reading
 
 - [OpenTelemetry: Semantic conventions for generative AI](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
 - [OpenTelemetry: Traces concepts](https://opentelemetry.io/docs/concepts/signals/traces/)

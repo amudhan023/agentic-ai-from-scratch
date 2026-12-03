@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Your agent dev environment
 **Time:** ~30 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Choose a model provider through environment variables instead of hard-coding it.
 - Load `.env` files safely and stop git from committing them.
 - Hide API keys in logs, errors, and traces.
 - Handle rate limits and temporary outages with retries and a token bucket.
 
-## Why this matters
+## The Problem
 
 A chatbot may make one model call for each user message. An agent can make 10 to 100 calls for one task: it plans, calls a tool, reads the result, and may repeat the process.
 
@@ -27,7 +27,7 @@ At that volume, problems that seem unusual become common:
 
 This lesson gives you a small set of patterns to handle these problems.
 
-## The core ideas
+## The Concept
 
 ### Use one interface for several providers
 
@@ -85,7 +85,7 @@ A **token bucket** starts with a fixed number of tokens and refills them over ti
 
 This allows a short burst of requests, then keeps traffic near a steady rate. It helps your client stay within the provider's limits.
 
-## Build it
+## Build It
 
 Run the demo from the lesson's `code` folder:
 
@@ -165,14 +165,14 @@ python3 -m unittest -v test_main
 
 The 15 tests include one that creates a temporary git repository. It confirms that the loader refuses to read `.env` until git ignores the file.
 
-## Use these tools in real projects
+## Use It
 
 - The **OpenAI** and **Anthropic** Python SDKs retry common temporary errors such as 408, 409, 429, and 5xx responses. Their default is two retries; you can change it with `max_retries=`. They also honor `Retry-After`.
 - **tenacity** is a widely used Python library for retry policies. **p-retry** provides similar behavior in TypeScript.
 - **LiteLLM** and **OpenRouter** provide one OpenAI-compatible interface for several model providers. They can also help configure fallbacks.
 - **python-dotenv** and **direnv** load `.env` values. Use them with **gitleaks** or GitHub secret scanning to catch exposed credentials.
 
-## Take it further
+## Ship It
 
 `outputs/skill-provider-hygiene.md` contains instructions for a coding agent to review an agent project for common provider and key-management problems. It checks for hard-coded keys, unsafe `.env` handling, unredacted logs, retries on authentication errors, and missing rate limits.
 
@@ -183,7 +183,7 @@ The 15 tests include one that creates a temporary git repository. It confirms th
 3. **Medium.** Add a provider fallback chain. If the selected provider still returns a retryable error after all retries, try the next configured provider. What needs to stay consistent across providers for this to be safe?
 4. **Hard.** Change `TokenBucket` to count tokens instead of requests. Providers may limit tokens per minute as well as requests per minute. Add `acquire(cost)` to accept the estimated prompt and output token count.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -193,7 +193,7 @@ The 15 tests include one that creates a temporary git repository. It confirms th
 | Full jitter | Choosing a random wait between zero and the current backoff limit |
 | Token bucket | A rate limiter that allows a short burst, then controls the average request rate |
 
-## Further reading
+## Further Reading
 
 - [AWS Architecture Blog: Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)
 - [OpenAI: Rate limits guide](https://platform.openai.com/docs/guides/rate-limits)

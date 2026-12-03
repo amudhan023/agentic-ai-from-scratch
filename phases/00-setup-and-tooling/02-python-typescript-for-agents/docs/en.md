@@ -7,14 +7,14 @@
 **Prerequisites:** Phase 0 · Your agent dev environment
 **Time:** ~60 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Represent chat messages with clear types, and check data when it enters your program.
 - Run model and tool calls at the same time without starting too many.
 - Set a timeout for each call so one slow request cannot hold up the agent.
 - Stream a response as it arrives, in both Python and TypeScript.
 
-## Why these features matter
+## The Problem
 
 You do not need to learn every feature of Python or TypeScript before building an agent. Start with four common problems:
 
@@ -25,7 +25,7 @@ You do not need to learn every feature of Python or TypeScript before building a
 
 These are not framework problems. They are basic programming problems. Once you understand the patterns, you will recognize them in every agent framework and SDK in this course.
 
-## The core ideas
+## The Concept
 
 The same patterns work in both languages. The syntax is different:
 
@@ -62,7 +62,7 @@ A streaming API sends a response in pieces. A generator gives you a simple way t
 
 Python uses `yield`. TypeScript uses an async generator and `for await`. In Lesson 06, you will use this idea to read a real server-sent events (SSE) stream.
 
-## Build it
+## Build It
 
 Run both examples from this lesson's `code` folder:
 
@@ -131,7 +131,7 @@ python3 -m unittest -v test_main
 
 The tests check JSON conversion, input validation, concurrency speedup, the concurrency limit, timeout handling, and lazy generator behavior. If Node 23.6+ is installed, the suite also runs `main.ts` and checks its output.
 
-## Where you'll see these patterns
+## Use It
 
 - **Pydantic** uses Python models to validate data, including message and tool arguments.
 - **Zod** provides a similar approach in TypeScript. The OpenAI and Vercel AI SDKs use it for schemas.
@@ -139,7 +139,7 @@ The tests check JSON conversion, input validation, concurrency speedup, the conc
 - **`p-limit`** is a popular npm package for limiting concurrent TypeScript work.
 - Most SDKs expose streaming as an iterator: `for chunk in stream:` in Python or `for await (const chunk of stream)` in TypeScript.
 
-## Take it further
+## Ship It
 
 `outputs/prompt-agent-code-review.md` contains a review prompt you can use with a coding agent. It checks for the four problems in this lesson: unchecked JSON, unlimited concurrent work, missing timeouts, and responses that are not streamed.
 
@@ -150,7 +150,7 @@ The tests check JSON conversion, input validation, concurrency speedup, the conc
 3. **Medium.** Add up to two retries to `call_one` when it times out. Wait 0.1 seconds before the first retry and 0.2 seconds before the second. Make sure the call does not hold the semaphore while it sleeps.
 4. **Hard.** Port `run_concurrent` to TypeScript with `AbortController`. Make sure a timed-out request is cancelled, not just ignored.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -160,7 +160,7 @@ The tests check JSON conversion, input validation, concurrency speedup, the conc
 | Timeout | The maximum time you will wait for a call before reporting an error |
 | Generator | A function that returns values one at a time when the caller asks for them |
 
-## Further reading
+## Further Reading
 
 - [Python docs: asyncio tasks (`gather`, `wait_for`, and `TaskGroup`)](https://docs.python.org/3/library/asyncio-task.html)
 - [Python docs: `typing.Literal` and dataclasses](https://docs.python.org/3/library/typing.html#typing.Literal)

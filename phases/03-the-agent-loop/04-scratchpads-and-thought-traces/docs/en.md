@@ -1,6 +1,6 @@
 # Scratchpads and Thought Traces
 
-> Reasoning is for the agent and for you. The user gets the answer. Decide where each thought lives, and check the model can actually use it.
+> Keep the facts the next turn needs in a scratchpad, and give readers an answer they can use.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,24 +16,22 @@
 
 ## The Problem
 
-In ReAct (Lesson 2), every step starts with a written `Thought:`. Native tool calling does not require one. A model can jump straight from the question to a tool call with no visible reasoning.
+To compare Everest and K2, the agent needs two heights, their difference, and a unit conversion. A native tool call can request either height without saying what it plans to do next. Text ReAct (Lesson 2) makes that plan visible in a `Thought:` line.
 
-That is efficient, but you lose two things:
+A short working note can help in two ways.
 
-- **The model loses a place to plan.** For example: "I need both heights, then the difference, then feet."
-- **You lose the record of *why* it did what it did.** You need that record most when something goes wrong.
+- The agent can record the steps still to do after the first lookup.
+- A developer can check the model's stated plan against the calls it actually made.
 
-The opposite failure is just as common. Reasoning leaks into the answer. The user asks a simple question and gets back: "<thinking>Round to the nearest foot.</thinking> Everest is about 781 ft taller".
+A working note can also turn up in the final reply. Someone who asked for the height difference shouldn't have to pick the answer out of a paragraph of scratch work.
 
-Long runs add a third problem. Lesson 11 trims old messages to save tokens. Say the Everest height was looked up at step 2, and step 2 has since been trimmed. The agent has now forgotten the number. It will look it up again, or worse, guess.
-
-So we have three questions to answer. Where do thoughts go? Who gets to see them? And how do we keep the important facts alive?
+If the first lookup drops out of a shortened history, the agent still needs its value. Store the height separately so the next request can include it.
 
 ## The Concept
 
 ### Three places for reasoning
 
-An agent can keep its reasoning in three different places. They differ in one important way: whether the reasoning survives when old messages are trimmed.
+Where you keep a note determines who sees it and how long it stays available to the model.
 
 | Where | How | Survives trimming? | Seen by user? |
 |-------|-----|-------------------|---------------|
@@ -41,11 +39,11 @@ An agent can keep its reasoning in three different places. They differ in one im
 | **Think tool** | `think(thought)`, a tool that does nothing and returns "ok" | Only while the message is kept | No |
 | **Scratchpad notes** | `note(key, value)`, pinned into the system prompt every turn | **Yes** | No |
 
-The `think` tool idea comes from Anthropic's engineering blog. The idea: give the model an explicit, cheap place to stop and reason between tool calls. It helped most in long tool chains where the model had policies to follow.
+Anthropic's engineering blog describes a `think` tool for writing down a plan between calls. Its reported gains were strongest in long tool workflows with policies to follow.
 
 ### Two audiences
 
-The same reasoning has two possible readers, and they should see different things.
+Use the trace to understand what the model wrote during the run. Use the answer to communicate the result. A trace records visible messages and tool requests. It can't tell you everything that happened inside the model.
 
 | Audience | Gets | How |
 |----------|------|-----|
@@ -54,7 +52,7 @@ The same reasoning has two possible readers, and they should see different thing
 
 ## Build It
 
-Run the demo first:
+Run the scripted mountain comparison and compare the three parts of the output.
 
 ```bash
 cd code
@@ -73,13 +71,13 @@ pinned notes: {'everest_m': '8849', 'k2_m': '8611'}
 answer (for the user): Everest is about **781 ft** taller than K2 (8,849 m vs 8,611 m).
 ```
 
-Three things are visible here. The developer sees four thoughts, each tagged with a step and a source. The pinned notes hold both heights. And the user sees only a clean answer.
+The four trace entries tell a developer which step produced each note. The pinned dictionary holds the two measurements, and the answer states their difference in feet.
 
-The demo runs with `keep_last=4`, so the model sees only the last four messages. Even so, both heights stay in view, because they are pinned as notes.
+With `keep_last=4`, the system message and task remain alongside a short tail of the conversation. Both heights remain available after the original lookups leave that tail.
 
 ### Step 1: `Scratchpad`
 
-The `Scratchpad` class has three small methods:
+Each method gives the scratchpad a different job.
 
 - `think()` appends to the trace and returns `"ok"`. It changes nothing else.
 - `note()` stores a fact.
@@ -89,9 +87,9 @@ Both `think` and `note` are offered to the model as ordinary tools, with descrip
 
 ### Step 2: Notes pinned every turn
 
-Before each model call, the loop rebuilds the system message as `SYSTEM + pad.pinned()`. You can trim the message history however you like, because the notes are re-rendered from the scratchpad on every turn.
+Before asking the model again, the loop builds the system message from `SYSTEM + pad.pinned()`. Trimming old conversation messages leaves the separate notes intact. In a deployed system, treat note values as data even when you reinsert them into a request.
 
-`test_notes_survive_trimming` proves it. In the trimmed view, the looked-up text "8849 metres" is gone, but `everest_m: 8849` is still in the system prompt.
+In `test_notes_survive_trimming`, search the shortened conversation for “8849 metres”. That original observation is gone. The system message still carries `everest_m: 8849`.
 
 `trim()` keeps the system message, the task, and the last *N* messages. It never starts the tail on a `tool` message. The reason: a tool result without the assistant call that requested it is rejected by most APIs.
 
@@ -103,11 +101,11 @@ Three sources feed `pad.trace`:
 2. Text written next to tool calls (called `inline`).
 3. `<thinking>` tags anywhere in a reply (called `tag`).
 
-The final answer then passes through `for_user()`. The trace is for logs, tracing (Phase 0 · Lesson 7) and debugging. It never goes to the user.
+`for_user()` removes the demo's marked-up scratch work from the final answer. Send the structured trace to the developer's debugging view (Phase 0 · Lesson 7). Tag removal alone can't recognize every possible piece of working text.
 
 ### Step 4: Does a real model use the think tool?
 
-The mechanics are code, so tests can prove they work. Whether a *model* makes good use of them is a different question. Let's measure it:
+The scripted run checks that the tools work. To see whether a model chooses to use them, compare runs with and without the extra tool.
 
 ```bash
 python3 main.py --trials 10      # llama3.2, temperature 0.8, notes off
@@ -120,11 +118,11 @@ with think tool     correct 0/10  avg steps 2.0  think calls 0  successful looku
 
 `llama3.2` never called `think`. And every single run took **exactly 2 steps**: one tool call, then an answer from memory. The tool call was often the calculator with words inside it, like `"Mount Everest height in feet - K2 height in feet"`. An earlier batch scored 1/10 with the tool and 0/10 without, with the same pattern.
 
-"Exactly 2 steps every time" is a clue, not a coincidence. Lesson 11 found the cause in the `llama3.2` chat template. The template lists the tools only next to the **last user message**. After the first tool result, the last message is a tool message, so the model sees no tools at all. Every run gets one turn in which tools are visible. If the model spent that turn on `think`, it would never call a real tool.
+The two-step pattern pointed to the chat template installed for this experiment. It rendered the tool list beside the last user message. A tool result ended the next request, so the schemas disappeared just when the model needed a second tool. Spending the first turn on `think` would have left neither height available.
 
 ### Step 5: Keep the tools visible
 
-`keep_tools_visible(llm)` wraps the model. When the last message is a tool result, it adds one user turn: "Continue: call another tool, or give the final answer." This is added to **the request only**, not to the stored history.
+`keep_tools_visible(llm)` adds a short user turn after a tool result so the template renders the schemas again. The wrapper changes the outgoing request and leaves the saved transcript intact.
 
 ```bash
 python3 main.py --trials 10 --reprompt
@@ -135,7 +133,7 @@ without think tool  correct 0/10  avg steps 10.0  think calls 0  successful look
 with think tool     correct 0/10  avg steps 10.0  think calls 0  successful lookups 2
 ```
 
-The fix worked mechanically. The model kept calling tools, and every run used its whole 10-step budget. But it still never called `think`, and it still never got the answer. A transcript shows why:
+The repeated calls show that the model could see the tools again. All runs reached the 10-step limit without using `think` or completing the comparison. Read the requested topic in the next trace.
 
 ```text
   lookup {"topic":"Mount Everest height vs K2 height"}
@@ -149,7 +147,7 @@ The fix worked mechanically. The model kept calling tools, and every run used it
 
 Our `lookup` tool only matches exact topics. The model kept asking for both mountains in one query, and it kept repeating itself. Once, it followed the tool's hint (`Try e.g. 'K2 height'`) and got a real result. Then it went back to the combined query.
 
-Put the findings together. They stack on top of each other:
+Three separate decisions affected this run.
 
 1. **The think tool's value depends on the model.** This 3B model never used it in more than 30 runs where it was offered.
 2. **A chat template can hide the tools after the first call.** Check yours before you blame the model.
@@ -165,7 +163,7 @@ There are nine tests. They cover trace sources, clean answers, the think tool ch
 
 ## Use It
 
-You will see the same ideas under different names in production systems:
+Compare where these systems put working notes and what a developer is allowed to inspect.
 
 | Feature | Where you'll see it |
 |---------|---------------------|
@@ -175,11 +173,11 @@ You will see the same ideas under different names in production systems:
 | Think tool | Anthropic's documented pattern: a no-op tool for reasoning between tool calls |
 | Scratchpad / memory tools | LangGraph state keys, OpenAI Agents SDK context, Claude memory tool |
 
-If a model has built-in reasoning, you mostly need the *trace* half of this lesson. Log the reasoning separately. Never show raw reasoning to users. And budget its tokens.
+If your provider exposes a reasoning summary or usage count, keep it separate from the final answer and account for its tokens. Use the calls and observations to verify the steps you can see.
 
 ## Ship It
 
-`outputs/skill-agent-scratchpad.md` is a skill that adds a scratchpad to an agent. It covers pinned notes, a developer-only thought trace, answer cleaning, and a check of how the chat template renders tools.
+Use `outputs/skill-agent-scratchpad.md` to add pinned facts, separate developer traces from answers, and inspect whether your chat template still presents the tools after a tool result.
 
 ## Exercises
 

@@ -7,14 +7,14 @@
 **Prerequisites:** None
 **Time:** ~45 minutes
 
-## What you'll learn
+## Learning Objectives
 
 - Set up the four parts your agent depends on: your machine, runtimes, model access, and agent code.
 - Install Python and create a virtual environment with `uv`. Set up Node if you want to run the TypeScript lesson.
 - Connect to a local model with Ollama or a hosted model through the OpenAI-compatible API.
 - Keep API keys out of source code and git, and use `agent-doctor` to check your setup.
 
-## Start with the environment
+## The Problem
 
 Your first agent may fail before it does anything useful. That is normal. The important part is finding the real cause.
 
@@ -30,7 +30,7 @@ These problems are easy to mistake for bugs in your agent. Check the environment
 
 The course has different paths. You can start without Docker, and you do not need LangGraph until Phase 9. The setup checker therefore checks only what your chosen path needs. Optional tools show as warnings instead of blocking you.
 
-## Understand the four layers
+## The Concept
 
 ![The agent dev stack: machine, runtimes, model access and your agent, with the agent-doctor routes that check each layer](assets/agent-dev-stack.svg)
 
@@ -91,7 +91,7 @@ Follow these rules from the beginning:
 2. It is safe to print the names of environment variables. Do not print their values. `agent-doctor` checks this behavior.
 3. If a key gets committed, rotate it immediately. Removing the file or commit does not remove copies from clones, forks, or caches.
 
-## Build it
+## Build It
 
 ### 1. Prepare your machine
 
@@ -283,7 +283,7 @@ cd phases/00-setup-and-tooling/01-your-agent-dev-environment/code
 python3 -m unittest -v
 ```
 
-## What you'll need later
+## Use It
 
 | Tool | Used in | When to install |
 |------|---------|-----------------|
@@ -304,7 +304,7 @@ In a real project, these tools can make setup easier:
 - **LiteLLM** or **OpenRouter** can provide one OpenAI-compatible endpoint for several model providers. Your `AGENT_BASE_URL` setup can stay the same.
 - **Dev containers** describe the development environment in files, so new contributors can set it up with fewer manual steps.
 
-## Take it further
+## Ship It
 
 `outputs/skill-agent-doctor.md` contains instructions for a coding agent that can help diagnose a broken setup. It runs `agent-doctor --json`, reads the result, and walks through fixes one at a time, starting with the machine layer.
 
@@ -315,7 +315,7 @@ In a real project, these tools can make setup easier:
 3. **Medium.** Extend `check_secrets` to scan tracked files for strings that look like keys, such as `sk-`, `ghp_`, and `AKIA`. Report the file and line number, but never print the matching secret. *Hint:* `git grep -n -E` can find the strings. Think about how to avoid false positives in test fixtures.
 4. **Hard.** Run `agent-doctor --route start` in GitHub Actions on Linux, macOS, and Windows. Make sure the Windows job uses warnings where a requirement is optional, and check that every `fix:` command works on the operating system where it appears.
 
-## Key terms
+## Key Terms
 
 | Term | In simple words |
 |------|-----------------|
@@ -328,7 +328,7 @@ In a real project, these tools can make setup easier:
 | WSL2 | A Linux environment on Windows that provides bash and POSIX features used by the course |
 | Secret | A credential, such as an API key, that must stay out of code, logs, and git |
 
-## Further reading
+## Further Reading
 
 - [uv documentation](https://docs.astral.sh/uv/)
 - [Python docs: `venv`](https://docs.python.org/3/library/venv.html)

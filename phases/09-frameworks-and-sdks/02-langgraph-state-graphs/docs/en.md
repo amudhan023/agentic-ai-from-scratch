@@ -1,6 +1,6 @@
 # LangGraph: State Graphs
 
-> LangGraph is your Phase 3 loop drawn as a graph. Nodes return partial state, reducers merge it, conditional edges decide what runs next, and a checkpointer saves state after every step. Those checkpoints give you pause-for-approval, resume-after-crash and time travel. Build the four parts by hand and the library stops being magic.
+> A state graph can save where a refund request stopped and resume at the approval step when a person is ready.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_langgraph.py` needs `langgraph`)
@@ -16,18 +16,9 @@
 
 ## The Problem
 
-Your agent issues refunds. Legal says no refund goes out without a person approving it.
+A customer wants a refund that needs a person's approval. If your loop blocks on `input()`, the running process has to stay alive while the reviewer is away. A restart would lose both the conversation and the pending action.
 
-In a plain while-loop, that means blocking a thread on `input()` while a human goes to lunch. If the process restarts, you lose the conversation and the half-finished task.
-
-What you need is an agent that:
-
-1. Saves its state after every step.
-2. Can stop at a named point.
-3. Can wait for hours.
-4. Can continue on a different machine as if nothing happened.
-
-That is the problem LangGraph was built around. It is worth seeing how little code the core takes.
+Save the current state and the name of the next step after each transition. Now the graph can pause before a refund, wait hours, and resume from that point. To resume in another process or on another machine, both runs need access to the saved checkpoint.
 
 ## The Concept
 
@@ -40,7 +31,7 @@ That is the problem LangGraph was built around. It is worth seeing how little co
 | **Checkpointer** | Saves state + next node after each step, per thread | `MemorySaver` |
 | **Interrupt** | Stop before a node, return, resume later | `interrupt_before=("tools",)` |
 
-The agent graph:
+Read the arrows as decisions about which function runs next.
 
 | From | To | When |
 |------|----|------|
@@ -49,7 +40,7 @@ The agent graph:
 | `model` | `END` | it doesn't |
 | `tools` | `model` | always |
 
-**Why reducers?** Nodes return only what they changed. Say `tools` returns `{"messages": [tool_result]}` and the key simply overwrites. You have just deleted the whole conversation. A reducer per key says "append" instead.
+What if `tools` returns `{"messages": [tool_result]}`? Assigning that list would erase earlier turns. A **reducer** tells the graph how to combine updates for a particular key. For the conversation, append the new messages.
 
 - In real LangGraph you attach it with `Annotated[list, operator.add]` or the built-in `add_messages`.
 - When two nodes run in parallel in the same step, reducers are also how their updates combine.
@@ -86,15 +77,13 @@ while node != END:
     self._save(thread, Checkpoint(step, state, node))
 ```
 
-Each step saves the state and the next node. Our default budget is 25 steps.
+Each checkpoint records both the updated state and the next node to run. The local demo allows 25 steps before it raises an error.
 
-Real LangGraph also raises `GraphRecursionError` when `recursion_limit` is hit. But its default has changed between releases: 1.2.24 defaults to 10,007 steps, where older releases used 25. Set it yourself rather than trusting the default.
+LangGraph raises `GraphRecursionError` when the run reaches `recursion_limit`. Version 1.2.24 defaults to 10,007 steps, while older versions used 25. Choose a limit explicitly so a version change doesn't silently change your budget.
 
 ### Step 3: resume
 
-`invoke(None, config)` loads the latest checkpoint for the thread and continues from its `next` node.
-
-The checkpoint holds everything. So the graph object can be brand new, built in another process. One of the tests proves this.
+Call `invoke(None, config)` with the same thread identifier. The runner loads that thread's latest checkpoint and starts at its saved `next` node. A fresh graph object can resume if it uses the same checkpoint store, as the test demonstrates.
 
 ### Step 4: the agent
 
@@ -124,7 +113,7 @@ checkpoints saved for thread 'customer-42': 5
   step 5: 6 messages, next -> __end__
 ```
 
-The agent paused before every tool batch. In a real app you would interrupt only before the dangerous one (Exercise 1). Or you could call LangGraph's `interrupt()` inside the tool node, to pause with a question for the human.
+For the demo, every tool batch pauses. In a refund service you might place the interrupt only on the refund path (Exercise 1). LangGraph also lets a tool node call `interrupt()` with the actual approval question.
 
 ### Step 6: the real library
 
@@ -144,7 +133,7 @@ answer: Done: I refunded $79.00 for your headphones (order A-1001).
 checkpoints saved: 7
 ```
 
-Same pauses, same answer. Two differences are worth knowing:
+Both implementations pause before the tool batch and finish with the same answer. Check these differences when comparing their checkpoint histories.
 
 - LangGraph saves two more checkpoints than ours. Step −1 holds the raw input, and step 0 holds the state after `START` applied it.
 - Its `get_state(cfg).next` is a tuple, because several nodes can run in the same step.
@@ -181,7 +170,7 @@ When to reach for LangGraph:
 - You need human-in-the-loop pauses.
 - You want explicit control over a multi-step workflow.
 
-If your agent is a single one that runs for a few seconds, Phase 3's loop is less to learn and less to debug.
+For a short single-agent task, count the graph features you'll actually use. The Phase 3 loop takes less code to follow when you don't need saved state or branching.
 
 ## Ship It
 
