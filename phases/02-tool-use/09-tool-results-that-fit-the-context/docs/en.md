@@ -1,6 +1,6 @@
 # Tool Results That Fit the Context
 
-> A tool's result is part of the prompt. Return the fields, the rows and the computation the answer needs, not everything you have, and the model gets cheaper and more accurate at once.
+> Return the rows, counts and units the user needs, and make partial results easy to recognize.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,9 @@
 
 ## The Problem
 
-The easy way to write a search tool is to return what the database returns: every match, every field, pretty-printed.
+Someone asks for the cheapest kettle that's in stock. Your catalogue has 40 kettles. Returning every field for every kettle takes about 33,000 characters, roughly 9,200 tokens in the measured prompt. A later agent step may send the same result again.
 
-For the 40 kettles in this lesson's catalogue, that is 33,000 characters. It is about 9,200 real tokens, and it is re-sent on every later step of the run (Phase 3 · Lesson 11). It doesn't even help. Asked for the cheapest in-stock kettle, llama3.2 read that wall of JSON and named the wrong one.
-
-The model has to *find* the answer in whatever you return. Every irrelevant field, and every row it has to compare, is another chance to get it wrong.
+The model still has to check stock and compare prices across those rows. In the recorded run, llama3.2 picked the wrong kettle. Your search function already has the data to filter, sort and count exactly. Let's try six ways of returning it and see which ones let the model report the answer accurately.
 
 ## The Concept
 
@@ -60,11 +58,11 @@ top           167 chars  ~    41 tokens (estimate)
 
 ### Step 1: A catalogue with realistic bulk
 
-The catalogue has 200 products in five categories. Each has a long description, specs, and three reviews. That is the kind of record a real product API returns. It is seeded, so the right answers are fixed.
+The seeded catalogue gives each run the same 200 products in five categories. Descriptions, specifications and three reviews per product make the raw result large enough to measure. Because the products repeat across runs, each output format is tested against the same correct answers.
 
 ### Step 2: `search`
 
-`search` is one function with optional `fields`, `limit`/`cursor`, `in_stock`, `max_price` and `sort`. It always returns `total`, the number of matches before paging. It adds a `next_cursor` when there's more.
+Follow one query through `search`. First select the category and apply `in_stock` and `max_price`. Sort the matches, count them, then take the requested slice with `cursor` and `limit`. Only after that does `fields` select columns. This order lets `total` describe every matching product even when the user sees one page. A non-null `next_cursor` identifies the next slice.
 
 ### Step 3: `shaped`
 
@@ -87,7 +85,7 @@ filtered  correct 2/4   mean prompt tokens    281
 top       correct 4/4   mean prompt tokens    151
 ```
 
-**The smallest shape was the only one that got everything right.** It used 60 times fewer tokens than raw.
+In this run, only `top` passed all the answer checks. Its prompt used about one sixtieth as many tokens as the raw version. Check the units independently, though. The scoring missed a currency error in the replies.
 
 ### Step 5: Read the answers, not just the scores
 

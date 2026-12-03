@@ -1,6 +1,6 @@
 # Designing Tools Models Can Use
 
-> A tool is an interface for a model, not for a programmer. Name it after the task, accept what people actually type, return what the answer needs, and make the wrong thing hard to do.
+> Give the agent tools that speak the user's language and enforce the operation's rules inside the function.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,9 @@
 
 ## The Problem
 
-The fastest way to give an agent access to a system is to wrap its API: `db_query(table, where)` and `db_update(table, id, field, value)`. Two tools, total flexibility.
+A staff member asks how many orders Tom has placed. They know his email. Your database knows him as a customer ID and stores the shipping status as a number. With `db_query(table, where)`, the model has to find the customer first, learn your query syntax and use the right ID column in a second query.
 
-But to use them, the model has to know:
-
-- your table names
-- that customers are linked by `cid`
-- that status `1` means "processing"
-- how your `where` syntax works
-- that cancelling means setting `st` to `9`
-
-None of that is in the tool descriptions. And if you put it there, you are writing your database manual into the prompt.
+Cancellation is more consequential. A generic `db_update(table, id, field, value)` can return success after changing a field that has no effect on the order's true status. We'll try the same staff questions with both a generic interface and tools named for the jobs the staff actually do.
 
 ## The Concept
 
@@ -42,7 +34,7 @@ None of that is in the tool descriptions. And if you put it there, you are writi
 | Enforce rules inside the tool | any field, any value | only processing orders can be cancelled |
 | Descriptions with examples | "Query a table." | "Ids look like 'A-1001'." |
 
-The designed schemas are bigger (1,221 characters versus 521). Those tokens are well spent.
+The task-specific schemas use 1,221 characters compared with 521 for the generic pair. Those extra characters describe the inputs the model can supply and the outcomes the tool can actually deliver. Compare that upfront cost with the cost of extra calls and incorrect writes.
 
 ### Fewer steps
 
@@ -65,7 +57,7 @@ generic : db_query('orders', "cid = 'C8'") -> [{"id": "A-1003", "cid": "C8", "st
 designed: find_orders('tom@example.com')   -> {"customer_email": "tom@example.com", "status_filter": "any", "count": 2, "orders": [...]}
 ```
 
-The data is the same. One result needs a decoder ring. The other answers the question.
+Both outputs describe the same store records. A staff member can read the shipping status and customer email in the second one without looking up the meanings of the internal codes.
 
 ### Step 1: One backend
 
@@ -88,7 +80,7 @@ All three designed tools return readable JSON and structured errors (Lesson 5).
 
 ### Step 3: The same tasks, the same loop
 
-There are six staff questions: five lookups and one cancellation. Each check looks at the answer text. For the cancellation, it looks at the database itself. `run_task` sends tools on every request and stops when the model answers, or after four steps.
+Reset the store before each of the six questions so that a previous cancellation can't influence the next trial. `run_task` sends the tools on each request and allows up to four steps. For the five lookup questions, check the reported answer. For the cancellation, inspect the order in the database as well. A written confirmation alone can't establish that its status changed.
 
 ### Step 4: A real model
 
@@ -126,7 +118,7 @@ The first version of `run_task` added a "Continue: call another tool if needed, 
 
 With it, the model kept calling tools until the step limit and **never answered**. The scores were 0/12 and 2/12, with every answer empty. Removing the nudge fixed the harness. The tools were the same in both runs. Only the conversation shape changed.
 
-Measure your harness as carefully as you measure your tools.
+When scores change, inspect the messages between calls. Here the extra user turn changed whether the model ever produced a final answer.
 
 ### Run the tests
 

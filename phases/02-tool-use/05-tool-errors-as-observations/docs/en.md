@@ -1,6 +1,6 @@
 # Tool Errors as Observations
 
-> When a tool fails, the error message is the only thing the model learns from. Write it for the model: what went wrong, whether retrying helps, and, if you can work it out, the exact value to send instead.
+> A model can recover from a tool error only if the observation gives it enough information to choose its next call.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Phase 3 made sure tool failures never crash the loop. They become observations. But an observation can still be useless. Here is what the model receives when an order lookup fails, written three ways.
+A customer gives the order number as 1001, while your lookup expects A-1001. If the lookup fails, the next model turn needs to know whether to try again, change the argument or ask the customer. Compare three ways of reporting the same failure.
 
 The first is a traceback:
 
@@ -44,7 +44,7 @@ The third is structured:
  "hint": "Order ids look like 'A-1001' (letter A, dash, 4 digits).", "did_you_mean": {"order_id": "A-1001"}}
 ```
 
-The first is written for a Python developer. The second is written for nobody. The third is written for the model. But does the model actually use it? This lesson measures that.
+The traceback helps a developer locate code. The short message only says the lookup failed. The structured version says what the input looked like and supplies a possible correction. We'll compare the model's *next call* to see whether it uses that information.
 
 ## The Concept
 
@@ -91,7 +91,7 @@ That value goes into `details["did_you_mean"]`. Only the `exact` style shows it.
 
 ### Step 3: Measure the next call
 
-Each scenario starts from a conversation where the model's first call has already failed. So every run fails the same way. A "Continue" user turn follows, which keeps llama3.2's tools visible (Phase 3 · Lesson 4). Then one question: is the model's next call a correct fix?
+Start each trial just after the same failed call, then change only the error style. A "Continue" user turn keeps the tools visible to llama3.2, as in Phase 3 · Lesson 4. Score the next tool name and arguments. A polite explanation by itself doesn't recover the lookup.
 
 ```text
 scenario             traceback       terse        rule       exact
@@ -117,11 +117,11 @@ Here is what the calls behind the table show.
 
 ### Step 5: What to do with that
 
-Write errors in the `exact` style. It never scored worse, and it is the only style that ever beat the others.
+When your service can determine the intended value, the `exact` style lets you include it. In these trials it tied or improved on the other styles. A suggestion should come from the data the service has, such as a known city alias.
 
 But for llama3.2, better messages fixed only one case in five. When a tool can work out the right value without ambiguity, consider letting the tool *accept* it. For example, `book_room("this Friday")` could resolve the date itself and say so in its result ("booked 2026-11-27, this Friday"). That is tool design, and Lesson 6 covers it.
 
-Strong hosted models use hints far more reliably. Measure yours.
+Run the same comparison on the model you deploy. Its handling of retries and suggested values can change the result.
 
 ### Run the tests
 

@@ -1,6 +1,6 @@
 # Parallel Tool Calls
 
-> When one turn asks for several independent lookups, run them at the same time, give each result back under its own id, and never run two side effects in an order the model didn't ask for.
+> Run independent lookups together, keep each result tied to its call, and preserve the order of writes.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,9 @@
 
 ## The Problem
 
-"What's the weather in Pune, Oslo and Lima?" needs three lookups. If each takes 300 ms and you run them one after another, the user waits almost a second before the model even starts answering. Run them together and it takes 300 ms.
+A user asks for the weather in Pune, Oslo and Lima. Each lookup takes about 300 ms in the example. If you wait for one city before starting the next, the three waits add up to roughly 900 ms. If you start all three together, most of that time overlaps.
 
-APIs support this. One assistant message can hold several `tool_calls`, each with its own id. Your loop must:
-
-1. Run them.
-2. Keep the results apart.
-3. Send every result back under the right id.
-
-It must also be careful. If you run "send email" and "update record" in parallel, they may happen in the wrong order.
-
-There is one more surprise from the live run: the model doesn't always split the work into parallel calls in the first place.
+One assistant message can contain several calls. Your program needs to match each answer to its call even when Lima finishes first. It also needs to know which operations depend on each other. Two notes added to the same notebook have an order the user can see. The demo treats those writes differently from the weather lookups.
 
 ## The Concept
 
@@ -39,7 +31,7 @@ There is one more surprise from the live run: the model doesn't always split the
 | Several writes | One at a time, in the model's order |
 | A call that needs another call's result | Not in the same turn: the model must wait for the first result |
 
-The model only puts calls in one turn when it thinks they are independent. It can't use one call's result in another call's arguments before it has seen that result.
+A batch gives you candidate calls to schedule. Check their actual dependencies. If a user wants to update a record and then read the new value, finishing the write first matters even though the second tool only reads. Send a later call in a new turn when its arguments depend on the result of the first.
 
 ### Results must match ids
 
@@ -74,22 +66,19 @@ one call with a list crammed into 'city' -> fan-out to 3 parallel calls in 0.31s
 
 ### Step 1: `run_one`
 
-It runs a single call and *always* returns a `tool` message: the result, or `error: …` on any exception. This is what makes failures independent. Atlantis fails, and the other six calls are not affected.
+For a well-formed call, `run_one` attaches the call ID to either the tool's result or an error raised during execution. The Atlantis lookup can fail while the remaining six calls still return their own observations. Validate the call envelope and parse argument JSON before handing untrusted requests to this helper.
 
 ### Step 2: `run_parallel`
 
-1. Read-only calls (`parallel_safe=True`) go to a thread pool. `cf.wait(..., timeout=deadline)` bounds the whole batch. Any unfinished call gets a timeout result.
-2. Side-effecting calls then run one by one, in the model's order. The ledger shows `first`, then `second`.
-3. The results are put back in the order of the original calls.
+Send the `parallel_safe=True` calls to the thread pool. `cf.wait(..., timeout=deadline)` separates the completed reads from those still outstanding at the deadline. Assign the latter timeout results. This limits the wait used to *classify* reads. Leaving the pool's context manager still waits for running threads, so it doesn't guarantee that the function returns by that deadline.
+
+Run the side-effecting calls sequentially after the reads. Look for `first` and `second` in the ledger to check the write order. Finally, use the original sequence of IDs to assemble the results the model receives. This ordering policy assumes the reads are independent of the writes. If a balance lookup needs to see a transfer you just made, wait for the transfer to finish before submitting the lookup.
 
 ### Step 3: `run_async`
 
-This is the same idea with asyncio:
+For independent reads, the asyncio version wraps each blocking tool with `asyncio.to_thread` and `wait_for`. Then `gather` collects the results in the order the calls were submitted. A timeout stops awaiting the thread. It cannot interrupt the tool already running there.
 
-- Blocking tools run in threads via `asyncio.to_thread`, each with `wait_for`.
-- `gather` returns the results in input order.
-
-Use this form when your tools are async (HTTP clients like `httpx`).
+The demo passes reads to this version. Unlike `run_parallel`, `run_async` schedules its entire input concurrently. Keep dependent reads and ordered writes out of that batch.
 
 ### Step 4: What llama3.2 actually did
 
@@ -177,7 +166,7 @@ If a tool is usually called for many items, also consider a batch version that t
 |------|-----------------|------------------------|
 | Parallel tool calls | "Multiple tool calls" | Several tool calls in one assistant turn, meant to be independent |
 | Parallel-safe | "Read-only" | A tool whose concurrent execution can't change the outcome |
-| Batch deadline | "Timeout" | A limit on the whole set of calls, so one slow tool can't stall the turn |
+| Batch deadline | "Timeout" | A time limit for collecting results from a group. A running thread can outlive the wait |
 | Fan-out | "Splitting" | Turning one call with a list of values into one call per value |
 | Call id | "tool_call_id" | The id linking each result to the call it answers |
 
