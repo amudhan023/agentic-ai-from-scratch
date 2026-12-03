@@ -1,94 +1,102 @@
-# API Keys, Providers & Rate Limits
+# API Keys, Model Providers, and Rate Limits
 
-> An agent makes dozens of calls per task. At that volume, a leaked key, a hard-coded provider, or a missing retry is not an edge case. It's Tuesday.
+> An agent may call a model many times for one task. That makes key security, provider settings, retries, and rate limits part of the basic setup.
 
 **Type:** Build
-**Languages:** Python 3.10+ (stdlib only)
+**Languages:** Python 3.10+ (standard library only)
 **Prerequisites:** Phase 0 · Your agent dev environment
 **Time:** ~30 minutes
 
-## Learning Objectives
+## What you'll learn
 
-- Select a provider and model from the environment, so the same agent runs on Ollama, OpenAI, Anthropic, Gemini, Groq or OpenRouter.
-- Load keys from a `.env` file safely, and refuse files that git would commit.
-- Redact keys from anything that might be logged, printed or traced.
-- Survive rate limits and outages with a token bucket and retries that respect `Retry-After`.
+- Choose a model provider through environment variables instead of hard-coding it.
+- Load `.env` files safely and stop git from committing them.
+- Hide API keys in logs, errors, and traces.
+- Handle rate limits and temporary outages with retries and a token bucket.
 
-## The Problem
+## Why this matters
 
-A chatbot makes one call per user message. An agent makes 10 to 100 calls per task: plan, call a tool, observe, call another, retry. At that volume, rare problems become constant ones:
+A chatbot may make one model call for each user message. An agent can make 10 to 100 calls for one task: it plans, calls a tool, reads the result, and may repeat the process.
 
-- **429 Too Many Requests** arrives in the middle of a task. An agent without retries loses all the work it has done so far.
-- **A naive retry loop** hammers the API in step with every other worker. That makes the 429s worse.
-- **A key ends up in a log.** Error messages, request dumps and traces love to include headers. Logs get shared, so the key gets shared too.
-- **The provider is hard-coded.** To test against a local model, or to switch when one provider is down, you have to edit code.
+At that volume, problems that seem unusual become common:
 
-This lesson fixes all four, one small piece at a time.
+- A provider returns **429 Too Many Requests** in the middle of a task. Without retries, the agent may lose the work it has already done.
+- Every worker retries at the same time. That creates more traffic and can make the rate limit problem worse.
+- An API key appears in an error message or trace. Someone shares the logs, and the key is exposed.
+- The provider is hard-coded. Switching to a local model or another provider means changing application code.
 
-## The Concept
+This lesson gives you a small set of patterns to handle these problems.
 
-### One interface, many providers
+## The core ideas
 
-Most providers now accept the OpenAI-style request: `POST {base_url}/chat/completions`. That means switching providers is a matter of configuration, not code:
+### Use one interface for several providers
 
-| Provider | Base URL | Key variable |
-|----------|----------|--------------|
-| Ollama (local) | `http://localhost:11434/v1` | none |
+Many providers support the OpenAI-style request format: `POST {base_url}/chat/completions`. Your agent can use the same client and select a provider through configuration.
+
+| Provider | Base URL | Environment variable for the key |
+|----------|----------|----------------------------------|
+| Ollama (local) | `http://localhost:11434/v1` | No key needed |
 | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
-| Anthropic | `https://api.anthropic.com/v1` (OpenAI-compatible endpoint) | `ANTHROPIC_API_KEY` |
+| Anthropic (OpenAI-compatible endpoint) | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` |
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | Groq | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 
-The selection rule has three steps:
+The provider selection follows three steps:
 
-1. `AGENT_PROVIDER` picks one explicitly.
-2. Otherwise, use the first provider whose key is set.
-3. Otherwise, use local Ollama.
+1. If `AGENT_PROVIDER` is set, use that provider.
+2. Otherwise, choose the first provider whose API key is available.
+3. If no hosted provider key is set, use local Ollama.
 
-`AGENT_MODEL` overrides the model. Default model names go stale fast, so set `AGENT_MODEL` for anything that matters.
+`AGENT_MODEL` lets you choose the model explicitly. Provider defaults can change, so set this variable when the exact model matters.
 
-One limit to know about: compatibility layers cover the common path (messages, tools, streaming). Provider-specific features, like Anthropic's prompt caching or extended thinking, usually need the native API. You'll build an Anthropic-native client in Lesson 05.
+An OpenAI-compatible endpoint usually covers common features such as messages, tool calls, and streaming. Some provider-specific features need the provider's native API. For example, Anthropic prompt caching and extended thinking may require its native interface. Lesson 05 builds an Anthropic-native client.
 
-### Keys: where they live, where they must never go
+### Keep keys out of your code and logs
 
-| Do | Don't |
-|----|-------|
-| Environment variables, or a `.env` that is **git-ignored** | Hard-code keys, or put them in notebooks |
-| Log *which* key is set (`sk-…C3d4`) | Log headers, full requests, or `repr()` of config objects |
-| Rotate a key the moment it's exposed | "Fix" a leak by deleting the commit |
+| Do this | Avoid this |
+|---------|------------|
+| Store keys in environment variables or a `.env` file ignored by git | Hard-code keys or put them in notebooks |
+| Log whether a key is configured, using a masked value such as `sk-…C3d4` | Print request headers, full requests, or unmasked config objects |
+| Rotate a key immediately if it is exposed | Assume deleting the commit makes the key safe again |
 
-### Retry the right errors, the right way
+### Retry only when retrying can help
 
-First, decide *whether* to retry. Retrying a request that is wrong just wastes time:
+Some errors are caused by a bad request or missing permission. Repeating the same request will not fix them.
 
 | Status | Meaning | Retry? |
 |--------|---------|--------|
-| 400, 404 | Your request is wrong | No. Fix it |
-| 401, 403 | Bad key or no access | No. Retrying won't change the key |
-| 408, 409, 429 | Timeout, conflict, rate limited | Yes |
-| 500, 502, 503, 504, 529 | Server-side trouble or overload | Yes |
+| 400, 404 | The request is invalid or the resource is missing | No; fix the request |
+| 401, 403 | The key is invalid or access is not allowed | No; fix credentials or permissions |
+| 408, 409, 429 | Timeout, conflict, or rate limit | Yes, when appropriate |
+| 500, 502, 503, 504, 529 | Server error or overload | Yes, when appropriate |
 
-Then decide *how long to wait*:
+Next, choose how long to wait:
 
-1. If the response has `Retry-After`, wait exactly that long.
-2. Otherwise use **exponential backoff with full jitter**. That means a random delay between 0 and `min(cap, base × 2^attempt)`. The randomness stops a fleet of workers from retrying at the same moment (the "thundering herd").
-3. Give up after a few attempts, and surface the error.
+1. If the response includes `Retry-After`, follow that value.
+2. If it does not, use **exponential backoff with full jitter**. Pick a random delay from zero up to `min(cap, base × 2^attempt)`.
+3. Stop after a limited number of attempts and return the error to the caller.
 
-### Don't hit the limit in the first place
+Jitter matters when many workers are running. Without it, they may all retry together and overload the provider again. This is often called the *thundering herd* problem.
 
-A **token bucket** holds up to N tokens and refills at N per period. Each request takes one token. If none are left, the request waits.
+### Use a token bucket to control traffic
 
-This allows short bursts, then settles to a steady rate. It is the same shape providers use to enforce their limits, so your client stays just under theirs.
+A **token bucket** starts with a fixed number of tokens and refills them over time. Each request takes one token. If the bucket is empty, the caller waits until a token is available.
 
-## Build It
+This allows a short burst of requests, then keeps traffic near a steady rate. It helps your client stay within the provider's limits.
+
+## Build it
+
+Run the demo from the lesson's `code` folder:
 
 ```bash
 cd code
 python3 main.py
 ```
 
-### Step 1: Resolve a provider
+### 1. Select a provider
+
+Here are example results for different environment settings:
 
 ```text
 env keys (none)                       -> ResolvedProvider(ollama, model=llama3.2, key=<none>)
@@ -97,30 +105,36 @@ env keys ['AGENT_MODEL', 'AGENT_PROVIDER', 'ANTHROPIC_API_KEY']
                                       -> ResolvedProvider(anthropic, model=claude-sonnet-5-5, key=sk-…yyyy)
 ```
 
-Each line shows a different environment and the provider it picked. With no keys, you get Ollama. With only a Groq key, you get Groq. With explicit settings, you get what you asked for.
+With no key, the code selects Ollama. With only a Groq key, it selects Groq. If you set `AGENT_PROVIDER`, it uses that provider.
 
-Look at the custom `__repr__`. Dataclasses print every field by default, so one `print(config)` in a debug session would leak the key. This one masks it.
+Notice that the key is masked in the output. Dataclasses normally include every field in their default `repr()`. A debug statement such as `print(config)` could expose a key. The custom `__repr__` in this lesson prevents that.
 
-### Step 2: Load `.env` safely
+### 2. Load a `.env` file safely
 
-`load_dotenv` handles comments, `export`, quotes and inline comments. It never overrides a variable that is already set in the real environment.
+`load_dotenv` handles comments, `export`, quoted values, and inline comments. It does not replace a variable that is already set in the real environment.
 
-Before it reads anything, it asks git: `git check-ignore -q .env`. If git would commit the file, it raises `PermissionError` and tells you to add `.env` to `.gitignore`. This is the cheapest key-leak prevention there is.
+Before reading `.env`, it asks git whether the file is ignored by running `git check-ignore -q .env`. If git would include the file in a commit, the function raises `PermissionError` and tells you to add `.env` to `.gitignore`.
 
-### Step 3: Redact
+This check helps prevent accidental key leaks before they happen.
 
-`redact()` replaces two kinds of text with a masked form:
+### 3. Redact secrets
 
-- known secret values
-- anything shaped like a provider key (`sk-…`, `sk-ant-…`, `gsk_…`, `AIza…`)
+`redact()` masks two kinds of values:
+
+- Secret values the application already knows about.
+- Text that looks like a provider key, such as `sk-…`, `sk-ant-…`, `gsk_…`, or `AIza…`.
+
+Example:
 
 ```text
 redacted: POST /v1/chat/completions failed, headers={'Authorization': 'Bearer sk-…C3d4'}
 ```
 
-Run every log line, error message and trace attribute through it.
+Run log messages, error details, and trace attributes through the redactor before storing or sharing them.
 
-### Step 4: Retries
+### 4. Retry temporary failures
+
+The demo shows a rate limit, a server overload, and then a successful response:
 
 ```text
 t= 0.00s  429: rate limited  -> retry 1 in 2.00s
@@ -128,18 +142,20 @@ t= 2.00s  503: overloaded  -> retry 2 in 0.32s
 t= 2.32s  200 OK: hello
 ```
 
-The first wait is exactly the server's `Retry-After`. The second is a jittered backoff. A `401` raises immediately, with zero retries.
+The first wait follows the server's `Retry-After` value. The second uses a random backoff delay. A `401` fails immediately and is not retried.
 
-### Step 5: Token bucket
+### 5. Limit requests with a token bucket
+
+The example sends 12 calls through a limit of five requests every ten seconds:
 
 ```text
 12 calls against a 5-requests-per-10s limit
 call start times: 0s, 0s, 0s, 0s, 0s, 2s, 4s, 6s, 8s, 10s, 12s, 14s
 ```
 
-Five calls burst through at once. After that, one call goes every 2 seconds. That is exactly the 5-per-10s rate.
+The first five calls use the available burst capacity. After that, the bucket refills one token every two seconds, so the remaining calls start at two-second intervals.
 
-The whole demo runs on a virtual `Clock`, so 14 seconds of waiting happens instantly, and the tests can assert exact times. In production, pass `time.monotonic` and `time.sleep` instead.
+The demo uses a virtual `Clock`. It can simulate 14 seconds of waiting immediately, which makes the tests fast and lets them check exact times. In a real application, pass `time.monotonic` and `time.sleep` instead.
 
 ### Run the tests
 
@@ -147,48 +163,40 @@ The whole demo runs on a virtual `Clock`, so 14 seconds of waiting happens insta
 python3 -m unittest -v test_main
 ```
 
-The 15 tests include one that creates a real temporary git repo. It proves that `.env` is refused until it is ignored.
+The 15 tests include one that creates a temporary git repository. It confirms that the loader refuses to read `.env` until git ignores the file.
 
-## Use It
+## Use these tools in real projects
 
-In real projects, you will often reach for these instead of writing the code yourself:
+- The **OpenAI** and **Anthropic** Python SDKs retry common temporary errors such as 408, 409, 429, and 5xx responses. Their default is two retries; you can change it with `max_retries=`. They also honor `Retry-After`.
+- **tenacity** is a widely used Python library for retry policies. **p-retry** provides similar behavior in TypeScript.
+- **LiteLLM** and **OpenRouter** provide one OpenAI-compatible interface for several model providers. They can also help configure fallbacks.
+- **python-dotenv** and **direnv** load `.env` values. Use them with **gitleaks** or GitHub secret scanning to catch exposed credentials.
 
-- The **OpenAI** and **Anthropic** Python SDKs retry 408/409/429/5xx automatically. The default is 2 retries (change it with `max_retries=`), and they honor `Retry-After`.
-- **tenacity** is the standard Python library for retry policies. **p-retry** fills that role in TypeScript.
-- **LiteLLM** and **OpenRouter** put one OpenAI-compatible API in front of many providers, with fallbacks between them.
-- **python-dotenv** and **direnv** load `.env` files. Pair them with **gitleaks** or GitHub secret scanning.
+## Take it further
 
-## Ship It
-
-`outputs/skill-provider-hygiene.md` is a skill that audits an agent codebase for these problems, and fixes them:
-
-- hard-coded keys
-- unsafe `.env` handling
-- unredacted logs
-- retry loops that retry 401s
-- missing rate limiting
+`outputs/skill-provider-hygiene.md` contains instructions for a coding agent to review an agent project for common provider and key-management problems. It checks for hard-coded keys, unsafe `.env` handling, unredacted logs, retries on authentication errors, and missing rate limits.
 
 ## Exercises
 
-1. **Easy.** Add `deepseek` (`https://api.deepseek.com/v1`, `DEEPSEEK_API_KEY`) to `PROVIDERS` and a test for it.
-2. **Medium.** Parse `Retry-After` when it's an HTTP date (`Wed, 21 Oct 2026 07:28:00 GMT`) instead of seconds.
-3. **Medium.** Add a **fallback chain**: if the chosen provider fails with a retryable error after all retries, try the next configured provider. What must stay the same between providers for this to be safe?
-4. **Hard.** Make `TokenBucket` count **tokens**, not requests: providers also limit tokens per minute. `acquire(cost)` should take the estimated prompt plus output tokens.
+1. **Easy.** Add DeepSeek to `PROVIDERS` with base URL `https://api.deepseek.com/v1` and key variable `DEEPSEEK_API_KEY`. Add a test for it.
+2. **Medium.** Support `Retry-After` as an HTTP date, such as `Wed, 21 Oct 2026 07:28:00 GMT`, as well as a number of seconds.
+3. **Medium.** Add a provider fallback chain. If the selected provider still returns a retryable error after all retries, try the next configured provider. What needs to stay consistent across providers for this to be safe?
+4. **Hard.** Change `TokenBucket` to count tokens instead of requests. Providers may limit tokens per minute as well as requests per minute. Add `acquire(cost)` to accept the estimated prompt and output token count.
 
-## Key Terms
+## Key terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
-| OpenAI-compatible | "Works with the OpenAI SDK" | Accepts `POST /chat/completions` in OpenAI's request format |
-| Rate limit | "429" | A provider cap on requests or tokens per minute |
-| `Retry-After` | "Wait header" | The server telling you exactly how long to wait before retrying |
-| Full jitter | "Random backoff" | Sleeping a random time between 0 and the backoff cap, so clients don't retry in sync |
-| Token bucket | "Throttle" | A limiter that allows bursts up to N, then a steady N per period |
+| Term | In simple words |
+|------|-----------------|
+| OpenAI-compatible API | An API that accepts requests in the OpenAI `/chat/completions` format |
+| Rate limit | A provider's limit on how many requests or tokens you can send in a period |
+| `Retry-After` | A response header that tells your client how long to wait before retrying |
+| Full jitter | Choosing a random wait between zero and the current backoff limit |
+| Token bucket | A rate limiter that allows a short burst, then controls the average request rate |
 
-## Further Reading
+## Further reading
 
-- [AWS Architecture Blog, *Exponential Backoff and Jitter*](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)
-- [OpenAI, Rate limits guide](https://platform.openai.com/docs/guides/rate-limits)
-- [Anthropic, Rate limits and errors](https://docs.anthropic.com/en/api/rate-limits)
-- [MDN, `Retry-After` header](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After)
-- [GitHub, Secret scanning](https://docs.github.com/en/code-security/secret-scanning/about-secret-scanning)
+- [AWS Architecture Blog: Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)
+- [OpenAI: Rate limits guide](https://platform.openai.com/docs/guides/rate-limits)
+- [Anthropic: Rate limits and errors](https://docs.anthropic.com/en/api/rate-limits)
+- [MDN: `Retry-After` header](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After)
+- [GitHub: Secret scanning](https://docs.github.com/en/code-security/secret-scanning/about-secret-scanning)
