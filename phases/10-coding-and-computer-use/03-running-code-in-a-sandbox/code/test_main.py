@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import tempfile
 import time
 import unittest
@@ -43,9 +44,14 @@ class SandboxTests(unittest.TestCase):
 
     @unittest.skipIf(resource is None, "no resource module on this platform")
     def test_cpu_limit_kills_busy_code(self):
-        r = run_python("while True: pass", Limits(timeout_s=10, cpu_s=1))
+        code = ("import resource\n"
+                "print(resource.getrlimit(resource.RLIMIT_CPU), flush=True)\n"
+                "while True: pass")
+        r = run_python(code, Limits(timeout_s=10, cpu_s=1))
+        self.assertEqual(r.output.strip(), "(1, 1)")
         self.assertFalse(r.timed_out)
-        self.assertIn("SIGXCPU", r.killed_by)
+        # With equal soft and hard limits, the kernel may enforce the hard limit first.
+        self.assertIn(r.exit_code, (-signal.SIGXCPU, -signal.SIGKILL))
 
     def test_timeout_kills_the_whole_process_group(self):
         workdir = Path(tempfile.mkdtemp())
