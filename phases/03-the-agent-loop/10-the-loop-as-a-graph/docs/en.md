@@ -1,6 +1,6 @@
 # The Loop as a Graph
 
-> An agent loop is a graph with two nodes and one conditional edge. Once you see that, adding a step is adding a node.
+> Draw the agent and its tools as connected steps, then add a checker that can send a doubtful answer back for another try.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,19 +16,17 @@
 
 ## The Problem
 
-Every lesson in this phase added something to the loop: stop conditions, malformed-call handling, retries, streaming, interrupts, budgets. Each one went *inside* `run()`.
+Your loop already knows how to ask a model, execute a tool, and collect its result. Now you want to verify a numerical answer before anyone sees it.
 
-Keep going and `run()` becomes the function nobody wants to touch. It grows to 300 lines of interleaved concerns, and every new feature puts the others at risk.
+If every new check goes inside `run()`, changing the verifier also means navigating the branches for tools, retries, and completion.
 
-Lesson 9 showed one way out: make the control flow explicit data. But a state machine's states are fixed and named in advance. Agents need something looser. For example: "after the model replies, go to tools if it called any, otherwise go to the checker. After the checker, go back to the model if the answer wasn't grounded."
-
-That is a graph.
+Use a graph to describe which operation follows which. After a model reply, a request goes to the tool runner and a proposed answer goes to the checker. A failed check can route back to the model with feedback.
 
 ## The Concept
 
 ### Five ideas
 
-A graph runtime needs only these pieces. The right-hand column shows the same idea in LangGraph, so the framework will look familiar later:
+In a graph, nodes do the work and edges describe where execution can go. The table maps the terms in this small runtime to LangGraph's vocabulary.
 
 | Idea | In this lesson | In LangGraph |
 |------|----------------|--------------|
@@ -40,7 +38,7 @@ A graph runtime needs only these pieces. The right-hand column shows the same id
 
 ### The agent loop as a graph
 
-Here is Lesson 1's loop, drawn as edges:
+Trace a tool request once around Lesson 1's loop.
 
 | From | Edge | To |
 |------|------|----|
@@ -51,11 +49,11 @@ Here is Lesson 1's loop, drawn as edges:
 | `check` | conditional: grounded, or out of retries | end |
 | `check` | conditional: added feedback | `agent` |
 
-Without `check`, this is exactly Lesson 1's loop. With it, you have added a guard **without editing either existing node**. That is the payoff of the graph shape: a new concern is a new node plus two edges, not another branch inside `run()`.
+Adding `check` gives a proposed answer its own destination. The agent and tool nodes can keep the same interfaces while the edges describe the new route.
 
 ## Build It
 
-Run the demo:
+Run the script and look at the evidence available the first and second times the checker runs.
 
 ```bash
 cd code
@@ -78,20 +76,20 @@ python3 main.py
 10 checkpoints (one per super-step); verified=True
 ```
 
-Read it from the top. The scripted model first answers from memory ("about 800 feet"). The `check` node sees numbers that no tool produced, and sends the model back with feedback. The second attempt looks things up and computes the answer, and this time the check passes.
+The first answer, “about 800 feet”, arrives before any lookup. The checker sends feedback. On the next attempt the agent looks up the heights and runs the calculation, leaving tool results for the checker to compare.
 
 ### Step 1: `StateGraph` and `compile()`
 
-`add_node`, `add_edge`, `add_conditional_edges` and `set_entry` only record the wiring. Nothing runs yet.
+`add_node`, `add_edge`, `add_conditional_edges`, and `set_entry` describe the graph. At this point no model request has been made.
 
-Then `compile()` checks the wiring before anything runs:
+`compile()` catches several wiring errors while they are still cheap to fix.
 
 - the entry node exists
 - every node has an outgoing edge
 - every edge points at a real node
 - every node is reachable
 
-Why check at compile time? A typo in a node name should fail with a clear message right away, not halfway through a paid run.
+Compile before the first model call so a misspelled node name fails in setup.
 
 ### Step 2: Reducers
 
@@ -99,9 +97,9 @@ Why check at compile time? A typo in a node name should fail with a clear messag
 StateGraph(reducers={"messages": append})
 ```
 
-A node returns only what it changed. The runtime's `merge` then applies each key's reducer: `append` for messages, and last-write-wins for anything without one.
+Each node returns a partial update. `merge` looks up a reducer for each changed key. For `messages`, `append` keeps earlier history. For a key with no reducer, the new value replaces the old one.
 
-This is why nodes stay small. `tools` returns `{"messages": [results]}`. It does not need to know what else lives in the state.
+The tool node can therefore return just its result messages. It doesn't need to copy unrelated state or decide how to combine histories.
 
 ### Step 3: Super-steps, fan-out and the recursion limit
 
@@ -111,19 +109,19 @@ This is why nodes stay small. `tools` returns `{"messages": [results]}`. It does
 2. Their updates merge, in order.
 3. The edges of all those nodes decide the next set of active nodes.
 
-A router may return a list of nodes. That fans out into parallel branches. If two branches both lead to `join`, then `join` runs once.
+A router can return several names to schedule several branches in the next super-step. In this demo the handlers execute sequentially against one shared input snapshot. Their updates merge in order, and a shared destination such as `join` appears only once in the next active list.
 
 `recursion_limit` (default 25) is the graph's version of `max_steps`. It turns an endless cycle into a clean error.
 
 ### Step 4: Checkpoints and interrupts
 
-After each super-step, the runtime appends `(superstep, next_nodes, state)` to `checkpoints`.
+After each super-step, `checkpoints` records the step number, next nodes, and a copy of the state. This example keeps those snapshots in memory.
 
-`compile(interrupt_before=("tools",))` raises `Interrupted` before that node runs, and carries the state with it. Then `invoke(state, resume_at=["tools"])` continues from there. That is Lesson 8's approval flow, now as two lines of configuration.
+With `compile(interrupt_before=("tools",))`, the runtime raises `Interrupted` before executing the tool node. After reviewing the pending calls, `invoke(state, resume_at=["tools"])` continues from that point. Persist the snapshot separately if the review crosses a process restart.
 
 ### Step 5: The `check` node, and a bug the live run found
 
-`check` is a heuristic. An answer counts as grounded if at least one of its numbers starts like a number that a tool returned.
+The demo's `check` looks for numeric evidence in the conversation. A prefix match between a number in the answer and one in a tool result is a quick heuristic. It can't prove the answer is correct or that the number describes the same quantity.
 
 Against `llama3.2`, the first version of this check **passed an answer that was written from memory**:
 
@@ -134,7 +132,7 @@ Against `llama3.2`, the first version of this check **passed an answer that was 
   check  verified=True
 ```
 
-The "2" in "**K2**" in the answer matched the "K2" in the tool's error message. A digit inside a word counted as evidence.
+The earlier check counted the digit in the mountain name “K2” in both the answer and an error message. Neither occurrence was a measured height.
 
 The fix has two parts: ignore digits that are part of a word, and ignore numbers shorter than 3 digits. This case is now a regression test (`test_digits_inside_words_are_not_evidence`). With the fix, the same live run goes like this:
 
@@ -152,11 +150,11 @@ The fix has two parts: ignore digits that are part of a word, and ignore numbers
 8 checkpoints (one per super-step); verified=False
 ```
 
-This time the checker caught the answer from memory. Then the model's retry computed with *remembered* heights, written with thousands separators, and the calculator rejected them. The run ended marked as unverified.
+With that test fixed, the checker requested another attempt. The retry fed remembered heights with thousands separators to the calculator, which rejected the expression.
 
-Notice what the model never did: it did not try `lookup` again with a simpler topic like "K2 height". So the run did not succeed.
+The model could have retried the lookup with “K2 height”. The recorded trace shows that it never did.
 
-But `verified=False` is the honest outcome. It sits in the final state, and the caller can act on it: show a warning, escalate, or retry with a stronger model. A silent wrong answer would be worse.
+The final state records `verified=False`. A caller can show that uncertainty, send the case to a reviewer, or request another attempt under a new policy.
 
 ### Run the tests
 
@@ -179,7 +177,7 @@ There are twelve tests. They cover:
 
 ## Use It
 
-Here is the same agent in LangGraph:
+Compare the following LangGraph example with the graph you just ran. Find the nodes first, then follow the conditional edges.
 
 ```python
 from langgraph.graph import StateGraph, START, END, MessagesState
@@ -206,7 +204,7 @@ Each piece of this lesson has a direct match:
 
 ## Ship It
 
-`outputs/skill-loop-to-graph.md` is a skill that refactors a monolithic agent loop into graph nodes. It finds the concerns tangled inside `run()`, gives each one a node that returns a partial update, wires the edges, and adds the compile-time and recursion-limit tests.
+Use `outputs/skill-loop-to-graph.md` to split a large loop into nodes that return partial updates. Its review also checks graph wiring and the limit on repeated super-steps.
 
 ## Exercises
 
