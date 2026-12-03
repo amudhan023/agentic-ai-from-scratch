@@ -1,45 +1,47 @@
-# Tracing from Day One
+# Add Tracing from the Start
 
-> You can't debug step 38 of an agent run from its final answer. Record every model call and tool call as a span from the very first line of code, and every later phase of this course gets easier.
+> When an agent gives a wrong answer, the final response rarely tells you what happened along the way. Tracing records each model and tool call so you can find the problem.
 
 **Type:** Build
-**Languages:** Python 3.10+ (stdlib only)
-**Prerequisites:** Phase 0 · Python & TypeScript for agents
+**Languages:** Python 3.10+ (standard library only)
+**Prerequisites:** Phase 0 · Python and TypeScript for agents
 **Time:** ~35 minutes
 
-## Learning Objectives
+## What you'll learn
 
-- Explain traces and spans, and why agents need them more than ordinary web services.
-- Build a tracer with nested spans that stays correct across threads and asyncio tasks, using `contextvars`.
-- Record model and tool calls with OpenTelemetry's GenAI attribute names (`gen_ai.*`), so traces port to real tools later.
-- Export traces as JSONL, scrub secrets, and render a waterfall that shows where the time and tokens went.
+- Understand traces and spans, and why they are especially useful for agents.
+- Build a tracer with nested spans that works across threads and asyncio tasks using `contextvars`.
+- Record model and tool calls with OpenTelemetry GenAI attribute names (`gen_ai.*`).
+- Export traces as JSONL, remove secrets, and display a waterfall showing time and token usage.
 
-## The Problem
+## Why agents need traces
 
-An agent answers a support question wrongly. Whose fault is it? It could be the model, the retrieval step, or a tool that failed and was quietly papered over. The final answer cannot tell you.
+An agent gives a support customer the wrong answer. Where did things go wrong? The model may have misunderstood the question. Retrieval may have returned the wrong document. Or a tool may have failed, and the agent may have continued without handling the error properly.
 
-Agent runs are also long. A coding agent can make 50+ model calls and 100+ tool calls for one task. `print()` debugging does not scale to that. And adding logs *after* something goes wrong in production is too late, because that run is gone.
+The final answer does not show which step caused the problem.
 
-The fix is cheap if you do it first. Wrap every model call and tool call in a **span** from day one. Later phases rely on this:
+Agent runs can also be long. A coding agent might make more than 50 model calls and 100 tool calls for one task. Debugging that with `print()` statements quickly becomes difficult. Adding logs after a production problem happens is too late; the details of that run may already be gone.
 
-- Evals (Phase 11) score *trajectories*. A trajectory is just a trace.
-- Debugging a stuck loop (Phase 3) starts with "show me the trace".
+A simple habit helps: wrap every model call and tool call in a **span** from the beginning.
 
-## The Concept
+Later lessons use these traces too:
 
-### Traces and spans
+- Phase 11 evals score agent *trajectories*. A trajectory is the sequence of steps recorded in a trace.
+- When a loop gets stuck in Phase 3, the first useful question is often: "Can we look at the trace?"
 
-| Concept | What it is | In an agent |
-|---------|------------|-------------|
-| **Trace** | Everything that happened for one request, sharing one `trace_id` | One agent run |
-| **Span** | One timed operation with a name, start, end, status, attributes | A model call, a tool call, the whole run |
-| **Parent** | The span that was active when this one started | The agent run is the parent of its model calls |
-| **Attributes** | Key/value facts about the span | model, tokens, tool name, arguments |
-| **Events** | Timestamped notes inside a span | An exception, a retry |
+## Understand traces and spans
 
-### Use the standard attribute names
+| Concept | Meaning | Example in an agent |
+|---------|---------|---------------------|
+| **Trace** | All recorded work for one request, linked by a `trace_id` | One complete agent run |
+| **Span** | One timed operation with a name, start and end times, status, and attributes | A model call or tool call |
+| **Parent** | The span that was active when another span started | The agent run contains its model-call spans |
+| **Attributes** | Key/value details about a span | Model name, token count, tool name, arguments |
+| **Events** | Notes recorded at a particular time inside a span | An exception or retry |
 
-OpenTelemetry defines standard attribute names for LLM work. If you use them now, your traces work in Jaeger, Grafana, Langfuse, Phoenix and similar tools later, with no renaming:
+### Use standard GenAI attribute names
+
+OpenTelemetry defines standard attribute names for generative AI operations. Using them makes it easier to send your traces to tools such as Jaeger, Grafana, Langfuse, and Arize Phoenix without renaming every field.
 
 | Attribute | Example |
 |-----------|---------|
@@ -50,60 +52,68 @@ OpenTelemetry defines standard attribute names for LLM work. If you use them now
 | `gen_ai.tool.name` / `gen_ai.tool.call.id` | `lookup_order` / `call_2` |
 | `gen_ai.agent.name` | `support-bot` |
 
-These conventions are still marked *development* status, so the names can change. Keep them all in one place in your code.
+These semantic conventions are still marked as development status, so names may change. Keep the attribute names in one place in your code to make future updates easier.
 
-### Context propagation: who is the parent?
+### Keep track of the current parent span
 
-The tracer must find the parent span automatically. If you have to pass it by hand, nobody will instrument anything.
+When a new span starts, the tracer needs to know which span should be its parent. You do not want to pass that parent manually through every function.
 
-A `contextvars.ContextVar` holds the current span. It behaves differently in two places:
+Python's `contextvars.ContextVar` can hold the current span. It behaves differently for async tasks and threads:
 
-- **asyncio tasks** copy the context when they are created. So concurrent tasks never mix up their parents.
-- **New threads** start with an **empty** context. A span created in a plain thread becomes a new root, detached from the run. To avoid that, pass the context in: `contextvars.copy_context().run(fn)`.
+- **asyncio tasks** copy the current context when they are created. Each task can keep the correct parent span.
+- **New threads** start with an empty context. A span created in a normal thread may become a separate root trace. Use `contextvars.copy_context().run(fn)` to pass the current context into the thread.
 
-This lesson's tests pin the thread behavior, so you know it exists.
+The tests in this lesson check this thread behavior so it is clear when context needs to be copied.
 
-### Two rules
+### Two rules for safe tracing
 
-1. **Record errors, never swallow them.** A failing span is marked `error`, gets an `exception` event, and the exception is re-raised.
-2. **Scrub before export.** Traces contain prompts, arguments and sometimes headers. Run them through a redactor (Lesson 04) before they are written anywhere.
+1. **Record errors and re-raise them.** Mark the span as `error`, add an `exception` event, and let the exception continue to the caller. Do not hide failures just to keep the trace clean.
+2. **Remove secrets before exporting.** Traces may contain prompts, tool arguments, and request headers. Use the redactor from Lesson 04 before writing trace data to a file or sending it to a backend.
 
-## Build It
+## Build it
+
+Run the example from the lesson's `code` folder:
 
 ```bash
 cd code
-python3 main.py                      # traces a scripted support agent
-python3 main.py traces/run.jsonl     # re-render the saved trace
+python3 main.py                      # Trace a scripted support agent
+python3 main.py traces/run.jsonl      # Render a saved trace again
 ```
 
-### Step 1: `Span` and `Tracer.span()`
+### 1. Create spans with `Tracer.span()`
+
+Here is how a span looks in code:
 
 ```python
 with tracer.span("chat llama3.2", {"gen_ai.operation.name": "chat"}) as s:
     ...
 ```
 
-This does three things:
+When this block starts, the tracer:
 
-1. It creates a span whose parent is whatever span is current.
-2. It makes the new span current.
-3. On exit, it restores the previous span. That holds even when an exception happens. The exception is recorded and re-raised.
+1. Creates a span whose parent is the span that is currently active.
+2. Makes the new span the current span.
+3. Restores the previous span when the block ends.
 
-### Step 2: Instrument the agent
+The previous span is restored even if an exception occurs. The tracer records the exception and then re-raises it.
 
-`run_agent` adds three kinds of spans:
+### 2. Add spans to the agent
 
-- the whole run, as `invoke_agent`
-- each model call, as `chat …`, with token usage
-- each tool call, as `execute_tool …`, with the tool name, call id and arguments
+`run_agent` creates three kinds of spans:
 
-One tool call fails on purpose: `lookup_order` for a missing order. The span records the error, and the loop carries on.
+- One `invoke_agent` span for the complete run.
+- One `chat ...` span for each model call, including token usage.
+- One `execute_tool ...` span for each tool call, including the tool name, call id, and arguments.
 
-A first version of this lesson turned keyword arguments like `gen_ai_usage_input_tokens=` into dotted names automatically. It produced `gen.ai.usage_input_tokens` instead. The totals line then silently reported **0 model calls**.
+The demo intentionally calls `lookup_order` with an order that does not exist. The span records the error, and the agent loop continues.
 
-Underscores are ambiguous in names like `input_tokens`. So the tracer now takes dotted names explicitly, in a dict. Clever is the enemy of correct in instrumentation code.
+There is an important detail in the implementation. An earlier version tried to turn keyword arguments such as `gen_ai_usage_input_tokens=` into dotted attribute names automatically. It produced `gen.ai.usage_input_tokens`, which was wrong. The summary then reported **zero model calls**.
 
-### Step 3: Render the waterfall
+Underscores can be part of attribute names, so converting them automatically is unsafe. The tracer now receives the exact dotted names in a dictionary. For instrumentation, explicit names are safer than clever shortcuts.
+
+### 3. Read the waterfall
+
+The demo renders the spans as a timeline:
 
 ```text
 session                                595ms |████████████████████████████|
@@ -119,19 +129,19 @@ session                                595ms |███████████�
 4 model calls (477ms, 2231→131 tokens), 3 tool calls (118ms), errors: ['execute_tool lookup_order']
 ```
 
-This one picture answers three questions:
+This view helps answer three questions:
 
-1. **Where did the time go?** Model calls took 477ms. Tools took 118ms.
-2. **What does the cost curve look like?** Input tokens grow every step (412 → 688), because the history grows. Phase 4 is about that curve.
-3. **What failed?** One tool call failed. After that, the agent retried with a different order id.
+1. **Where did the time go?** Model calls used 477 ms. Tool calls used 118 ms.
+2. **How is token usage changing?** Input tokens grew from 412 to 688 as the conversation history got longer. Phase 4 explores how that growth affects cost.
+3. **What failed?** One `lookup_order` call failed. The agent then tried again with a different order id.
 
-### Step 4: Export
+### 4. Export the trace
 
-`export_jsonl` writes one JSON span per line, through `scrub()`.
+`export_jsonl` writes one JSON span per line. It calls `scrub()` before writing the data, so secrets are removed.
 
-The demo puts a fake API key into a span attribute on purpose. The file then contains `[REDACTED]`, and the demo prints `redacted in file: True`.
+The demo deliberately adds a fake API key to a span attribute. The exported file contains `[REDACTED]`, and the program prints `redacted in file: True`.
 
-JSONL is easy to append to and easy to grep. It also loads into pandas or DuckDB in one line.
+JSONL is easy to append to and search. You can also load it into pandas or DuckDB with very little code.
 
 ### Run the tests
 
@@ -139,45 +149,37 @@ JSONL is easy to append to and easy to grep. It also loads into pandas or DuckDB
 python3 -m unittest -v test_main
 ```
 
-## Use It
+## Use tracing in real projects
 
-Here is how this lesson maps to the tools you will use:
+- **OpenTelemetry SDK** (`opentelemetry-sdk`) provides the same `with tracer.start_as_current_span(...)` pattern, plus exporters that send traces to backends over OTLP.
+- **OpenLLMetry** and **OpenInference** can automatically instrument OpenAI, Anthropic, and LangChain calls with `gen_ai.*` attributes.
+- **Langfuse**, **Arize Phoenix**, **LangSmith**, and **Braintrust** provide trace viewers for LLM applications. Most support OTLP.
+- The **OpenAI Agents SDK** and **Claude Agent SDK** include tracing for agent runs. You will compare their traces with your own in Phase 9.
 
-- **OpenTelemetry SDK** (`opentelemetry-sdk`): the same `with tracer.start_as_current_span(...)` shape, plus exporters to any backend over OTLP.
-- **OpenLLMetry** and **OpenInference** auto-instrument OpenAI, Anthropic and LangChain calls with `gen_ai.*` attributes.
-- **Langfuse**, **Arize Phoenix**, **LangSmith** and **Braintrust** are trace viewers built for LLM apps. Most accept OTLP.
-- The **OpenAI Agents SDK** and **Claude Agent SDK** emit traces of agent runs built in. You will compare them with yours in Phase 9.
+## Take it further
 
-## Ship It
-
-`outputs/skill-trace-reader.md` is a skill that reads a JSONL agent trace and answers "what went wrong, and where did the time and tokens go?" It looks for:
-
-- the slowest spans
-- failing tools
-- token growth per step
-- retry loops
-- suspicious repeats
+`outputs/skill-trace-reader.md` contains instructions for a coding agent to inspect a JSONL trace and explain where time and tokens went. It looks for slow spans, failed tools, growing token counts, retry loops, and repeated operations that may be suspicious.
 
 ## Exercises
 
-1. **Easy.** Add `gen_ai.usage.cost_usd` to each chat span using a price table, and include the total cost in the summary.
-2. **Medium.** Make spans created in a `ThreadPoolExecutor` attach to the right parent. Wrap the submitted function with `contextvars.copy_context().run`.
-3. **Medium.** Add a `--slowest N` option to the re-render command. It should print the N slowest spans with their attributes.
-4. **Hard.** Instrument Phase 3 · Lesson 1's agent loop with this tracer and run it against Ollama. Compare the trace of a successful run with one where the model wrote its tool call as text.
+1. **Easy.** Add `gen_ai.usage.cost_usd` to each chat span using a model price table. Include the total cost in the summary.
+2. **Medium.** Make spans created inside a `ThreadPoolExecutor` use the correct parent. Wrap the submitted function with `contextvars.copy_context().run`.
+3. **Medium.** Add a `--slowest N` option when rendering a saved trace. Print the N slowest spans and their attributes.
+4. **Hard.** Add this tracer to the agent loop from Phase 3, Lesson 1, then run it against Ollama. Compare a successful trace with one where the model writes its tool call as plain text.
 
-## Key Terms
+## Key terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
-| Trace | "The run log" | Every span from one request, linked by a shared `trace_id` |
-| Span | "A step" | One timed operation with attributes, status and a parent |
-| Context propagation | "Parent tracking" | Automatically knowing the current span, across async tasks and threads |
-| GenAI semconv | "gen_ai attributes" | OpenTelemetry's standard attribute names for LLM and agent operations |
-| Waterfall | "Timeline" | Spans drawn as bars on a shared time axis, nested by parent |
+| Term | In simple words |
+|------|-----------------|
+| Trace | All spans recorded for one request, connected by a shared `trace_id` |
+| Span | One timed operation, with details, status, and a parent |
+| Context propagation | Keeping track of the current span across async tasks and threads |
+| GenAI semantic conventions | OpenTelemetry's standard attribute names for model and agent operations |
+| Waterfall | A timeline that shows spans as bars, nested under their parent spans |
 
-## Further Reading
+## Further reading
 
-- [OpenTelemetry, Semantic conventions for generative AI](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
-- [OpenTelemetry, Traces concepts](https://opentelemetry.io/docs/concepts/signals/traces/)
-- [Python docs, `contextvars`](https://docs.python.org/3/library/contextvars.html)
-- [Anthropic, *Building Effective Agents* (on observability and debugging)](https://www.anthropic.com/research/building-effective-agents)
+- [OpenTelemetry: Semantic conventions for generative AI](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
+- [OpenTelemetry: Traces concepts](https://opentelemetry.io/docs/concepts/signals/traces/)
+- [Python docs: `contextvars`](https://docs.python.org/3/library/contextvars.html)
+- [Anthropic: Building Effective Agents](https://www.anthropic.com/research/building-effective-agents)
