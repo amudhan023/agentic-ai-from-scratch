@@ -1,95 +1,99 @@
-# Python & TypeScript for Agents
+# Python and TypeScript for Agents
 
-> Agent code is mostly waiting: on models, on tools, on networks. The language features that matter are the ones that make waiting safe, typed, and concurrent.
+> Most agent code spends its time waiting for a model, a tool, or the network. These language features help you handle that waiting safely.
 
 **Type:** Build
-**Languages:** Python 3.10+ (stdlib only), TypeScript (Node 23.6+, no build step)
+**Languages:** Python 3.10+ (standard library only), TypeScript (Node 23.6+, no build step)
 **Prerequisites:** Phase 0 · Your agent dev environment
 **Time:** ~60 minutes
 
 ## Learning Objectives
 
-- Model chat messages as typed data and validate them where JSON enters your program.
-- Run many slow model or tool calls concurrently, with a concurrency limit and a timeout on each.
-- Stream a reply token by token with generators, in Python and TypeScript.
-- Read agent code in either language, because the patterns map one to one.
+- Represent chat messages with clear types, and check data when it enters your program.
+- Run model and tool calls at the same time without starting too many.
+- Set a timeout for each call so one slow request cannot hold up the agent.
+- Stream a response as it arrives, in both Python and TypeScript.
 
 ## The Problem
 
-You don't need to know all of Python to build agents. You need four parts of it, and you need them cold. Most agent bugs live in exactly these four places:
+You do not need to learn every feature of Python or TypeScript before building an agent. Start with four common problems:
 
-1. **A bad message slips through.** One message with `role: "robot"` gets built, and the API rejects the whole request three calls later. The error points at the wrong place.
-2. **Untrusted JSON is treated as trusted.** A model or a tool returns JSON, and your code uses it as if it already had the right shape.
-3. **Calls run in the wrong way.** Five tool calls run one after another, so a 1-second task takes 5 seconds. Or they all run at once, one hangs, and the whole agent hangs with it.
-4. **The user waits for nothing.** They stare at a blank screen for 8 seconds, because you waited for the full reply instead of streaming it.
+1. **A message has an invalid role.** Your code creates a message with `role: "robot"`. The API rejects it later, far away from the code that caused the problem.
+2. **Your code trusts incoming JSON.** A model or tool returns data that looks right, but a field is missing or has the wrong type.
+3. **Calls run too slowly or all at once.** Five one-second calls take about five seconds if you run them one by one. Running hundreds together can hit rate limits or overload your server.
+4. **The user sees a blank screen.** Your app waits for the whole response even though the model could send the first piece much earlier.
 
-Every framework in this course, and every SDK, is built from these four pieces. Learn them once here. After that, the rest of the curriculum is about agents, not language features.
+These are not framework problems. They are basic programming problems. Once you understand the patterns, you will recognize them in every agent framework and SDK in this course.
 
 ## The Concept
 
-The same four ideas exist in both languages. Only the spelling changes:
+The same patterns work in both languages. The syntax is different:
 
 | Need | Python | TypeScript |
 |------|--------|------------|
-| A fixed set of values | `Literal["system", "user", …]` | `type Role = "system" \| "user" \| …` |
-| A record type | `@dataclass(frozen=True)` | `interface Message { … }` |
-| Validate untrusted JSON | `__post_init__` raises | a type guard `isMessage(x): x is Message` |
-| Run calls concurrently | `asyncio.gather(...)` | `Promise.all(...)` |
-| Limit calls in flight | `asyncio.Semaphore(n)` | N workers pulling from a queue |
-| Timeout one call | `asyncio.wait_for(coro, t)` | `Promise.race([p, timeout])` |
-| Stream values | generator: `yield` | async generator: `async function*` |
+| Restrict a value to known options | `Literal["system", "user", …]` | `type Role = "system" \| "user" \| …` |
+| Define a record | `@dataclass(frozen=True)` | `interface Message { … }` |
+| Check incoming JSON | `__post_init__` | Type guard such as `isMessage(x)` |
+| Run calls together | `asyncio.gather(...)` | `Promise.all(...)` |
+| Limit concurrent calls | `asyncio.Semaphore(n)` | A fixed number of workers reading a queue |
+| Set a timeout | `asyncio.wait_for(coro, t)` | `Promise.race([p, timeout])` |
+| Produce values gradually | `yield` in a generator | `async function*` |
 
-### Validate at the boundary, trust inside
+### Check data when it enters
 
-JSON enters an agent from three places: your API responses, model outputs, and tool results. Parse and validate it **once**, at the moment it enters. Turn it into typed objects there.
+Your agent receives JSON from APIs, models, and tools. Treat all of it as untrusted. Check its shape at the boundary, then convert it into a typed object.
 
-After that point, your code can trust the types. Before it, nothing can be trusted. This is why the `robot` role from the problem list fails *at the door*, with a clear message, and not three calls later.
+After that check, the rest of your code can work with the known type. If a message has an invalid role, reject it immediately instead of letting the problem appear several calls later.
 
-### Concurrency is about waiting, not computing
+### Run waiting tasks concurrently
 
-A model call is about 99% waiting on the network. `async` lets one thread wait on many calls at once. Two guards make that safe:
+Model calls usually spend most of their time waiting for a network response. Async code lets other work continue while one call waits.
 
-- **A limit** (`Semaphore`). Providers rate-limit you, and local servers queue requests. Never fire an unbounded number of calls.
-- **A timeout per call.** One hung call must become an error *result*. It must not freeze the agent.
+Use two safeguards:
 
-One detail to remember: `asyncio.gather` returns results in the order you passed the calls in, not in the order they finished. That matters when each result has to map back to a tool call.
+- **A concurrency limit.** A semaphore lets only a fixed number of calls run at once. This helps you respect provider limits and avoid overloading a local model server.
+- **A timeout for each call.** If one request gets stuck, stop waiting for it and report an error. Do not let it block the whole agent.
 
-### Streaming is a generator
+One detail matters when you use `asyncio.gather`: results come back in the same order as the input calls, not the order in which the calls finish. Keep that in mind when matching results to tool calls.
 
-A streaming API hands you pieces over time. A generator has exactly that shape. The caller pulls one piece, does something with it (prints it), and then pulls the next.
+### Stream the response
 
-Lesson 06 builds a real SSE stream reader on top of this idea.
+A streaming API sends a response in pieces. A generator gives you a simple way to handle those pieces: read one, display it, then read the next.
+
+Python uses `yield`. TypeScript uses an async generator and `for await`. In Lesson 06, you will use this idea to read a real server-sent events (SSE) stream.
 
 ## Build It
 
-Run both versions from the lesson's `code` folder:
+Run both examples from this lesson's `code` folder:
 
 ```bash
 cd code
 python3 main.py
-node main.ts        # same ideas in TypeScript, Node 23.6+ runs .ts directly
+node main.ts        # Node 23.6+ can run .ts files directly
 ```
 
-### Step 1: Typed messages
+### 1. Create typed messages
 
-`Message` is a frozen dataclass, which means it can't change after you create it. Its `role` is a `Literal`.
+The `Message` class is a frozen dataclass, so its fields cannot be changed after it is created. Its `role` field uses `Literal` to describe the allowed values.
 
-`__post_init__` enforces two rules that a type checker alone can't. Types vanish at runtime, so the role must be checked again when the object is built. And `tool` messages must carry a `tool_call_id`, because that is how a result is matched back to its call.
+Python type hints do not enforce types at runtime. That is why `__post_init__` checks the values when a message is created. It also checks that a `tool` message includes `tool_call_id`, which links the result to the original tool call.
 
-### Step 2: JSON in and out
+### 2. Convert JSON safely
 
-Two functions cross the boundary:
+Two functions handle the JSON boundary:
 
-- `to_wire` drops empty optional fields. Providers reject `"tool_call_id": null` more often than you would expect.
-- `from_wire` parses untrusted JSON and rebuilds `Message` objects. A bad role fails *here*, with a clear error:
+- `to_wire` converts a message to the API format and leaves out optional fields that are empty. Some providers reject a field such as `tool_call_id` when its value is `null`.
+- `from_wire` reads untrusted JSON and builds validated `Message` objects.
+
+If the input contains an invalid role, it fails here with a useful error:
 
 ```text
 rejected bad input: role must be one of ('system', 'user', 'assistant', 'tool'), got 'robot'
 ```
 
-### Step 3: Concurrency with a limit and timeouts
+### 3. Run calls with a limit and timeout
 
-The demo makes four model calls that take about 1 second of waiting in total. Then it runs five more, with a limit of 3 in flight and a 1-second timeout, where one call hangs on purpose:
+The demo first runs four calls that each wait for 0.20 to 0.30 seconds. It compares sequential execution with concurrent execution. It then runs five calls with a maximum of three in flight and a one-second timeout. One call is designed to hang:
 
 ```text
 3. four model calls, ~1s of waiting in total
@@ -102,22 +106,22 @@ The demo makes four model calls that take about 1 second of waiting in total. Th
     ERR hang forever         timed out after 1.0s
 ```
 
-Two things to notice:
+Notice two things:
 
-1. Concurrent is as slow as the *slowest* call, not the sum of all of them. That is 0.30s instead of 1.06s.
-2. A call that would hang for 5 seconds is cut at 1 second and reported as an error. The other four still succeed.
+1. The concurrent run takes about as long as the slowest call, rather than the sum of all calls: 0.30 seconds instead of 1.06 seconds.
+2. The hanging call is reported as a timeout after one second. The other calls can still finish.
 
-### Step 4: Streaming with a generator
+### 4. Stream values with a generator
 
-`stream_tokens` yields one word at a time. The demo prints each piece the moment it arrives, using `flush=True`. Without it, Python buffers the output and you would see everything at once at the end, which defeats the point.
+`stream_tokens` yields one word at a time. The demo prints each word as soon as it arrives. It uses `flush=True` so Python does not hold the output in a buffer and display it all at once.
 
-In TypeScript, `async function*` plus `for await` does the same thing.
+The TypeScript example uses `async function*` and `for await` to do the same job.
 
-### Step 5: The TypeScript twin
+### 5. Compare the TypeScript version
 
-`main.ts` uses only *erasable* TypeScript: types and interfaces, no `enum`. That means Node can run it by stripping the types, with no compiler.
+`main.ts` uses TypeScript features that Node can remove at runtime, such as types and interfaces. It does not use `enum` or require a separate compile step.
 
-Look at how the concurrency limit works there. N workers pull jobs from a shared index. This is the standard pattern when the language has no built-in semaphore.
+Look at its concurrency limit. A fixed number of workers take jobs from a shared index. In this example a TypeScript timeout ends the wait, but the underlying operation can keep running. For a network request, pass an `AbortSignal` to a client that supports cancellation. This is a common way to limit concurrency when the language does not provide a built-in semaphore.
 
 ### Run the tests
 
@@ -125,51 +129,40 @@ Look at how the concurrency limit works there. N workers pull jobs from a shared
 python3 -m unittest -v test_main
 ```
 
-The suite checks:
-
-- the round trip through JSON
-- boundary validation
-- a real speedup from concurrency
-- the concurrency cap
-- timeouts turning into results
-- that generators are lazy
-
-If Node 23.6+ is installed, it also runs `main.ts` and checks its output.
+The tests check JSON conversion, input validation, concurrency speedup, the concurrency limit, timeout handling, and lazy generator behavior. If Node 23.6+ is installed, the suite also runs `main.ts` and checks its output.
 
 ## Use It
 
-In real projects, you will meet these same patterns under other names:
-
-- **Pydantic** (`BaseModel`) is what most Python agent SDKs use for messages and tool arguments. It is boundary validation at scale.
-- **Zod** plays the same role in TypeScript. The OpenAI and Vercel AI SDKs use it for tool schemas.
-- **`asyncio.TaskGroup`** (Python 3.11+) is the structured-concurrency upgrade to `gather`. **anyio** and **trio** go further.
-- **`p-limit`** is the common npm package for a TypeScript concurrency cap.
-- Every major SDK exposes streaming as an iterator: `for chunk in stream:` in Python, and `for await (const chunk of stream)` in TypeScript.
+- **Pydantic** uses Python models to validate data, including message and tool arguments.
+- **Zod** provides a similar approach in TypeScript. The OpenAI and Vercel AI SDKs use it for schemas.
+- **`asyncio.TaskGroup`** (Python 3.11+) provides structured concurrency. Libraries such as **anyio** and **trio** offer related tools.
+- **`p-limit`** is a popular npm package for limiting concurrent TypeScript work.
+- Most SDKs expose streaming as an iterator: `for chunk in stream:` in Python or `for await (const chunk of stream)` in TypeScript.
 
 ## Ship It
 
-`outputs/prompt-agent-code-review.md` is a review prompt. It checks any agent codebase for the four failure points from this lesson: unvalidated JSON, unbounded concurrency, missing timeouts, and non-streamed output.
+`outputs/prompt-agent-code-review.md` contains a review prompt you can use with a coding agent. It checks for the four problems in this lesson: unchecked JSON, unlimited concurrent work, missing timeouts, and responses that are not streamed.
 
 ## Exercises
 
-1. **Easy.** Add `"developer"` as a valid role (some providers use it instead of `system`). What else in the code has to change?
-2. **Medium.** Replace `asyncio.gather` with `asyncio.TaskGroup`. What happens to the other calls when one raises an exception you *didn't* catch?
-3. **Medium.** Add retries to `call_one`: up to 2 retries on timeout, with 0.1s and 0.2s delays. Make sure a retry doesn't hold the semaphore while it sleeps.
-4. **Hard.** Port `run_concurrent` to TypeScript with `AbortController`, so a timed-out call is actually cancelled instead of just ignored.
+1. **Easy.** Add `developer` as an allowed role. Some providers use it instead of `system`. What else in the code needs to change?
+2. **Medium.** Replace `asyncio.gather` with `asyncio.TaskGroup`. What happens to the other calls if one raises an exception that you do not catch?
+3. **Medium.** Add up to two retries to `call_one` when it times out. Wait 0.1 seconds before the first retry and 0.2 seconds before the second. Make sure the call does not hold the semaphore while it sleeps.
+4. **Hard.** Port `run_concurrent` to TypeScript with `AbortController`. Make sure a timed-out request is cancelled, not just ignored.
 
 ## Key Terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
-| Boundary validation | "Parse, don't validate" | Turning untrusted JSON into typed objects the moment it enters your program |
-| Coroutine | "async function" | A function that can pause while it waits, letting others run |
-| Semaphore | "Concurrency limit" | A counter that lets at most N tasks into a section at once |
-| Timeout | "Deadline" | A maximum wait after which a call is abandoned and reported as an error |
-| Generator | "Lazy iterator" | A function that `yield`s values one at a time, on demand |
+| Term | In simple words |
+|------|-----------------|
+| Boundary validation | Checking untrusted JSON and turning it into a typed object as soon as it enters your program |
+| Coroutine | An async function that can pause while it waits, allowing other work to run |
+| Semaphore | A counter that limits how many tasks can enter a section at the same time |
+| Timeout | The maximum time you will wait for a call before reporting an error |
+| Generator | A function that returns values one at a time when the caller asks for them |
 
 ## Further Reading
 
-- [Python docs, `asyncio` task functions (`gather`, `wait_for`, `TaskGroup`)](https://docs.python.org/3/library/asyncio-task.html)
-- [Python docs, `typing.Literal` and dataclasses](https://docs.python.org/3/library/typing.html#typing.Literal)
-- [Node.js docs, Running TypeScript natively](https://nodejs.org/en/learn/typescript/run-natively)
+- [Python docs: asyncio tasks (`gather`, `wait_for`, and `TaskGroup`)](https://docs.python.org/3/library/asyncio-task.html)
+- [Python docs: `typing.Literal` and dataclasses](https://docs.python.org/3/library/typing.html#typing.Literal)
+- [Node.js: Running TypeScript natively](https://nodejs.org/en/learn/typescript/run-natively)
 - [Pydantic documentation](https://docs.pydantic.dev/)

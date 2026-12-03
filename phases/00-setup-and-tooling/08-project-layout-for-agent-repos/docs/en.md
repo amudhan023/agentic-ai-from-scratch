@@ -1,34 +1,34 @@
-# Project Layout for Agent Repos
+# Organize an Agent Repository
 
-> A demo agent fits in one file. A real one has config, prompts, tools, tests, evals and traces, and if they don't each have a home on day one, they end up everywhere.
+> A demo agent can live in one file. A project you plan to maintain needs clear places for settings, prompts, tools, tests, evals, and traces.
 
 **Type:** Build
-**Languages:** Python 3.10+ (stdlib only)
+**Languages:** Python 3.10+ (standard library only)
 **Prerequisites:** Phase 0 · Lessons 1–7
 **Time:** ~30 minutes
 
 ## Learning Objectives
 
-- Lay out an agent repository so that config, model access, tools, prompts, tests, evals and traces each have one obvious home.
-- Separate fast offline **tests** (does the code work?) from **evals** (does the agent behave?), and know why both are needed.
-- Generate the layout with a scaffolder, and prove the generated project works by running its tests, CLI and evals.
-- Write an `AGENTS.md` so coding agents working in your repo follow the same rules you do.
+- Organize an agent project so every part has a clear place.
+- Understand the difference between tests that check code and evals that check agent behavior.
+- Generate a project with a scaffolder, then run its CLI, tests, and evals.
+- Add an `AGENTS.md` file so coding agents follow the project's conventions.
 
 ## The Problem
 
-Every agent starts as `agent.py`. A month later, that one file has grown into this:
+Most agents start as a file named `agent.py`. As the project grows, that file often ends up doing too much:
 
-- It reads `os.environ` in nine places, each with a different default model.
-- The system prompt is an f-string in the middle of a function, edited by three people.
-- Tool schemas are built by hand, right next to the HTTP client.
-- There are no tests, because every code path calls a paid API.
-- It "works on my machine", and nobody has a record of what the agent did when it didn't.
+- It reads `os.environ` in several places, with different default model names.
+- The system prompt is an f-string inside a function and gets edited by several people.
+- Tool schemas are written by hand next to the HTTP client.
+- Tests are missing because every path calls a paid model API.
+- The agent works on one developer's machine, but nobody can explain what happened when it failed.
 
-None of this is hard to fix early. All of it is painful to fix late. This lesson fixes it with structure first. Then it makes that structure repeatable with a scaffolder.
+These problems are easy to avoid when the project is small. They are much harder to fix later. This lesson gives each concern a clear home and uses a scaffolder so you can create the same layout again.
 
 ## The Concept
 
-### One home per concern
+Here is one possible layout:
 
 ```text
 my-agent/
@@ -37,43 +37,42 @@ my-agent/
 │   ├── llm.py           the only module that talks to a model (real or scripted)
 │   ├── loop.py          think → act → observe, step budget, transcript traces
 │   ├── tools/           one tool per file, registered with @tool
-│   └── prompts/         prompts as files, versioned and reviewed like code
-├── tests/               fast, offline unit tests (scripted model)
-├── evals/               golden tasks that measure behavior
+│   └── prompts/         prompts stored as files and reviewed like code
+├── tests/               fast, offline unit tests using a scripted model
+├── evals/               golden tasks that measure agent behavior
 ├── traces/              run records (git-ignored)
 ├── .env.example         variable names only; the real .env is git-ignored
 ├── AGENTS.md            rules for coding agents working in this repo
 └── pyproject.toml
 ```
 
-Each rule below has a reason:
+Why organize it this way?
 
-| Rule | Why |
-|------|-----|
-| Only `config.py` reads the environment | One place to see every setting and its default. Keys are masked in `repr` |
-| Only `llm.py` talks to a model | Swapping providers, adding retries (Lesson 04) or adding tracing (Lesson 07) is a one-file change |
-| Prompts are files | Diffs show prompt changes, reviews catch them, and evals can compare versions |
-| One tool per file | Tools are the agent's API surface. Each gets its own docstring, schema and tests |
-| `tests/` never hits a network | Runs in CI on every push, free and deterministic |
-| `evals/` may hit a real model | Measures behavior. Runs on demand, before releases, and after prompt changes |
+| Rule | Reason |
+|------|--------|
+| Only `config.py` reads environment variables | You can find every setting and default in one place. Keys can be hidden in `repr`. |
+| Only `llm.py` talks to the model | Changing providers, adding retries from Lesson 04, or adding tracing from Lesson 07 is easier. |
+| Prompts are stored in files | Git shows prompt changes clearly. Reviewers can inspect them, and evals can compare versions. |
+| One tool per file | Each tool has its own description, schema, and tests. |
+| `tests/` does not call the network | Tests stay fast, free, and predictable in CI. |
+| `evals/` can call a real model | Evals measure behavior and can run before releases or after prompt and model changes. |
 
-### Tests versus evals
+### Tests and evals answer different questions
 
-These two are easy to mix up. They answer different questions:
+These terms are easy to mix up, but they have different jobs:
 
 | | Tests | Evals |
 |--|-------|-------|
-| Question | Does the code do what I wrote? | Does the agent do what users need? |
-| Model | Scripted fake | Real model |
-| Result | Pass/fail, deterministic | A score that varies between runs |
-| When | Every commit | Before releases, after prompt or model changes |
+| Question | Does the code work as written? | Does the agent do what the user needs? |
+| Model | Scripted model | Usually a real model |
+| Result | Pass or fail; predictable | A score that may change between runs |
+| When to run | On every commit | Before releases and after prompt or model changes |
 
-You need both:
-
-- A loop with a broken step budget fails a *test*.
-- A model that answers arithmetic from memory instead of using the calculator fails an *eval*.
+You need both. A loop that ignores its step limit should fail a test. An agent that answers a math question from memory instead of using its calculator may pass every unit test but fail an eval.
 
 ## Build It
+
+Run these commands from the lesson's `code` folder:
 
 ```bash
 cd code
@@ -84,19 +83,21 @@ python3 -m unittest discover -s tests
 python3 evals/run_evals.py
 ```
 
-### Step 1: Templates and the scaffolder
+### 1. Generate the project
 
-`main.py` holds every generated file as a template. `__NAME__` is the only placeholder.
+`main.py` stores the generated files as templates. `__NAME__` is the only placeholder.
 
-`scaffold()` does three things:
+`scaffold()` performs three checks and actions:
 
-1. It validates the project name.
-2. It refuses to write into a non-empty directory unless you pass `--force`.
-3. It writes 17 files.
+1. It checks that the project name is valid.
+2. It refuses to write into a directory that is not empty unless you pass `--force`.
+3. It creates 17 files.
 
-### Step 2: The generated agent runs immediately
+### 2. Run the new agent without a model API
 
-With no `AGENT_BASE_URL`, the CLI uses a scripted model. So a new project works with zero setup:
+If `AGENT_BASE_URL` is not set, the generated CLI uses a scripted model. That means the new project works immediately, without an API key or network access.
+
+Example output:
 
 ```text
 Config(base_url='', model='llama3.2', api_key=<none>, max_steps=8)
@@ -107,17 +108,19 @@ Config(base_url='', model='llama3.2', api_key=<none>, max_steps=8)
 [final_answer after 2 step(s); trace saved in traces/]
 ```
 
-Every run also writes its full transcript to `traces/run-<timestamp>.json`. This is the simplest trace there is. When you need spans, swap in Lesson 07's tracer.
+Each run also saves the full conversation to `traces/run-<timestamp>.json`. This is a simple transcript trace. When you need detailed spans, you can replace it with the tracer from Lesson 07.
 
-### Step 3: Tests and evals
+### 3. Run the tests and evals
 
-Offline, the five unit tests pass and the evals score 3/3. That proves the *plumbing* works. Now point the evals at a real model:
+The offline example has five unit tests, and its evals score 3 out of 3. This confirms that the project structure and basic flow work.
+
+Now point the evals at a real local model:
 
 ```bash
 AGENT_BASE_URL=http://localhost:11434/v1 python3 evals/run_evals.py
 ```
 
-These are the results of two runs against `llama3.2` while writing this lesson:
+These are two example runs against `llama3.2` from when the lesson was written:
 
 ```text
 run 1:  FAIL what is 6 * 7?   PASS what is (2 + 3) ** 2?   FAIL what is 100 / 8?    → 1/3
@@ -125,64 +128,55 @@ run 2:  FAIL what is 6 * 7?                                PASS what is 100 / 8?
         answer for 6 * 7: {"name": "Evaluate", "parameters": {"expression": "6 * 7"}}
 ```
 
-Three lessons come out of these two runs:
+These runs show why tests and evals are both important:
 
-1. **The model invented a tool.** It called `Evaluate` and wrote the call as text. This is the same failure as in Phase 3 · Lesson 1. Here an eval caught it, not a user.
-2. **Scores vary between runs.** "100 / 8" failed, then passed. One eval run is an anecdote. Run each case several times and report a pass rate.
-3. **The tests still passed.** The code was fine. Only the eval could see the behavior problem. That is why you need both.
+1. **The model made up a tool name.** It returned `Evaluate` as text instead of making the expected structured tool call. The eval caught it before a user did.
+2. **The score changed.** The `100 / 8` case failed in one run and passed in another. One run is not enough to judge an agent. Run each case several times and report the pass rate.
+3. **The unit tests still passed.** The code was working, but the model's behavior was not reliable. Only the eval exposed that issue.
 
-### Step 4: The scaffolder's own tests
+### 4. Test the scaffolder itself
+
+Run:
 
 ```bash
 python3 -m unittest -v test_main
 ```
 
-These tests do real work. They generate a project into a temp directory and compile every generated `.py` file. Then they run the generated project's tests, CLI and evals in a subprocess, and check `.gitignore`.
+These tests create a project in a temporary directory and compile every generated Python file. They then run the generated project's tests, CLI, and evals in a subprocess. They also check the generated `.gitignore`.
 
-While this lesson was being built, the tests caught a generated `__main__.py` with a syntax error. An escaped quote inside a template had turned into `""""`. A scaffolder whose output is never executed in its tests will ship broken projects.
+During development, the tests caught a syntax error in the generated `__main__.py`. An escaped quote in a template had turned into `""""`. This is why a scaffolder's tests should execute the files it creates, not just check that the files exist.
 
 ## Use It
 
-Here is how this lesson maps to the tools you will use:
-
-- **cookiecutter** and **copier** are template-based scaffolders. Copier can also *update* existing projects when the template changes.
-- **uv init** creates a minimal Python project (`pyproject.toml`, `.python-version`). You can drop this layout into it.
-- **`AGENTS.md`** is read by Codex, Cursor, Claude Code (alongside `CLAUDE.md`) and other coding agents. It is the cheapest way to keep generated changes consistent with your conventions.
-- **Frameworks** impose their own layouts (LangGraph's `langgraph.json`, CrewAI's `config/agents.yaml`). The same concerns are underneath. Map them onto these homes.
+- **cookiecutter** and **copier** generate projects from templates. Copier can also update an existing project when the template changes.
+- **`uv init`** creates a basic Python project with files such as `pyproject.toml` and `.python-version`. You can add this lesson's structure to it.
+- **`AGENTS.md`** gives coding agents project instructions. Codex, Cursor, Claude Code (alongside `CLAUDE.md`), and other tools can use repository guidance to follow your commands and conventions.
+- **Frameworks** may add their own files. LangGraph uses `langgraph.json`; CrewAI can use `config/agents.yaml`. The same project concerns still apply, even when the framework chooses the folder names.
 
 ## Ship It
 
-`outputs/skill-agent-repo-audit.md` is a skill that audits an existing agent repository against this layout. It looks for:
-
-- scattered env reads
-- inline prompts
-- hand-built schemas
-- network-dependent tests
-- missing evals
-- committed traces
-
-Then it proposes a step-by-step restructuring.
+`outputs/skill-agent-repo-audit.md` contains instructions for a coding agent to review an existing agent repository. It checks for environment reads scattered across files, inline prompts, manually built schemas, tests that depend on the network, missing evals, and committed traces. It then suggests a step-by-step cleanup.
 
 ## Exercises
 
-1. **Easy.** Add a second tool, `get_time`, as its own file in `agent/tools/`. What is the only other line you have to change?
-2. **Medium.** Make `evals/run_evals.py` run each case 5 times and report a pass rate per case. Run it against `llama3.2`.
-3. **Medium.** Add a `--template minimal` option to the scaffolder. It should generate only `agent/`, `tests/` and `.gitignore`.
-4. **Hard.** In `loop.py`, replace the transcript traces with Lesson 07's tracer. In `llm.py`, use Lesson 05's `LLM` class so the project speaks both the OpenAI and Anthropic formats. Keep the generated tests passing.
+1. **Easy.** Add a second tool named `get_time` in its own file under `agent/tools/`. What is the only other line you need to change to register it?
+2. **Medium.** Change `evals/run_evals.py` to run each case five times and report a pass rate for each one. Try it with `llama3.2`.
+3. **Medium.** Add a `--template minimal` option to the scaffolder. It should create only `agent/`, `tests/`, and `.gitignore`.
+4. **Hard.** Replace the transcript tracing in `loop.py` with the tracer from Lesson 07. Update `llm.py` to use the `LLM` class from Lesson 05 so the generated project can use both OpenAI-compatible and Anthropic formats. Keep the generated tests passing.
 
 ## Key Terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
-| Scaffolder | "Project template" | A tool that generates a working project skeleton from templates |
-| Test | "Unit test" | A deterministic, offline check that code does what it was written to do |
-| Eval | "Benchmark" | A run of real tasks against a real model, scored, to measure behavior |
-| Golden task | "Test case" | An input with a known good outcome, used in evals |
-| `AGENTS.md` | "Agent instructions" | A repo file that tells coding agents the project's rules and commands |
+| Term | In simple words |
+|------|-----------------|
+| Scaffolder | A tool that creates a project structure from templates |
+| Test | A predictable, offline check that the code works as expected |
+| Eval | A scored run of real tasks that measures how the agent behaves |
+| Golden task | A test input with a known expected outcome, used to evaluate an agent |
+| `AGENTS.md` | A repository file that tells coding agents which rules and commands to follow |
 
 ## Further Reading
 
-- [AGENTS.md, a simple open format for guiding coding agents](https://agents.md/)
-- [Python Packaging User Guide, Writing your pyproject.toml](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/)
+- [AGENTS.md: An open format for guiding coding agents](https://agents.md/)
+- [Python Packaging User Guide: Writing your `pyproject.toml`](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/)
 - [Copier documentation](https://copier.readthedocs.io/)
-- [Anthropic, *Building Effective Agents*: start simple, add complexity only when it helps](https://www.anthropic.com/research/building-effective-agents)
+- [Anthropic: Building Effective Agents](https://www.anthropic.com/research/building-effective-agents)
