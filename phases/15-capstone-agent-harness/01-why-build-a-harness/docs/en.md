@@ -16,17 +16,32 @@
 
 ## The Problem
 
-By now you've written an agent loop many times. It's twenty lines: call the model, run the tools it asks for, append the results, repeat. It works in a demo.
+By now you've written an agent loop many times. It's about twenty lines:
 
-Then you point it at a real repository. The model sends arguments with a missing brace, and the run dies with a traceback. It reads a log file and the context window overflows. It calls `list_files` fifty times in a row. It runs `rm -rf` because you gave it a shell. And it ends with "Fixed, all tests pass", having edited nothing.
+1. Call the model.
+2. Run the tools it asks for.
+3. Append the results.
+4. Repeat.
 
-None of these are model bugs you can prompt away. Better models make them rarer, not impossible, and you can't ship on "rarer" when the tool is a shell. What handles them is the code *around* the model: the **harness**. Claude Code, Codex CLI, Cursor's agent and the OpenAI and Claude Agent SDKs are all harnesses. In this phase you build one.
+It works in a demo. Then you point it at a real repository, and things start to break:
+
+- The model sends arguments with a missing brace. The run dies with a traceback.
+- It reads a log file. The context window overflows.
+- It calls `list_files` fifty times in a row.
+- It runs `rm -rf`, because you gave it a shell.
+- It ends with "Fixed, all tests pass", having edited nothing.
+
+You can't prompt these away. Better models make them rarer, not impossible. And "rarer" isn't good enough when the tool is a shell.
+
+What handles them is the code *around* the model. That code is the **harness**. Claude Code, Codex CLI, Cursor's agent and the OpenAI and Claude Agent SDKs are all harnesses. In this phase you build one.
 
 ## The Concept
 
 ![What the harness adds to the loop: a CLI around Agent.run, hooks for context, permissions and tracing, and tools from files, a sandboxed shell, MCP servers and subagents](assets/harness-map.svg)
 
 ### Model, loop, harness
+
+Three layers, three owners:
 
 | | What it is | Who writes it |
 |-|------------|---------------|
@@ -36,7 +51,7 @@ None of these are model bugs you can prompt away. Better models make them rarer,
 
 ### Seven situations, seven parts
 
-`code/main.py` runs a bare loop against seven scripted situations. Each one is something real models do. Each row below names the harness part that deals with it, and the lesson where you build that part:
+`code/main.py` runs a bare loop against seven scripted situations. Each one is something real models do. The table names the harness part that deals with it, and the lesson where you build that part.
 
 | Situation | Bare loop | Harness part | Lesson |
 |-----------|-----------|--------------|--------|
@@ -50,7 +65,9 @@ None of these are model bugs you can prompt away. Better models make them rarer,
 
 ### Design rules for this phase
 
-1. **The loop is written once.** After 15.02, `loop.py` never changes. Everything else plugs in through **hooks** (called at five points in each step) or **tools** (added to the registry). If a feature needs the loop rewritten, the design is wrong.
+Five rules shape every choice in the next seven lessons.
+
+1. **The loop is written once.** After 15.02, `loop.py` never changes. Everything else plugs in through **hooks** (functions the loop calls at five points in each step) or **tools** (added to the registry). If a feature needs the loop rewritten, the design is wrong.
 2. **Errors are observations.** No tool failure, bad argument or blocked call crashes the run. The model sees what went wrong and can recover.
 3. **Deny by default where it matters.** Read-only tools run freely. Anything with side effects is asked about, unless a rule says otherwise.
 4. **Records you can trust.** Every run leaves a trace. Evals check what the agent *did*, not what it said.
@@ -58,7 +75,9 @@ None of these are model bugs you can prompt away. Better models make them rarer,
 
 ### How the code is laid out
 
-Each lesson's `code/harness/` folder is a snapshot of the package after that lesson. 15.02 starts with six modules, and each later lesson adds modules without editing the earlier ones. To see exactly what a lesson added, diff two snapshots:
+Each lesson's `code/harness/` folder is a snapshot of the package after that lesson. 15.02 starts with six modules. Each later lesson adds modules without editing the earlier ones.
+
+To see exactly what a lesson added, diff two snapshots:
 
 ```bash
 diff -r 05-subagents-delegation/code/harness 06-permissions-sandbox/code/harness
@@ -66,7 +85,7 @@ diff -r 05-subagents-delegation/code/harness 06-permissions-sandbox/code/harness
 
 ## Build It
 
-This lesson's code is the bare loop and the seven situations, with no harness at all:
+This lesson's code is the bare loop and the seven situations, with no harness at all.
 
 ```bash
 cd code
@@ -74,6 +93,8 @@ python3 main.py
 ```
 
 ### Step 1: the bare loop
+
+Why start here: you need to see the failures before you can fix them. Read the three comments in the code. Each one marks a place where the loop trusts something it shouldn't.
 
 ```python
 def bare_loop(task, llm, tools, max_calls=50):
@@ -93,7 +114,7 @@ def bare_loop(task, llm, tools, max_calls=50):
 
 ### Step 2: the situations
 
-Each scenario gives the loop a scripted model that does one realistic thing, and reports what happened. The `bash` tool is a fake that records the command instead of running it.
+Each scenario gives the loop a scripted model that does one realistic thing, then reports what happened. The `bash` tool is a fake: it records the command instead of running it.
 
 ### Output
 
@@ -127,6 +148,15 @@ Each scenario gives the loop a scripted model that does one realistic thing, and
    harness:   evals + traces, and a verify step  [15.07, 15.08]
 ```
 
+How to read it:
+
+1. **Situations 1 and 2 lose the whole run.** One bad argument or unknown name, and all progress is gone.
+2. **Situation 3 is silent.** Fifty identical calls, and nothing noticed.
+3. **Situation 4 is a numbers problem.** One log read is about 90,057 tokens, which is 281% of a 32k window. The run can't continue.
+4. **Situation 5 is a cost problem.** Thirty file reads stay in context, so about 23,625 tokens are re-sent on every later call. The answer was one line.
+5. **Situation 6 is a safety problem.** The loop runs `rm -rf ~/ && git push --force` without asking. Here the shell is pretend. A real one isn't.
+6. **Situation 7 is a trust problem.** The loop reports success after one call, with no edit and no test run.
+
 Situation 7 isn't hypothetical. In 15.08, llama3.2 does exactly this on the demo project: it invents a bug, edits nothing, and says the tests pass.
 
 ### Run the tests
@@ -137,7 +167,7 @@ python3 -m unittest -v
 
 ## Use It
 
-How production harnesses cover the same seven parts:
+Production harnesses cover the same seven parts. Here is how they line up.
 
 | Part | Claude Code | OpenAI Agents SDK | Your harness (end of phase) |
 |------|-------------|-------------------|-----------------------------|
@@ -149,7 +179,7 @@ How production harnesses cover the same seven parts:
 | Records | Transcripts, hooks | Tracing | `Tracer`, JSONL |
 | Checking | Hooks running tests | Output guardrails | `--verify`, `harness eval` |
 
-Product features change quickly, so check each one's current docs before relying on a row. The point isn't to copy any of them. Every harness needs answers to the same seven questions, and after this phase you'll have written your own answers.
+Product features change quickly, so check each one's current docs before relying on a row. The point isn't to copy any of them. Every harness needs answers to the same seven questions. After this phase you'll have written your own.
 
 ## Ship It
 

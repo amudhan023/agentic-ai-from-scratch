@@ -16,9 +16,17 @@
 
 ## The Problem
 
-In 15.01 the bare loop crashed on broken JSON, crashed on an unknown tool, and called `list_files` fifty times without noticing. Fixing each of those inside the loop is how loops turn into 600-line functions that nobody dares touch.
+In 15.01 the bare loop crashed on broken JSON, crashed on an unknown tool, and called `list_files` fifty times without noticing.
 
-The other way is to decide now what the loop does and what it delegates. The loop owns the order of operations and the stop conditions. The **registry** owns everything about calling a tool. Everything else (context, permissions, tracing) gets a **hook**: a defined place in the step where it's called. If you get this right, lessons 15.03 to 15.07 add features without editing `loop.py` once.
+You could fix each of these inside the loop. That's how loops turn into 600-line functions that nobody dares touch.
+
+The other way is to decide now what the loop does and what it hands off:
+
+- **The loop** owns the order of operations and the stop conditions.
+- **The registry** owns everything about calling a tool.
+- **Everything else** (context, permissions, tracing) gets a **hook**: a defined place in the step where it's called.
+
+If you get this right, lessons 15.03 to 15.07 add features without editing `loop.py` once.
 
 ## The Concept
 
@@ -34,9 +42,14 @@ The other way is to decide now what the loop does and what it delegates. The loo
 | `after_tool(state, name, args, result)` | After each call | Rewrite the result | Tracer, redaction |
 | `on_end(state, result)` | When the run ends | Observe | Tracer |
 
-Any hook can raise `StopRun(reason)` to end the run cleanly. Hooks run in list order, and the first `before_tool` that blocks wins. That's why the tracer goes first: it should see calls even when permissions block them.
+Two rules about hooks:
+
+- Any hook can raise `StopRun(reason)` to end the run cleanly.
+- Hooks run in list order, and the first `before_tool` that blocks wins. That's why the tracer goes first: it should see calls even when permissions block them.
 
 ### Stop reasons
+
+A run always ends for a recorded reason, from a fixed set.
 
 | Reason | When |
 |--------|------|
@@ -50,6 +63,8 @@ Any hook can raise `StopRun(reason)` to end the run cleanly. Hooks run in list o
 The second time a call repeats, the harness adds a note to the observation ("you have made this exact call before"). That's often enough to get a model out of a rut before the third repeat stops the run.
 
 ### What the registry guarantees
+
+Every failure becomes a message the model can read and act on. Nothing crashes the run.
 
 | Failure | Observation the model gets |
 |---------|----------------------------|
@@ -69,7 +84,13 @@ python3 main.py --real   # with AGENT_BASE_URL / AGENT_MODEL
 
 ### Step 1: tools and schemas (`harness/tools.py`)
 
-A `Tool` is a name, a description, a JSON Schema, a function, and three flags the later lessons need: `read_only` (plan mode and explorers rely on it), `source` (builtin, `mcp:<server>`, subagent), and `match_arg` (the argument permission rules match against).
+Why: the model needs a JSON Schema for every tool. Writing schemas by hand drifts from the code. So the registry reads them from the function itself.
+
+A `Tool` is a name, a description, a JSON Schema, a function, and three flags the later lessons need:
+
+- `read_only`: plan mode and explorers rely on it.
+- `source`: `builtin`, `mcp:<server>`, or `subagent`.
+- `match_arg`: the argument that permission rules match against.
 
 ```python
 @registry.tool(read_only=True)
@@ -80,9 +101,15 @@ def read_file(path: str, offset: int = 1, limit: int = 200) -> str:
     """
 ```
 
-`schema_from_function` reads the signature: parameters without defaults are required, annotations become JSON types (including string annotations from `from __future__ import annotations`), and `name: text` lines in the docstring become descriptions.
+`schema_from_function` reads the signature:
+
+1. Parameters without defaults are required.
+2. Annotations become JSON types, including string annotations from `from __future__ import annotations`.
+3. `name: text` lines in the docstring become descriptions.
 
 ### Step 2: call safely
+
+Why: this is the one place every tool call passes through. Put the safety here, once, and no tool needs its own.
 
 ```python
 def call(self, name, args) -> ToolResult:
@@ -105,9 +132,15 @@ Validation checks the top level of the schema: required keys, unknown keys, type
 
 ### Step 3: workspace tools (`harness/builtin_tools.py`)
 
-Every path goes through `Workspace.resolve`, which resolves first and then checks that the result is inside the root. Resolving first defeats both `../` and symlinks pointing out. `read_file` numbers lines and pages (`offset`, `limit`) so a long file never arrives whole. `edit_file` replaces one exact, unique snippet, and only in a file the agent has read in this run. That's the same rule Phase 10 used, for the same reason: the model edits what it has seen, not what it imagines.
+Why: file tools are where a wrong path or a wrong edit does real damage. Three rules keep them safe.
+
+1. **Path jail.** Every path goes through `Workspace.resolve`. It resolves first, then checks the result is inside the root. Resolving first defeats both `../` and symlinks that point out.
+2. **Paging.** `read_file` numbers lines and takes `offset` and `limit`, so a long file never arrives whole.
+3. **Read before edit.** `edit_file` replaces one exact, unique snippet, and only in a file the agent has read in this run. Phase 10 used the same rule, for the same reason: the model edits what it has seen, not what it imagines.
 
 ### Step 4: the loop (`harness/loop.py`)
+
+Why: this is the loop you write once. Read it with the hooks in mind. Each `for h in self.hooks` line is a plug-in point.
 
 ```python
 while state.step < self.max_steps:
@@ -133,7 +166,7 @@ The budget is an object, not a number, so a subagent can share its parent's (15.
 
 ### Output
 
-The scripted model makes five mistakes before it does the right thing:
+The scripted model makes four mistakes before it does the right thing:
 
 ```text
 5 tools: list_files, read_file, search, write_file, edit_file
@@ -158,6 +191,16 @@ stop reasons, one run each:
   model_error    after 1 step(s)   (scripted model ran out of replies)
 ```
 
+How to read it:
+
+1. **Four errors, no crash.** Unknown tool, broken JSON, missing argument and a path escape each came back as an `error:` line. The model read them and moved on.
+2. **The path jail held.** `../../../etc/passwd` was refused with `is outside the workspace`.
+3. **The run still finished.** After the four errors, the model searched, read the file, and found the real bug: `restock()` replaces the quantity instead of adding to it.
+4. **The stop line is a record.** `final_answer after 7 steps · 6 tool calls · ~1,346 tokens` says why it ended and what it cost.
+5. **The second block shows every stop reason once.** Each one comes from a separate scripted run.
+
+#### With a real model
+
 With `--real` against llama3.2 (3B, via Ollama), the loop ran cleanly but the model didn't do the work. It called `list_files` once, never opened `stock.py`, and answered from imagination:
 
 ```text
@@ -168,7 +211,9 @@ answer: The `restock()` function in the provided project is used to update the q
 stop: final_answer after 2 steps · 1 tool calls · ~880 tokens
 ```
 
-The function *does* reject non-positive quantities, and the real bug (replacing instead of adding) goes unmentioned. The loop can't make a model look before it answers. Later lessons add the parts that catch this: evals (15.07) and verification (15.08).
+The function *does* reject non-positive quantities, and the real bug (replacing instead of adding) goes unmentioned.
+
+The lesson here: the loop can't make a model look before it answers. Later lessons add the parts that catch this: evals (15.07) and verification (15.08).
 
 ### Run the tests
 
@@ -177,6 +222,7 @@ python3 -m unittest -v
 ```
 
 16 tests cover:
+
 - schema inference;
 - every failure the registry turns into an observation;
 - clipping;
