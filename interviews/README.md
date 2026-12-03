@@ -1,14 +1,17 @@
 # Interview questions
 
-Practice questions for AI agent and LLM engineering interviews, published at
-[/interviews/](https://agentic-ai-from-scratch.vercel.app/interviews/). Each question links to the
-lessons that teach it.
+These are practice questions for AI agent and LLM engineering interviews. They are published at [/interviews/](https://agentic-ai-from-scratch.vercel.app/interviews/). Each question links to the lessons that teach it.
+
+## How the folder works
 
 - `cards.json` lists the topics, in display order.
 - `<card>/<NN-slug>.md` is one question. The slug becomes the URL: `/interviews/<card>/<slug>/`.
-- `node scripts/build.mjs` renders the pages; `node scripts/build.mjs --check` validates every file.
+- `node scripts/build.mjs` renders the pages.
+- `node scripts/build.mjs --check` validates every file.
 
 ## Format
+
+Each question is one Markdown file with this shape:
 
 ```markdown
 # A title that states the situation, not "What is X?"
@@ -37,12 +40,18 @@ What a strong candidate says in the first minute. One paragraph.
 - "A plausible wrong answer, quoted." Why it's wrong.
 ```
 
-Levels: 1 Fundamentals (screening), 2 Practitioner (has built agents), 3 Senior (owns a system),
-4 Staff (sets direction across systems).
+## Levels
+
+| Level | Name | Who it fits |
+|-------|------|-------------|
+| 1 | Fundamentals | Screening round |
+| 2 | Practitioner | Has built agents |
+| 3 | Senior | Owns a system |
+| 4 | Staff | Sets direction across systems |
 
 ## Rules
 
-- `Taught in` must name live lessons (`<phase-id>/<lesson-id>`). The build fails otherwise.
-- Answers must agree with the lessons. If you cite a number, it must come from a lesson's real output
-  or a linked source.
-- Give at least two follow-ups and three wrong answers. Wrong answers should be ones people actually give.
+1. **`Taught in` must name live lessons**, written as `<phase-id>/<lesson-id>`. The build fails otherwise.
+2. **Answers must agree with the lessons.** If you cite a number, it must come from a lesson's real output or from a linked source.
+3. **Write at least two follow-ups and three wrong answers.** Wrong answers should be ones people actually give.
+4. **Lead with the answer.** The short answer comes first. The full answer then explains why, in short paragraphs.
