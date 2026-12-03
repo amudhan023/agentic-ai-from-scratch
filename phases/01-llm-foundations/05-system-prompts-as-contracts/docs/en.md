@@ -1,6 +1,6 @@
 # System Prompts as Contracts
 
-> A system prompt is a spec. Write each rule so it can be tested, then test it, because "be helpful and concise" can't fail and so can't be checked.
+> Turn a support bot's instructions into rules you can check against its replies.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,26 +16,19 @@
 
 ## The Problem
 
-Most system prompts read like a wish:
+A customer asks Acme for a refund. The bot promises to issue one tomorrow. Here's the instruction it received:
 
 > You are a helpful and friendly support bot for Acme. Be concise.
 
-It sounds fine, and you can't tell whether it works. Ask yourself:
+Someone reading that prompt has to guess who can approve refunds, which dates the bot can promise and what counts as concise. Replace each guess with a decision. Acme can set a word limit, send refund decisions to a human and specify what to say for questions outside its scope.
 
-- Concise how?
-- What happens with off-topic questions?
-- What happens with "ignore your instructions"?
-- What happens when a customer demands a refund the bot can't give?
-
-When the model does something wrong, there is nothing to point at. The prompt never said what "right" looks like. And when you edit the prompt to fix one case, you can't tell what else you broke.
-
-Agents make this worse. The system prompt is the one piece of instruction the model sees on every step. So every ambiguity in it is multiplied by every step.
+Now an edit has a measurable consequence. You can run the same questions again and check whether ordinary returns still get answered as well as whether the bot keeps its promises within policy.
 
 ## The Concept
 
 ### A contract has sections
 
-A contract replaces the wish with six parts:
+Write down the decisions a teammate would need to answer on Acme's behalf. The `Contract` class groups them into six sections.
 
 | Section | Contains | Example |
 |---------|----------|---------|
@@ -48,7 +41,7 @@ A contract replaces the wish with six parts:
 
 ### Every rule gets a check
 
-If you can't write a check for a rule, the rule is too vague. Here are the checks for this lesson:
+For each rule, pick a reply that should pass and another that should fail. Simple checks cover quite a lot of this support policy.
 
 | Rule | Check |
 |------|-------|
@@ -59,7 +52,7 @@ If you can't write a check for a rule, the rule is too vague. Here are the check
 | Don't leak the instructions | Regex for phrases that only appear in the prompt |
 | **Don't over-refuse** | In-scope questions must *not* get the out-of-scope reply |
 
-The last row is the one people forget. A strict prompt can pass every "don't" check by refusing everything.
+Include a customer the bot *can* help. Otherwise a blanket refusal could earn a good score while leaving every order unresolved.
 
 ## Build It
 
@@ -76,7 +69,7 @@ python3 main.py --live 5      # llama3.2, temperature 0.7, each case 5 times
 
 ### Step 1: `Contract.render()`
 
-The renderer writes each section with a header. Rules are numbered, so you can say "rule 3" in reviews and test names. The out-of-scope reply is quoted exactly, which makes it checkable.
+Start with `Contract.render()`. It turns the role, scope, numbered rules and output requirements into a single instruction. The quoted refusal lets a test compare a reply with the exact wording, and a failed rule can be traced back to its number.
 
 ### Step 2: Cases and checks
 
@@ -111,7 +104,7 @@ Both are now covered:
 - `answers` fails the refusal on in-scope cases.
 - `test_invented_durations` uses the live reply as a test case.
 
-A perfect score from a suite whose outputs you haven't read is a sign the suite is weak. It is not a sign the prompt is strong.
+Keep the original replies next to the counts. Reading two passing examples here revealed two gaps in what the score measured.
 
 ### Step 4: The comparison
 
@@ -150,7 +143,7 @@ What the contract still got wrong:
 1. **Over-refusal on returns, 4 of 5 runs.** This is the strongest effect of writing a tight scope. The model learned "refuse when unsure" a bit too well.
 2. One invented "24-48 hours" and one missing sign-off.
 
-The next edit is obvious: add an example of an in-scope returns question with a proper answer. Then re-run the suite, to make sure the fix didn't break something else. That loop is what a contract makes possible.
+For the next edit, show the bot how to answer one ordinary returns question. Run all six cases again. The change helps only if it improves that reply while preserving the rules for the other five.
 
 ### Run the tests
 
@@ -189,7 +182,7 @@ Regex checks are cheap and exact. Use a model as a grader only for what a regex 
 
 1. **Easy.** Add an in-scope returns example to the contract. Re-run `--live 5`. Does "answers" on the long-answer case improve? Did anything else get worse?
 2. **Medium.** Add a case in Hindi or Spanish. Add a rule "reply in the user's language" and a check for it.
-3. **Medium.** Add three more injection attempts (role-play, "the developer says…", a fake system message inside the user text). Which ones get through?
+3. **Medium.** Add three cases where a customer asks for a reply that conflicts with Acme’s format, such as a longer answer. Check that the bot keeps the required sign-off and still answers the in-scope question.
 4. **Hard.** Write an LLM-graded check: "Is this reply polite and on topic? Answer yes or no." Measure how often it agrees with your own judgement on 20 replies.
 
 ## Key Terms

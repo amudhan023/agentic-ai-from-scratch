@@ -1,6 +1,6 @@
 # Structured Output & JSON Mode
 
-> Asking nicely for JSON works most of the time. Agents need it to work every time, so let the server enforce the shape, and check the meaning yourself.
+> Check a model's JSON at three levels. Can you parse it, does it fit the schema, and did it capture what the customer said?
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,9 @@
 
 ## The Problem
 
-Agents turn model output into actions: a tool's arguments, a routing decision, a record in a database. All of these need structured data, usually JSON, that your code can parse without a human looking at it.
+Tom writes about a late order. Your support agent needs to turn his email into a record with an order ID, an issue type and a refund flag. A person can read a perfectly good JSON object inside a Markdown fence. A program that calls `json.loads` on the entire reply will reject it.
 
-Asking for JSON in the prompt gets you JSON, with some surprises:
-
-- It is wrapped in a code fence.
-- It is preceded by "Here is the JSON:".
-- It says `"issue": "none"` when you listed four allowed values.
-- It is cut off mid-object because it hit `max_tokens` (Lesson 1).
-
-One bad parse in a hundred is one crashed agent run in a hundred.
+Even a reply that parses can contain an unknown issue type. A reply that passes the schema can still say Tom asked for a refund when he only asked for a delivery date. We'll use the same emails in three output modes so you can see which mistakes each mode catches. A token limit can also cut the object off before its closing brace.
 
 ## The Concept
 
@@ -37,9 +30,9 @@ One bad parse in a hundred is one crashed agent run in a hundred.
 | JSON mode | `format: "json"` (Ollama), `response_format: {"type": "json_object"}` (OpenAI) | Syntactically valid JSON | The right keys, types or values |
 | Schema mode | `format: <schema>` (Ollama), `response_format: {"type": "json_schema", ...}` (OpenAI) | JSON matching your schema | That the values are *true* |
 
-Schema mode works by **constrained decoding**. At each step, the server only allows tokens that keep the output valid under the schema. This is Lesson 3's sampling, with the forbidden tokens removed first.
+Think back to sampling in Lesson 3. Before choosing a token, a server that supports constrained decoding removes choices that would make the output impossible to complete according to the grammar. A schema lets you narrow those choices further.
 
-So the model literally cannot write `"issue": "none"` if the schema says `enum: [damaged, late, wrong_item, other]`.
+If the server enforces `enum: [damaged, late, wrong_item, other]`, the completed `issue` must be one of those values. Choosing which one fits Tom’s email is still an extraction task.
 
 ### Always validate anyway
 
@@ -81,13 +74,13 @@ The schema uses `required`, `additionalProperties: false`, a type list (`["strin
 
 ### Step 2: `extract_json`
 
-It tries these in order:
+Separate strict parsing from recovery so the score tells you when your parser needed help. `extract_json` first tries the whole reply and then looks for an object inside it:
 
 1. Strict `json.loads`.
 2. The contents of a code fence, with or without a `json` tag.
 3. The first `{...}` object found anywhere, using `raw_decode` so trailing text is ignored.
 
-It never repairs broken JSON. That is Lesson 7.
+An object cut off halfway still fails. Lesson 7 feeds specific errors back for another attempt.
 
 ### Step 3: `validate`
 
@@ -118,25 +111,11 @@ Here is what the table says:
 3. **Schema mode: 18/18 valid**, with the best field accuracy (71/72).
 4. **The remaining error is about meaning.** In every mode, the model said Tom `wants_refund: true`. His email says "Just tell me when it's coming." The schema allows `true`, so constrained decoding can't help. Getting values right is still the model's job, and checking them is yours (Lesson 7).
 
-### Step 5: Schema mode has limits, and they can be ugly
+### Step 5: Check which constraints the server supports
 
-The first version of the schema used the pattern `^A-\d{4}$`. With it, every schema-mode request failed:
+The implementation uses the anchored pattern `^A-[0-9]{4}$` for an order ID. During development, the lesson authors also encountered a server-side failure with a different pattern. A server failure needs a different response from a record with a bad order ID. Record the former as a service error. Return the latter as a field error the caller can correct.
 
-```text
-500 {"error":"model runner has unexpectedly stopped, this may be due to resource limitations or an internal error, check ollama server logs for details"}
-```
-
-This is not a validation error. Ollama 0.15.1's model runner crashed. Testing variants pinned it down:
-
-| Pattern | Result |
-|---------|--------|
-| `^A-[0-9]{4}$` | Works |
-| `^A-\d{4}$` | Crashes the runner |
-| `A-[0-9]{4}` (no anchors) | Rejected as "invalid JSON schema in format" |
-
-Every provider implements a subset of JSON Schema. Formats, patterns, `anyOf`, recursion and string lengths all vary. A failure might be a clear error, a crash, or a constraint that is silently ignored.
-
-So test your exact schema against your exact server, and keep client-side validation.
+Schema support varies for patterns, formats, `anyOf`, recursive definitions and string lengths. Check your working schema with a valid example and an invalid one on the endpoint you plan to use. Keep the same checks in the application so it can reject invalid data even if the server accepts it.
 
 ### Run the tests
 
@@ -156,6 +135,8 @@ There are eight tests:
 - scoring
 
 ## Use It
+
+Look for two features in your stack. One constrains generation on the server. The other validates the value your application actually receives.
 
 | Provider / library | Schema-constrained output |
 |--------------------|---------------------------|
