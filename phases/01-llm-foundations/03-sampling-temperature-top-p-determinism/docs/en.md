@@ -1,64 +1,70 @@
-# Sampling: Temperature, Top-p, Determinism
+# Sampling: Temperature, Top-p, and Repeatability
 
-> The model gives you a probability for every possible next token. Sampling settings decide which one you get, and "temperature 0" is not the same as "deterministic".
+> A model assigns probabilities to possible next tokens. Sampling settings control how it chooses one. Temperature 0 makes the choice greedy, but it does not guarantee that every run is identical.
 
 **Type:** Build
-**Languages:** Python 3.10+ (stdlib only)
+**Languages:** Python 3.10+ (standard library only)
 **Prerequisites:** Phase 1 · Lessons 1 and 2
 **Time:** ~40 minutes
 
 ## Learning Objectives
 
-- Implement softmax with temperature, top-k, top-p (nucleus) and seeded sampling, and predict how each changes the distribution.
-- Pick sampling settings for agent work: tool calls and extraction versus brainstorming.
-- Measure how repeatable a real model is at temperature 0, at higher temperatures, and with a seed.
-- Explain why identical requests at temperature 0 can still produce slightly different probabilities.
+- Implement softmax, temperature, top-k, top-p, and seeded sampling.
+- Choose sampling settings for tool calls, extraction, normal answers, and brainstorming.
+- Compare how repeatable a real model is at different temperatures and with a seed.
+- Understand why identical requests can still produce slightly different results at temperature 0.
 
 ## The Problem
 
-Your agent passes its tests on Monday. On Tuesday it fails the same test, and you changed no code. Or your eval scores 7/10, then 5/10, then 8/10.
+Your agent passes an eval on Monday, then fails the same eval on Tuesday. You did not change the code. Or the score moves from 7/10 to 5/10 and then to 8/10.
 
-There are three possible causes:
+That variation can come from a few places:
 
-1. The model was uncertain, and chance decided.
-2. You chose settings that allow variety.
-3. The serving stack added tiny differences, even at temperature 0.
+1. The model had several plausible next tokens, and sampling picked a different one.
+2. The sampling settings allow more variety than the task needs.
+3. The model-serving system made tiny numerical changes, even at temperature 0.
 
-You can't debug an agent until you know which knob produced which variation. This lesson separates the three.
+Before you can debug this, you need to know what each sampling setting changes.
 
 ## The Concept
 
-### From scores to a token
+### From model scores to the next token
 
-At each position, the model outputs a score (a *logit*) for every token in its vocabulary. Your settings turn those scores into one chosen token. Here is the pipeline, in order:
+For each position, the model produces a score for every token in its vocabulary. These scores are called *logits*. Sampling settings turn the logits into probabilities and then choose the next token.
 
-| Step | Operation | Effect |
-|------|-----------|--------|
-| Temperature *T* | Divide every score by *T* | *T* < 1 sharpens toward the top token; *T* > 1 flattens |
-| Softmax | `exp(score) / sum(exp(scores))` | Scores become probabilities summing to 1 |
-| Top-k | Keep only the *k* most likely tokens | Cuts the long tail at a fixed count |
-| Top-p | Keep the smallest top set whose probabilities reach *p* | Cuts the tail adaptively: small when the model is sure |
-| Sample | Draw one token at random by probability | A seed makes the draw repeatable |
+| Step | Operation | What it changes |
+|------|-----------|-----------------|
+| Temperature `T` | Divide each logit by `T` | Below 1 makes the top choices more likely; above 1 spreads probability across more choices |
+| Softmax | `exp(score) / sum(exp(scores))` | Converts scores into probabilities that add up to 1 |
+| Top-k | Keep only the `k` most likely tokens | Removes all but a fixed number of candidates |
+| Top-p | Keep the smallest group of tokens whose total probability reaches `p` | Removes the low-probability tail, with the number of candidates changing based on the distribution |
+| Sample | Choose one token according to the probabilities | A seed can make the random choices repeatable |
 
-Temperature 0 is the limit case: always take the top token. This is called "greedy decoding".
+Temperature 0 is the greedy-decoding case: always choose the token with the highest probability.
 
-### Settings for agents
+### Choose settings based on the task
 
-A simple rule: if there is one right answer, remove the randomness. If you want options, add it.
+A useful starting point is: use less randomness when there is one correct result, and more randomness when you want different ideas.
 
-| Task | Settings | Why |
-|------|----------|-----|
-| Tool calls, JSON, extraction, classification | Temperature 0 (or low) | There's one right answer; randomness only adds errors |
-| Final answers in prose | 0.2–0.7 | Slight variety, still on topic |
-| Brainstorming, candidate generation | 0.8–1.2, with top-p | You want different options |
-| Evals | Your production settings, many runs | Measure what users will actually get |
+| Task | Starting settings | Why |
+|------|-------------------|-----|
+| Tool calls, JSON, extraction, classification | Temperature 0 or low | Randomness can make structured output less reliable |
+| Final answers in prose | 0.2–0.7 | Allows some variety while keeping the answer focused |
+| Brainstorming and idea generation | 0.8–1.2, often with top-p | You want a wider range of possible answers |
+| Evals | Use production settings and run several trials | You want to measure the behavior users will actually see |
+
+These are starting points, not universal rules. Test the settings with your own model and task.
 
 ## Build It
+
+Run the example from the lesson's `code` folder:
 
 ```bash
 cd code
 python3 main.py
 ```
+
+Example output:
 
 ```text
 next token after "The capital of Australia is"
@@ -81,38 +87,46 @@ same seed, same sequence: True
 
 ![The sampling pipeline (logits, divide by temperature, softmax, top-k or top-p, sample) and the probability of each candidate token at temperature 0, 0.5, 1.0, 1.5 and with top_p 0.9, plus how many of 1,000 samples did not start with Canberra](assets/sampling.svg)
 
-The scores are made up, but the shape is typical: one strong answer and a tail of plausible wrong ones. Here is what the output shows:
+The example uses made-up scores, but the pattern is common: one likely answer and several less likely alternatives.
 
-- At temperature 1.0, about one sample in five doesn't start with the right token.
-- At 1.5, more than a third don't.
-- Top-p 0.9 cut the tail down to Canberra and Sydney. That removed Melbourne but kept the most tempting wrong answer.
+- At temperature 1.0, about one sample in five does not start with `Canberra`.
+- At temperature 1.5, more than one in three does not.
+- Top-p 0.9 removes some low-probability choices. In this example, it keeps `Canberra` and `Sydney`, but removes `Melbourne`.
 
-So top-p trims noise. It does not guarantee correctness.
+Top-p can reduce the number of possible choices. It does not guarantee that the model picks the correct answer.
 
-### Step 1: `softmax` with temperature
+### 1. Apply temperature and softmax
 
-Scores are divided by the temperature. Then the maximum is subtracted before `exp`, so huge scores don't overflow (`test_large_scores_do_not_overflow`).
+The `softmax` function divides each score by the temperature, then converts the adjusted scores into probabilities.
 
-Temperature ≤ 0 puts all probability on the top token. `entropy` reports the uncertainty in bits, where 0 means certain.
+Before calling `exp`, the implementation subtracts the maximum score. This avoids overflow when scores are very large. The test `test_large_scores_do_not_overflow` checks this behavior.
 
-### Step 2: `top_k` and `top_p`
+At temperature 0 or below, the implementation puts all probability on the highest-scoring token. `entropy` measures how spread out the distribution is, in bits. An entropy of zero means there is only one possible choice.
 
-Both sort by probability, keep a prefix, and renormalise.
+### 2. Apply top-k and top-p
 
-- Top-k keeps a fixed number of tokens.
-- Top-p keeps adding tokens until their total reaches *p*. When the model is confident, the nucleus is tiny. At T=1, `top_p(0.5)` keeps only Canberra.
+Both methods sort tokens by probability, keep some of them, and then adjust the remaining probabilities so they add up to 1.
 
-### Step 3: `sample` with a seed
+- **Top-k** keeps a fixed number of tokens.
+- **Top-p** keeps adding tokens until their combined probability reaches `p`.
 
-`sample` walks the cumulative distribution with one random number. With a seeded `random.Random`, the same seed gives the same sequence of draws. A provider's `seed` parameter works the same way.
+When the model strongly prefers one token, the top-p group can be very small. For example, at temperature 1, `top_p(0.5)` keeps only `Canberra` in this example.
 
-### Step 4: A real model, ten times each
+### 3. Sample with a seed
+
+`sample` walks through the cumulative probabilities and uses a random number to select a token.
+
+If you use a seeded `random.Random`, the same seed produces the same sequence of choices. Provider APIs often expose a `seed` option for the same purpose.
+
+### 4. Try a real model several times
+
+Run:
 
 ```bash
 python3 main.py --live
 ```
 
-Same prompt each time ("Write a one-line tagline for a coffee shop run by robots."), 10 times per setting, with llama3.2:
+The example sends the same prompt to `llama3.2` ten times for each setting: `Write a one-line tagline for a coffee shop run by robots.`
 
 ```text
 temperature 0              distinct  1/10   most common x10: '"Brewed with precision, served with efficiency."'
@@ -123,29 +137,31 @@ temperature 1.5, top_p 0.5 distinct  7/10   most common x2: '"Brewed to perfecti
 first-token probability at temperature 0, 10 identical requests: min 88.8210%  max 89.0976%  distinct values 2
 ```
 
-Four things to notice:
+Here is what happened:
 
-1. **Temperature 0 gave the same text 10/10 times**, while temperature 0.8 gave 9 different taglines.
-2. **A seed made temperature 0.8 repeatable**: 10/10 identical, and a different tagline from the temperature-0 one. Seeds give you variety *and* reproducibility, for example in evals.
-3. **Top-p reined in temperature 1.5**: 7 distinct out of 10, all still sensible taglines.
-4. **Temperature 0 is not bit-for-bit deterministic.** The first token's probability came back as two different values across identical requests.
+1. **Temperature 0 returned the same text in all ten runs.** At temperature 0.8, nine of the ten outputs were different.
+2. **A seed made temperature 0.8 repeatable.** All ten seeded runs returned the same tagline. It was different from the temperature-0 answer. This is useful when you want variety but still need repeatable evals.
+3. **Top-p narrowed the choices at temperature 1.5.** The example produced seven different taglines in ten runs.
+4. **Temperature 0 did not produce identical probabilities.** The first token's probability changed slightly across identical requests.
 
-### Step 5: Why identical requests differ
+### 5. Why can temperature 0 still vary?
 
-The obvious suspect is Ollama's prompt cache. To test it, the script alternates the request with an unrelated prompt:
+One possible cause is the model server's prompt cache. The example alternates the same request with an unrelated prompt to compare a fresh calculation with a cached one:
 
 ```text
 ['after other prompt: 89.0976%', 'repeat: 88.8210%', 'after other prompt: 89.0976%', 'repeat: 88.8210%', ...]
 ```
 
-There are exactly two values, and they are perfectly predictable:
+The two values line up with the two request paths:
 
-- A prompt computed from scratch gets 89.0976%.
-- An identical repeat that reuses the cached prompt gets 88.8210%.
+- A prompt calculated from scratch gives 89.0976%.
+- A repeated prompt that uses the cached prompt gives 88.8210%.
 
-Both are correct. They add up floating-point numbers in a different order, and floating-point addition isn't exactly associative. Hosted APIs have more sources of the same effect. For example, batching your request with other users' requests changes the arithmetic too.
+Both results are valid. Floating-point calculations can produce tiny differences when values are added in a different order. Floating-point addition is not perfectly associative. Hosted services can have similar effects when requests are batched with other users' requests.
 
-Here the top token was far ahead, so the *choice* never changed. When two tokens are nearly tied, a shift this small can flip the choice, and the rest of the output with it. That is why "temperature 0" agents still need evals with several runs.
+In this example, the top token was far ahead, so the selected token did not change. If two tokens have almost the same probability, a small numerical difference may change which one wins. That can change every token that follows.
+
+This is why an agent that uses temperature 0 still needs repeated eval runs. Greedy decoding reduces randomness, but it does not promise bit-for-bit identical output in every serving environment.
 
 ### Run the tests
 
@@ -153,61 +169,44 @@ Here the top token was far ahead, so the *choice* never changed. When two tokens
 python3 -m unittest -v test_main
 ```
 
-There are nine tests:
-
-- softmax sums and ordering
-- greedy at temperature 0
-- entropy rising with temperature
-- overflow safety
-- top-k
-- the top-p nucleus
-- seeds
-- sampled frequencies matching probabilities
-- rounding at the end of the distribution
+The nine tests check that softmax probabilities add up and stay in order, temperature 0 is greedy, entropy increases with temperature, large scores do not overflow, top-k and top-p work, seeds are repeatable, sampled frequencies follow the probabilities, and rounding works at the end of the distribution.
 
 ## Use It
 
-Every provider exposes some of these knobs, with small differences:
+Provider APIs expose similar controls, but the available options differ:
 
-| API | Knobs |
-|-----|-------|
-| OpenAI | `temperature`, `top_p`, `seed` (best effort), `logprobs`; reasoning models fix or ignore some of these |
-| Anthropic | `temperature`, `top_p`, `top_k`; recommends changing temperature *or* top-p, not both |
-| Ollama | `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `repeat_penalty` in `options` (or OpenAI-style on `/v1`) |
-| vLLM / llama.cpp | The same, plus batch-invariant or deterministic modes on some builds |
+| API | Sampling options |
+|-----|-------------------|
+| OpenAI | `temperature`, `top_p`, `seed` (best effort), and `logprobs`. Some reasoning models fix or ignore certain options. |
+| Anthropic | `temperature`, `top_p`, and `top_k`. Its guidance recommends changing temperature or top-p rather than both together. |
+| Ollama | `temperature`, `top_p`, `top_k`, `min_p`, `seed`, and `repeat_penalty` in `options`; several are also available through `/v1`. |
+| vLLM / llama.cpp | Similar options, with deterministic or batch-invariant modes available in some builds. |
 
 ## Ship It
 
-`outputs/skill-sampling-settings.md` is a skill that reviews an agent's sampling settings per call type:
-
-- tool calls
-- extraction
-- prose
-- brainstorming
-
-It sets seeds where reproducibility matters, and designs evals that account for run-to-run variation.
+`outputs/skill-sampling-settings.md` contains instructions for a coding agent to review sampling settings for different call types, such as tool calls, extraction, normal answers, and brainstorming. It also recommends where to use seeds and how to evaluate run-to-run variation.
 
 ## Exercises
 
-1. **Easy.** Add `min_p` sampling: drop tokens whose probability is below `min_p × p(top token)`. Compare with top-p on `LOGITS`.
-2. **Medium.** Use real `top_logprobs` (up to 20) from a live request as your logits, and show how temperature reshapes them.
-3. **Medium.** Run Phase 3 · Lesson 3's live trials at temperature 0 instead of 0.8. Do the scores become stable? Do they get better?
-4. **Hard.** Find a prompt where llama3.2's top two first tokens are within 5% of each other. Run it 20 times at temperature 0, alternating cached and uncached. Does the choice ever flip?
+1. **Easy.** Add `min_p` sampling. Remove tokens whose probability is below `min_p` multiplied by the probability of the top token. Compare it with top-p using `LOGITS`.
+2. **Medium.** Use real `top_logprobs` values from a live request as your logits. Reshape the probabilities with different temperatures and compare the results.
+3. **Medium.** Run the live trials from Phase 3, Lesson 3 at temperature 0 instead of 0.8. Do the scores become more stable? Do they improve?
+4. **Hard.** Find a prompt where the two most likely first tokens from `llama3.2` are within five percentage points of each other. Run it 20 times at temperature 0, alternating cached and uncached requests. Does the selected token ever change?
 
 ## Key Terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
-| Logit | "Score" | The model's raw, unnormalised score for a token |
-| Temperature | "Creativity" | A divisor on logits: low sharpens, high flattens the distribution |
-| Top-p | "Nucleus sampling" | Sample only from the smallest set of top tokens covering probability *p* |
-| Greedy decoding | "Temperature 0" | Always pick the most likely token |
-| Seed | "Random seed" | Fixes the random draws so sampling is repeatable |
-| Entropy | "Uncertainty" | How spread out the distribution is, in bits |
+| Term | In simple words |
+|------|-----------------|
+| Logit | The model's raw score for a possible next token, before converting it to a probability |
+| Temperature | A setting that changes how concentrated or spread out the token probabilities are |
+| Top-p | Nucleus sampling: choose only from the smallest group of tokens whose combined probability reaches `p` |
+| Greedy decoding | Always choose the token with the highest probability; the temperature-0 case |
+| Seed | A starting value for random sampling that can make the sequence repeatable |
+| Entropy | A measure, in bits, of how spread out the probability distribution is |
 
 ## Further Reading
 
-- [Holtzman et al., *The Curious Case of Neural Text Degeneration* (2019), which introduced nucleus sampling](https://arxiv.org/abs/1904.09751)
-- [Thinking Machines Lab, *Defeating Nondeterminism in LLM Inference* (2025)](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/)
-- [OpenAI API reference, `seed`, `temperature` and `top_p`](https://platform.openai.com/docs/api-reference/chat/create)
-- [Ollama, Modelfile parameters](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values)
+- [Holtzman et al.: The Curious Case of Neural Text Degeneration (2019)](https://arxiv.org/abs/1904.09751)
+- [Thinking Machines Lab: Defeating Nondeterminism in LLM Inference (2025)](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/)
+- [OpenAI API reference: `seed`, `temperature`, and `top_p`](https://platform.openai.com/docs/api-reference/chat/create)
+- [Ollama: Modelfile parameters](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values)

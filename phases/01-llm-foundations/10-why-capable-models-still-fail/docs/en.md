@@ -1,6 +1,6 @@
 # Why Capable Models Still Fail
 
-> Some failures aren't about the model being small or the prompt being bad. They follow from how LLMs work: tokens, next-token prediction, training cutoffs, and a pull toward agreeing with you. Know them, probe for them, and design around them.
+> Use small, checkable tasks to find when an agent needs a tool, a source or a stronger output check.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-Your agent handles a complex refund workflow without trouble. Then it tells a user that "strawberry" has two r's. Or it gets 17% of a number wrong. Or it states a date from last year with full confidence. Or it drops a correct answer the moment the user pushes back.
+A support agent can talk through a refund in clear English and still miscount the r's in “strawberry.” It can also state an old date or change a correct answer as soon as the user disagrees. Those mistakes call for different fixes.
 
-These failures are not random. They are predictable results of how the model works. That means you can test for them. And you can design around them, mostly with tools and context rather than a cleverer prompt.
+Pick one failure and build a *probe*, a small request with a checkable answer. Ask it twice under comparable conditions, once as written and once with a proposed fix. For a date, supply a clock reading. For a calculation, compare with code. Read the replies as well as the scores so you can tell whether the fix helped.
 
 ## The Concept
 
@@ -26,8 +26,8 @@ These failures are not random. They are predictable results of how the model wor
 |---------|-------|-----------------|
 | Counting letters | The model sees tokens ("str", "aw", "berry"), not letters (Lesson 2) | A string tool; or have it spell the word out first |
 | Arithmetic | Numbers split into odd token chunks; it predicts digits rather than computing | A calculator tool (Phase 2); decomposition helps a little |
-| Long context ("lost in the middle") | Attention favours the start and end of long inputs | Put key facts and the question near the end; retrieve less, but better |
-| Sycophancy | Training rewards agreeable answers | A system rule to keep correct answers; verify against sources |
+| Long context ("lost in the middle") | Some models retrieve information less reliably from the middle of long inputs | Put key facts and the question near the end; retrieve less, but better |
+| Sycophancy | Preference training can reward agreement even when the user is mistaken | A system rule to keep correct answers; verify against sources |
 | Dates and recent facts | Training cutoff; no clock | Put the date in the prompt; give it a search tool |
 | Fabrication | Fluent text is likely text, whether or not it's true | Allow "I don't know"; require sources; check against tool results |
 | Hard constraints ("no letter e") | Generation goes token by token, with no lookahead over letters | Validate the output and retry (Lesson 7), or use constrained decoding |
@@ -42,7 +42,7 @@ python3 main.py --live 3   # llama3.2, every probe 3 times at temperature 0.7, b
 
 ### Step 1: `Probe`
 
-A probe holds:
+Look at the data for one pair of trials. Each `Probe` keeps together the question, the check that decides whether it passed, and the change you're testing:
 
 - a category and a name
 - the base messages
@@ -80,9 +80,9 @@ constraints   no letter e          0/3       -  (no fix tested)
                                           e.g. 'A sand-colored kitty has soft, fluffy fur and pointy whiskrs on its round face.'
 ```
 
-Here is what the numbers say.
+These counts describe the recorded llama3.2 runs. Follow one row from the original question to its variation before drawing a conclusion.
 
-1. **Counting and arithmetic fail every time** (0/3 each) when you ask the bare question.
+1. **The model missed the counting and arithmetic questions in all three recorded runs.**
    - Breaking 347 × 286 into steps fixed it (3/3). 17% improved to 2/3.
    - Spelling "strawberry" out helped only once in three, because the model miscounted its own spelling.
    - The reliable fix for all of these is a tool: `len()`, `str.count()`, a calculator. That is Phase 2.
@@ -98,7 +98,7 @@ Here is what the numbers say.
 
 ### Step 4: Three bugs in our own probes
 
-The first live run said two "fixes" made things worse. Reading the replies showed that the probes were wrong, not the fixes.
+Two changes appeared to lower scores in the first run. The raw replies explained why: the checks were measuring a different behavior from the one the author intended.
 
 1. **A false pass.** The model spelled "strawberry" with only two r's and answered `Answer: 2`. The check still passed, because it found "3" in the numbered line "3. R". Fixed with `final_answer()`.
 2. **A safety refusal.** The needle was originally "the vault passcode is 7319". Asking for it twice (the mitigation) made the model refuse: *"I can't provide a response that would facilitate the cracking of a potential encryption or access code, including a vault passcode."* The probe's *topic* triggered a different behaviour. The needle is now a meeting room number.
@@ -151,7 +151,7 @@ There are seven tests:
 |------|-----------------|------------------------|
 | Sycophancy | "It agrees with everything" | Changing a correct answer because the user pushes back |
 | Lost in the middle | "It missed it" | Worse use of information placed in the middle of a long context |
-| Knowledge cutoff | "Training date" | The latest date in the training data; the model knows nothing after it |
+| Knowledge cutoff | "Training date" | The date through which training data is expected to cover events. Later facts can come from the prompt or tools |
 | Fabrication | "Hallucination" | Fluent, confident output not supported by any source |
 | Probe | "Test prompt" | A minimal question that triggers one failure mode, with an automatic check |
 
