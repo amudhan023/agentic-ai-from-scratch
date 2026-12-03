@@ -16,7 +16,9 @@
 
 ## The Problem
 
-You ship v2 of your support agent to 10% of traffic. The dashboard looks calm: thumbs-down rate unchanged at 55%, tool errors flat. Five days later you promote it to 100%, and the support team's queue fills with escalations. v2 had been handing off twice as many conversations to humans the whole time. The signal was there, in a metric nobody alerted on, at a sample size too small to see.
+You ship v2 of your support agent to 10% of traffic. The dashboard looks calm: thumbs-down rate unchanged at 55%, tool errors flat. Five days later you promote it to 100%, and the support team's queue fills with escalations.
+
+v2 had been handing off twice as many conversations to humans the whole time. The signal was there, in a metric nobody alerted on, at a sample size too small to see.
 
 ## The Concept
 
@@ -29,7 +31,12 @@ You ship v2 of your support agent to 10% of traffic. The dashboard looks calm: t
 | p50 / p95 latency | Experience | Typical and worst-case wait | Averages hide the tail |
 | Cost per conversation | Business | Runaway loops show up here first | Compare per successful conversation |
 
-**Canary comparison:** route a share of traffic to the new version and compare it to the baseline over the same period. Alert only when the canary is worse by at least a meaningful amount **and** the difference is unlikely to be noise (a two-proportion z-test; p < 0.01 here). Both conditions matter. Effect size alone alarms on noise. Significance alone alarms on differences too small to care about once traffic is large.
+**Canary comparison.** Route a share of traffic to the new version and compare it to the baseline over the same period. Alert only when both of these hold:
+
+1. The canary is worse by at least a meaningful amount (effect size).
+2. The difference is unlikely to be noise (a two-proportion z-test; p < 0.01 here).
+
+You need both. Effect size alone alarms on noise. Significance alone alarms on differences too small to care about once traffic is large.
 
 ## Build It
 
@@ -55,7 +62,10 @@ p95_latency_ms                 2,979       3,681
 cost_per_conversation        $0.0119     $0.0115
 ```
 
-Two things to see. First, **thumbs-down is useless here.** About 6–7% of users rated anything, and the raters are mostly unhappy ones (55% thumbs-down when only ~11% of conversations went badly). v2's 11 ratings can't distinguish anything. Second, **the behavioural signals moved**: escalation +3.5 points, rephrasing up, and p95 latency +700 ms.
+Two things to see:
+
+1. **Thumbs-down is useless here.** About 6–7% of users rated anything, and the raters are mostly unhappy ones (55% thumbs-down when only ~11% of conversations went badly). v2's 11 ratings can't distinguish anything.
+2. **The behavioural signals moved.** Escalation is up 3.5 points, rephrasing is up, and p95 latency is up 700 ms.
 
 ### Step 2: when does the alarm fire?
 
@@ -75,7 +85,9 @@ when would the canary alarm have fired? (escalation, needs +3 points and p < 0.0
   through day 10: 197 v2 conversations -> no alert
 ```
 
-It never fires. v2 really is worse, but ~200 conversations can't separate 7.7% from 11.2% at p < 0.01. This is the same lesson as Lesson 1, in production: **a canary has a detection limit**, and a quiet canary isn't evidence of a good one.
+It never fires. v2 really is worse, but ~200 conversations can't separate 7.7% from 11.2% at p < 0.01.
+
+This is the same lesson as Lesson 1, in production: **a canary has a detection limit**, and a quiet canary isn't evidence of a good one.
 
 ### Step 3: size the canary for the regression you care about
 
@@ -86,7 +98,11 @@ how big must the canary be? first day the alert fires, by canary share:
    50% canary ( 987 v2 conversations in 5 days): alert on day 7
 ```
 
-At 30% the same problem is caught on the second day. Before a rollout, decide the smallest regression you must catch and how fast, then size the canary and its duration to match, or accept explicitly that you won't catch it.
+At 30% the same problem is caught on the second day. Before a rollout:
+
+1. Decide the smallest regression you must catch, and how fast.
+2. Size the canary and its duration to match.
+3. Or accept explicitly that you won't catch it.
 
 ### Step 4: who reads what
 
@@ -94,7 +110,12 @@ At 30% the same problem is caught on the second day. Before a rollout, decide th
 human review queue: 20 conversations (15 from the canary, 5 unrated)
 ```
 
-Every canary thumbs-down and escalation first, then a random slice of *unrated* conversations. Most bad conversations are never rated, so a queue built only from thumbs-down shows you a biased sample of your failures.
+The queue is built in this order:
+
+1. Every canary thumbs-down and escalation.
+2. A random slice of *unrated* conversations.
+
+Most bad conversations are never rated. A queue built only from thumbs-down shows you a biased sample of your failures.
 
 ### Run the tests
 
@@ -117,7 +138,12 @@ Observability platforms (Langfuse, LangSmith, Arize Phoenix, Braintrust, Datadog
 
 ## Ship It
 
-`outputs/skill-online-agent-metrics.md` is a skill for setting up production monitoring of an agent: choose metrics per category, define alert rules with effect size and significance, size the canary, and design the human review queue.
+`outputs/skill-online-agent-metrics.md` is a skill for setting up production monitoring of an agent. It covers:
+
+- choosing metrics per category
+- alert rules with effect size and significance
+- canary sizing
+- the human review queue design
 
 ## Exercises
 

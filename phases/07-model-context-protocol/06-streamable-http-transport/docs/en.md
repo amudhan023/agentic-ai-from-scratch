@@ -16,9 +16,21 @@
 
 ## The Problem
 
-stdio works when the server runs on the user's machine. A company's ticket system, a SaaS product or a shared database server can't be spawned as a child process of every user's IDE. It needs to be a network service: one URL, many clients, deployed like any other web service, behind load balancers, gateways and proxies.
+stdio works when the server runs on the user's machine. But some servers can't be a child process of every user's IDE:
 
-Those intermediaries cause their own problems. A load balancer that wants to send `tools/call` traffic for expensive tools to bigger machines would have to parse every JSON body. A gateway that routes on a header while the server acts on the body can be tricked: header says `search_docs`, body says `run_query`. And the protocol's older HTTP shape had sessions, which pinned every client to one server instance and broke when that instance restarted.
+- a company's ticket system
+- a SaaS product
+- a shared database server
+
+These need to be network services. One URL, many clients, deployed like any other web service, behind load balancers, gateways and proxies.
+
+Those intermediaries bring three problems of their own:
+
+1. **Routing costs a parse.** A load balancer that wants to send expensive `tools/call` traffic to bigger machines would have to parse every JSON body.
+2. **Header and body can disagree.** A gateway that routes on a header while the server acts on the body can be tricked. The header says `search_docs`, the body says `run_query`. This is request smuggling.
+3. **Sessions pin clients.** The older HTTP shape had sessions. They tied every client to one server instance and broke when that instance restarted.
+
+The design below answers each one: copy the key fields into headers, check that they match, and drop sessions.
 
 ## The Concept
 
@@ -35,7 +47,9 @@ Those intermediaries cause their own problems. A load balancer that wants to sen
    │ ◄───────────────────────────────────────────────
 ```
 
-**Rules for 2026-07-28** (the exact cases the server below implements):
+### What the server answers
+
+These are the exact cases the server below implements (revision 2026-07-28):
 
 | Request | Server answers |
 |---------|----------------|
@@ -48,13 +62,42 @@ Those intermediaries cause their own problems. A load balancer that wants to sen
 | `Origin` present and not allowed | 403 |
 | `Mcp-Session-Id` or `Last-Event-ID` header | Ignored |
 
-**Mirrored headers.** `MCP-Protocol-Version` copies `_meta`'s protocol version, `Mcp-Method` the method, and `Mcp-Name` the tool or prompt name or resource URI. A tool can mark a parameter with `"x-mcp-header": "Region"`, and clients then send its value as `Mcp-Param-Region`. Values that aren't plain visible ASCII (non-ASCII, newlines, leading or trailing spaces, or text that itself looks like the sentinel) are sent as `=?base64?<UTF-8 bytes in Base64>?=`. The server decodes and compares every mirrored header with the body: a request where they disagree is rejected, so a gateway and the server can never act on different values.
+### Mirrored headers
 
-**Cancellation.** On HTTP there's no `notifications/cancelled`. Closing the response stream is the cancel; the server stops and sends nothing more for that request. If a stream breaks by accident, the request is lost and the client re-issues it with a new id.
+Some fields in the body are copied into headers. A gateway can then route on the header alone.
 
-**No sessions.** Every request carries everything the server needs (Lesson 2), so any instance can answer any request. Long-lived change notifications use a separate `subscriptions/listen` request whose response stream stays open; this lesson doesn't build it.
+| Header | Copies |
+|--------|--------|
+| `MCP-Protocol-Version` | The protocol version in `_meta` |
+| `Mcp-Method` | The method |
+| `Mcp-Name` | The tool or prompt name, or the resource URI |
+| `Mcp-Param-<Name>` | A tool parameter marked with `"x-mcp-header": "<Name>"` |
 
-**Security basics.** Validate `Origin` to stop DNS rebinding (a web page in the user's browser making requests to a server on localhost). Bind local servers to `127.0.0.1`, not `0.0.0.0`. Authenticate remote servers (Lesson 7).
+For example, `"x-mcp-header": "Region"` on a parameter means clients send its value as `Mcp-Param-Region`.
+
+Two rules keep this safe:
+
+1. **Encode unsafe values.** A value that isn't plain visible ASCII is sent as `=?base64?<UTF-8 bytes in Base64>?=`. That covers non-ASCII text, newlines, leading or trailing spaces, and text that itself looks like the sentinel.
+2. **Compare every header with the body.** The server decodes each mirrored header and checks it against the body. If they disagree, it rejects the request. So a gateway and the server can never act on different values.
+
+### Cancellation
+
+On HTTP there is no `notifications/cancelled`. Closing the response stream is the cancel.
+
+- The server stops and sends nothing more for that request.
+- If a stream breaks by accident, the request is lost. The client re-issues it with a new id.
+
+### No sessions
+
+Every request carries everything the server needs (Lesson 2). So any instance can answer any request.
+
+Long-lived change notifications use a separate `subscriptions/listen` request, whose response stream stays open. This lesson doesn't build it.
+
+### Security basics
+
+1. **Validate `Origin`.** This stops DNS rebinding: a web page in the user's browser making requests to a server on localhost.
+2. **Bind local servers to `127.0.0.1`,** not `0.0.0.0`.
+3. **Authenticate remote servers.** Lesson 7 covers this.
 
 ## Build It
 
@@ -77,7 +120,10 @@ One request = one POST. Headers mirror the body for routers and gateways:
   -> 200 application/json: docs://guides/setup
 ```
 
-`headers_for` builds these from the message: `Mcp-Name` comes from `params.name` for `tools/call` and `prompts/get` and from `params.uri` for `resources/read`.
+`headers_for` builds these from the message. `Mcp-Name` comes from:
+
+- `params.name` for `tools/call` and `prompts/get`
+- `params.uri` for `resources/read`
 
 ### Step 2: encoding unsafe values
 
@@ -102,7 +148,10 @@ Header value encoding
   run_query mirrors x-mcp-header: Mcp-Param-Region: eu-west-1
 ```
 
-A raw newline in a header value would let a caller inject extra headers; encoding makes that impossible. The last row shows why literal sentinel-looking text is encoded too: otherwise the server would decode a value the client never encoded.
+Two things to notice:
+
+- A raw newline in a header value would let a caller inject extra headers. Encoding makes that impossible.
+- The last encoded row shows why literal sentinel-looking text is encoded too. Otherwise the server would decode a value the client never encoded.
 
 ### Step 3: JSON or a stream
 
@@ -124,7 +173,9 @@ Streaming: the server picks SSE for a long call and sends progress first
      response: counted to 3
 ```
 
-The client reads `data:` lines until a blank line ends each event. Everything on this stream belongs to this one request: the server never sends its own requests here (it uses `input_required` results instead, Lesson 8).
+The client reads `data:` lines until a blank line ends each event.
+
+Everything on this stream belongs to this one request. The server never sends its own requests here. It uses `input_required` results instead (Lesson 8).
 
 ### Step 4: closing the stream cancels
 
@@ -134,7 +185,9 @@ Cancellation: close the stream
   servers: streams completed=1, cancelled=1
 ```
 
-The client stops after two events and closes the response. The server's next write fails with a broken pipe, which it treats as the cancel and stops counting.
+1. The client stops after two events and closes the response.
+2. The server's next write fails with a broken pipe.
+3. The server treats that as the cancel and stops counting.
 
 ### Step 5: validation
 
@@ -153,7 +206,11 @@ Validation (status, JSON-RPC code)
   notification                                     202 -
 ```
 
-The third row is the smuggling attempt: a gateway allowing `search_docs` by header would wave through a body that runs a query. The order of checks matters too: headers are checked before the version, so a client can't get past a mismatch by also sending an odd version. The distinct, recognisable JSON-RPC errors in 400 and 404 bodies are what lets a dual-era client tell a modern server from a legacy one (Lesson 5).
+How to read the table:
+
+- **The third row is the smuggling attempt.** A gateway allowing `search_docs` by header would wave through a body that runs a query. The server catches the mismatch.
+- **Order matters.** Headers are checked before the version. So a client can't get past a mismatch by also sending an odd version.
+- **The errors are distinct on purpose.** The recognisable JSON-RPC errors in 400 and 404 bodies are what lets a dual-era client tell a modern server from a legacy one (Lesson 5).
 
 ### Step 6: stateless scaling
 
@@ -181,7 +238,15 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-mcp-http-endpoint-review.md` is a skill for reviewing a Streamable HTTP MCP endpoint: methods and status codes, mirrored header validation and encoding, SSE behaviour, cancellation, statelessness, Origin checks and binding, and proxy settings.
+`outputs/skill-mcp-http-endpoint-review.md` is a skill for reviewing a Streamable HTTP MCP endpoint. It covers:
+
+- methods and status codes
+- mirrored header validation and encoding
+- SSE behaviour
+- cancellation
+- statelessness
+- Origin checks and binding
+- proxy settings
 
 ## Exercises
 

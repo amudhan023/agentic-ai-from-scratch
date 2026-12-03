@@ -16,9 +16,17 @@
 
 ## The Problem
 
-Reasoning models (OpenAI's o-series and GPT-5 reasoning modes, Claude with extended thinking, DeepSeek-R1, Qwen3 in thinking mode, and others) generate a long internal chain of thought before answering. On hard problems they're much better. They're also slower, often by an order of magnitude, and the reasoning tokens are billed as output tokens even when you never see them.
+Reasoning models generate a long internal chain of thought before they answer. Examples are OpenAI's o-series and GPT-5 reasoning modes, Claude with extended thinking, DeepSeek-R1, and Qwen3 in thinking mode.
 
-An agent run is mostly easy steps: call a tool with obvious arguments, summarise a result, format a reply. A few steps are hard: write the plan, check the result, resolve a conflict between sources. Using a reasoning model for everything multiplies cost and latency for the easy steps. Using a fast model for everything fails the hard ones.
+They have two sides:
+
+- On hard problems they are much better.
+- They are slower, often by an order of magnitude. The reasoning tokens are billed as output tokens even when you never see them.
+
+An agent run is mostly easy steps: call a tool with obvious arguments, summarise a result, format a reply. A few steps are hard: write the plan, check the result, resolve a conflict between sources.
+
+- A reasoning model for everything multiplies cost and latency on the easy steps.
+- A fast model for everything fails the hard ones.
 
 ## The Concept
 
@@ -32,11 +40,18 @@ An agent run is mostly easy steps: call a tool with obvious arguments, summarise
 | Control | Prompt, temperature | Plus a reasoning budget (`reasoning_effort`, `budget_tokens`, a thinking toggle) |
 | Tool use | Normal | Supported; some APIs require reasoning blocks to be passed back between tool calls |
 
-That last row matters in agent loops. Anthropic's API, for example, requires the thinking blocks of the latest assistant turn to be sent back unchanged when continuing after a tool call; OpenAI's Responses API can carry reasoning items between turns. Follow your provider's documentation; don't edit or invent reasoning content.
+The last row matters in agent loops:
+
+- Anthropic's API requires the thinking blocks of the latest assistant turn to be sent back unchanged when you continue after a tool call.
+- OpenAI's Responses API can carry reasoning items between turns.
+
+Follow your provider's documentation. Don't edit or invent reasoning content.
 
 ### Compounding
 
-A run succeeds only if every step does. Sixteen easy steps at 98% each give 0.98¹⁶ ≈ 72% before any hard step is attempted. That's why the reliability of easy steps matters as much as the cleverness of hard ones, and why a check-and-retry on each step can beat a stronger model without checks.
+A run succeeds only if every step does. Sixteen easy steps at 98% each give 0.98¹⁶ ≈ 72%, before any hard step is attempted.
+
+So the reliability of easy steps matters as much as the cleverness of hard ones. It is also why check-and-retry on each step can beat a stronger model without checks.
 
 ### Four policies
 
@@ -47,7 +62,7 @@ A run succeeds only if every step does. Sixteen easy steps at 98% each give 0.98
 | **By role** | Fast | Reasoning for planner and verifier roles only |
 | **Escalate** | Fast; reasoning if a checker rejects the output | Same |
 
-Escalation needs a checker (Lesson 7), and it only helps on the failures the checker catches.
+Escalation needs a checker (Lesson 7). It only helps on the failures the checker catches.
 
 ## Build It
 
@@ -67,26 +82,45 @@ by role              $0.0854             68.0         27.4%
 escalate             $0.0533             51.3         60.2%
 ```
 
-Every number here follows from **assumptions I chose**, written at the top of `main.py`: prices per 1,000 output tokens, tokens and seconds per step, success rates, and the checker's catch rate. They are illustrative, not measurements of any model or provider. Change them to your own measurements; the calculation stays the same.
+Every number here follows from **assumptions I chose**. They are written at the top of `main.py`:
+
+- prices per 1,000 output tokens
+- tokens and seconds per step
+- success rates
+- the checker's catch rate
+
+They are illustrative. They are not measurements of any model or provider. Replace them with your own measurements and the calculation stays the same.
 
 Under these assumptions:
 
-- **All fast** is cheap and fast and almost never finishes: three hard steps at 55% each.
-- **All reasoning** costs 40 times more and takes almost 3 minutes per run, and still succeeds only about half the time, because 16 easy steps at 98% compound.
-- **By role** improves the planner and verifier steps but leaves the "conflict" step on the fast model, and the routing is only as good as the role labels.
-- **Escalate** is the best of the four at a fifth of the all-reasoning cost: every step gets a fast attempt, and the 80% of bad outputs the checker catches get a reasoning-model retry. The gain on easy steps comes from checking and retrying, not from the reasoning model itself.
+- **All fast** is cheap and fast, and almost never finishes: three hard steps at 55% each.
+- **All reasoning** costs 40 times more and takes almost 3 minutes per run. It still succeeds only about half the time, because 16 easy steps at 98% compound.
+- **By role** improves the planner and verifier steps. It leaves the "conflict" step on the fast model, and routing is only as good as the role labels.
+- **Escalate** is the best of the four, at a fifth of the all-reasoning cost. Every step gets a fast attempt, and the 80% of bad outputs the checker catches get a reasoning-model retry. The gain on easy steps comes from checking and retrying, not from the reasoning model itself.
 
 ### Step 1: `Profile`
 
-Price per 1,000 output tokens (reasoning tokens included), output tokens per step, seconds per step, and success per step, each by difficulty. Two instances, `FAST` and `REASONING`, hold the assumptions.
+It holds the assumptions for one model:
+
+- price per 1,000 output tokens (reasoning tokens included)
+- output tokens per step
+- seconds per step
+- success per step, by difficulty
+
+Two instances, `FAST` and `REASONING`, hold the numbers.
 
 ### Step 2: `policy()`
 
-Expected dollars, seconds and success for one step. Escalation's formulas: cost = fast + (probability caught) × reasoning; success = fast success + (probability caught) × reasoning success. A test sets the catch rate to 0 and checks that escalation collapses to "all fast".
+It returns expected dollars, seconds and success for one step. Escalation's formulas are:
+
+- cost = fast + (probability caught) × reasoning
+- success = fast success + (probability caught) × reasoning success
+
+A test sets the catch rate to 0 and checks that escalation collapses to "all fast".
 
 ### Step 3: `evaluate()`
 
-Sums cost and time over the run's 19 steps and multiplies success probabilities. Expected values, not samples, so the output is exact and repeatable.
+It sums cost and time over the run's 19 steps and multiplies the success probabilities. These are expected values, not samples, so the output is exact and repeatable.
 
 ### Step 4: Measure two real models
 
@@ -97,7 +131,19 @@ export AGENT_REASONING_MODEL=qwen3        # a model that reasons before answerin
 python3 main.py --live
 ```
 
-Four small tasks with exact checkers (multiplication, time arithmetic, an ordering puzzle, counting letters), run on both models. The script reports correct answers, total seconds and completion tokens from the API's `usage` field (which includes reasoning tokens where the server reports them). Use those numbers to replace the assumed profiles, then rerun the offline table.
+There are four small tasks with exact checkers:
+
+- multiplication
+- time arithmetic
+- an ordering puzzle
+- counting letters
+
+Both models run them. The script reports correct answers, total seconds and completion tokens, taken from the API's `usage` field. That field includes reasoning tokens where the server reports them.
+
+Then:
+
+1. Use those numbers to replace the assumed profiles.
+2. Rerun the offline table.
 
 ### Run the tests
 
@@ -105,7 +151,14 @@ Four small tasks with exact checkers (multiplication, time arithmetic, an orderi
 python3 -m unittest -v test_main
 ```
 
-Six tests: step cost, the escalation formulas, routing by role, the table, escalation depending on the checker, and the live tasks' checkers.
+There are six tests:
+
+- step cost
+- the escalation formulas
+- routing by role
+- the table
+- escalation depending on the checker
+- the live tasks' checkers
 
 ## Use It
 
@@ -119,14 +172,21 @@ Six tests: step cost, the escalation formulas, routing by role, the table, escal
 
 ## Ship It
 
-`outputs/skill-reasoning-routing.md` is a skill that decides where a reasoning model belongs in an agent: label step roles and difficulty, measure both models on checkable steps, model cost/latency/success per policy with stated assumptions, prefer escalation behind a checker, set reasoning budgets, and handle reasoning content per the provider's rules.
+`outputs/skill-reasoning-routing.md` is a skill that decides where a reasoning model belongs in an agent. It covers:
+
+- labelling step roles and difficulty
+- measuring both models on checkable steps
+- modelling cost, latency and success per policy, with stated assumptions
+- preferring escalation behind a checker
+- setting reasoning budgets
+- handling reasoning content per the provider's rules
 
 ## Exercises
 
 1. **Easy.** Set `CHECKER_CATCHES = 1.0`. How close does escalation get to 100%? What would it take for "all reasoning" to beat it?
 2. **Medium.** Add a "medium" difficulty and five medium steps. Which policy wins now?
 3. **Medium.** Add a latency budget: a run must finish within 60 seconds. Which policies are allowed? Which would you pick?
-4. **Hard.** Run `--live` with three settings of your reasoning model's budget (low, medium, high effort, or thinking on/off). Fit a `Profile` for each from the measurements, and find the cheapest setting that keeps run success above 50% in the offline table.
+4. **Hard.** Run `--live` with three settings of your reasoning model's budget (low, medium and high effort, or thinking on and off). Fit a `Profile` for each from the measurements. Then find the cheapest setting that keeps run success above 50% in the offline table.
 
 ## Key Terms
 

@@ -16,11 +16,21 @@
 
 ## The Problem
 
-The Lesson 6 server answered anyone who could reach it. That's fine on localhost and wrong for a server holding a user's notes, email or company data. A remote server needs to know who's calling and what they're allowed to do.
+The Lesson 6 server answered anyone who could reach it. That is fine on localhost. It is wrong for a server that holds a user's notes, email or company data. A remote server must know who is calling and what they may do.
 
-Hand-rolled API keys don't fit MCP well. The user adds a server URL to a host they didn't write, and the host has never heard of that server before. Asking users to paste long-lived keys into every tool means keys copied around, never scoped, never rotated. What's needed is a standard way for any client to discover how to get a token for any server, have the user approve exactly what the client may do, and get a short-lived token that's useless anywhere else.
+Hand-rolled API keys don't fit MCP well:
 
-That's OAuth. MCP uses a specific, tightened subset of it for HTTP transports. (For stdio servers, the spec says to take credentials from the environment instead: the server runs as the user, on the user's machine.)
+- The user adds a server URL to a host they didn't write.
+- The host has never heard of that server before.
+- Pasting long-lived keys into every tool means keys get copied around, never scoped and never rotated.
+
+What MCP needs is a standard way to do three things:
+
+1. Let any client discover how to get a token for any server.
+2. Let the user approve exactly what the client may do.
+3. Give back a short-lived token that is useless anywhere else.
+
+That is OAuth. MCP uses a tightened subset of it for HTTP transports. (For stdio servers, the spec says to take credentials from the environment instead. The server runs as the user, on the user's machine.)
 
 ## The Concept
 
@@ -40,6 +50,8 @@ That's OAuth. MCP uses a specific, tightened subset of it for HTTP transports. (
    │  POST /mcp  Authorization: Bearer … ►│ checks sig, iss, exp, aud, scope
 ```
 
+### What each mechanism stops
+
 | Mechanism | Stops |
 |-----------|-------|
 | Protected Resource Metadata | Clients needing per-server configuration to find the authorization server |
@@ -52,9 +64,23 @@ That's OAuth. MCP uses a specific, tightened subset of it for HTTP transports. (
 | `insufficient_scope` + step-up | Over-broad initial grants: start small, add scope when an operation needs it |
 | No token passthrough | A server becoming a confused deputy with the user's credentials |
 
-**Client registration.** The authorization server needs to know the client. In order of preference: a **Client ID Metadata Document** (the `client_id` is an HTTPS URL; the authorization server fetches a JSON document there listing the client's name and redirect URIs), pre-registration, or Dynamic Client Registration (now deprecated in MCP).
+### Client registration
 
-**Token passthrough.** If the notes server needs to call a calendar API, it must get its own token for that API. Forwarding the user's notes token breaks audit trails, bypasses the calendar API's controls if it doesn't check audience, and lets anyone who can reach the notes server act with the user's calendar rights. The spec says it plainly: servers must not accept or transit other tokens.
+The authorization server needs to know the client. In order of preference:
+
+1. **Client ID Metadata Document.** The `client_id` is an HTTPS URL. The authorization server fetches a JSON document there, which lists the client's name and redirect URIs.
+2. **Pre-registration.**
+3. **Dynamic Client Registration.** Now deprecated in MCP.
+
+### Token passthrough
+
+Say the notes server needs to call a calendar API. It must get its own token for that API. Forwarding the user's notes token is forbidden, for three reasons:
+
+- It breaks audit trails.
+- It bypasses the calendar API's controls if that API doesn't check audience.
+- It lets anyone who can reach the notes server act with the user's calendar rights.
+
+The spec says it plainly: servers must not accept or transit other tokens.
 
 ## Build It
 
@@ -63,7 +89,18 @@ cd code
 python3 main.py
 ```
 
-Three servers start on random localhost ports: an authorization server, the notes MCP server, and a calendar API. In the output their URLs are shown as `<auth-server>`, `<notes-mcp>` and `<calendar-api>`. The user's consent screen is simulated (approve everything by default), and fetching the client's metadata document is a dictionary lookup standing in for an HTTPS fetch.
+Three servers start on random localhost ports:
+
+- an authorization server
+- the notes MCP server
+- a calendar API
+
+In the output their URLs appear as `<auth-server>`, `<notes-mcp>` and `<calendar-api>`.
+
+Two parts are simulated:
+
+- The user's consent screen approves everything by default.
+- Fetching the client's metadata document is a dictionary lookup that stands in for an HTTPS fetch.
 
 ### Step 1: the server says where to go
 
@@ -93,7 +130,12 @@ First contact: no token
   retry with token -> Q3 planning: book the offsite
 ```
 
-The client asks for the scope from the challenge, not everything the server supports. It tries RFC 8414 metadata first and OpenID Connect discovery second, and refuses to continue if the authorization server doesn't support S256. Before redirecting, it records the issuer and the `state`; when the redirect comes back, both must match.
+What the client does along the way:
+
+- It asks for the scope from the challenge, not everything the server supports.
+- It tries RFC 8414 metadata first and OpenID Connect discovery second.
+- It refuses to continue if the authorization server doesn't support S256.
+- Before redirecting, it records the issuer and the `state`. When the redirect comes back, both must match.
 
 ```python
 verifier, challenge = pkce_pair()          # verifier stays here; challenge = SHA-256(verifier)
@@ -106,6 +148,8 @@ if cb.get("iss") != expected_issuer:
 
 ### Step 3: step-up
 
+The client got `notes:read`. Now it wants to write, which needs `notes:write`.
+
 ```text
 Step-up: writing needs a scope we weren't given
   tools/call -> 403 insufficient_scope scope="notes:write"
@@ -117,7 +161,10 @@ Step-up: writing needs a scope we weren't given
   granted now: ['notes:read', 'notes:write']
 ```
 
-The new request is the **union** of what the client had and what the challenge asked for; otherwise gaining `notes:write` would lose `notes:read`. The client retries a bounded number of times, so a scope the user keeps declining ends in a clear error instead of a loop.
+Two details matter:
+
+- The new request is the **union** of what the client had and what the challenge asked for. Otherwise gaining `notes:write` would lose `notes:read`.
+- The client retries a bounded number of times. A scope the user keeps declining ends in a clear error, not a loop.
 
 ### Step 4: what the server rejects
 
@@ -138,7 +185,12 @@ What the MCP server rejects (status, error)
   token from another issuer                            401 invalid_token
 ```
 
-The tokens here are signed JSON, a stand-in for JWTs. A real server validates JWTs with the authorization server's published keys, or asks the authorization server about opaque tokens (token introspection). The checks are the same.
+The tokens here are signed JSON, a stand-in for JWTs. A real server does one of two things:
+
+- It validates JWTs with the authorization server's published keys.
+- It asks the authorization server about opaque tokens (token introspection).
+
+The checks are the same either way.
 
 ### Step 5: what the authorization server rejects
 
@@ -161,7 +213,9 @@ Token passthrough: forward_to_calendar sends the user's notes token to the calen
   (the notes server used a token it should never have forwarded; the second API trusted it)
 ```
 
-Audience validation at the calendar API saved the first case. You can't count on every downstream API doing that, so the rule is on the MCP server: don't forward. To call the calendar, the notes server gets a token for the calendar (its own client credentials, or a token exchange on the user's behalf) with the calendar as the audience.
+Audience validation at the calendar API saved the first case. You can't count on every downstream API doing that. So the rule sits on the MCP server: don't forward.
+
+To call the calendar, the notes server gets a token for the calendar, with the calendar as the audience. It can use its own client credentials, or a token exchange on the user's behalf.
 
 ### Run the tests
 
@@ -169,7 +223,11 @@ Audience validation at the calendar API saved the first case. You can't count on
 python3 -m unittest -v
 ```
 
-The tests also cover a mix-up attack (metadata issuer differs from the `iss` in the redirect), a user declining consent, and the retry limit when a user never grants a scope.
+The tests also cover three more cases:
+
+- a mix-up attack (the metadata issuer differs from the `iss` in the redirect)
+- a user declining consent
+- the retry limit when a user never grants a scope
 
 ## Use It
 
@@ -183,7 +241,15 @@ The tests also cover a mix-up attack (metadata issuer differs from the `iss` in 
 
 ## Ship It
 
-`outputs/skill-mcp-remote-auth-review.md` is a skill for reviewing auth on a remote MCP server and its clients: discovery documents, challenge headers, PKCE, resource parameter and audience checks, scope design and step-up, registration method, token storage, and the token-passthrough rule.
+`outputs/skill-mcp-remote-auth-review.md` is a skill for reviewing auth on a remote MCP server and its clients. It covers:
+
+- discovery documents and challenge headers
+- PKCE
+- the resource parameter and audience checks
+- scope design and step-up
+- the registration method
+- token storage
+- the token-passthrough rule
 
 ## Exercises
 

@@ -16,17 +16,30 @@
 
 ## The Problem
 
-"The context window is 128K" sounds like plenty, until an agent's run fills it with tool results. Then you find out what a token is the hard way: the 4,000-character report is 1,000 tokens, the JSON is more than you'd guess, and the same question in Hindi costs three times what it costs in English.
+"The context window is 128K" sounds like plenty. Then an agent runs for a while and fills it with tool results. That is when you learn what a token is, the hard way:
 
-Phase 0 · Lesson 3 showed a local server silently cutting a prompt to fit its window. To avoid that, you need to know what tokens are and how to count them.
+- A 4,000-character report turns out to be about 1,000 tokens.
+- The JSON costs more than you guessed.
+- The same question in Hindi costs about three times what it costs in English.
+
+Phase 0 · Lesson 3 showed a local server silently cutting a prompt to fit its window. To avoid that, you need to know what tokens are and how to count them. So in this lesson you will build a tokenizer yourself, then measure a real one.
 
 ## The Concept
 
 ### A token is a learned chunk of bytes
 
-A tokenizer has a fixed vocabulary, typically 32K to 200K entries. Each entry is a byte sequence: a whole common word (" agent"), part of a rarer one ("un"), punctuation, or a single byte. Text is split into the longest pieces the vocabulary allows, and the model sees a list of integer ids.
+A tokenizer has a fixed vocabulary, usually 32K to 200K entries. Each entry is a byte sequence. It can be:
+
+- a whole common word (`" agent"`)
+- part of a rarer word (`"un"`)
+- punctuation
+- a single byte
+
+The tokenizer splits text into the longest pieces the vocabulary allows. The model never sees your text. It sees a list of integer ids.
 
 ### Byte-pair encoding
+
+Byte-pair encoding (BPE) is how most vocabularies are built. The idea is simple: start small, and keep merging whatever appears together most often.
 
 | Step | What happens |
 |------|--------------|
@@ -36,13 +49,27 @@ A tokenizer has a fixed vocabulary, typically 32K to 200K entries. Each entry is
 | Repeat | Until the vocabulary reaches its target size |
 | Encode new text | Apply the learned merges, in the order they were learned |
 
-Frequent sequences in the training data become single tokens. Rare ones stay as several pieces. Text in scripts the tokenizer saw little of falls back toward one token per byte, and many scripts use 2–4 bytes per character in UTF-8.
+The result:
+
+- Frequent sequences in the training data become single tokens.
+- Rare ones stay as several pieces.
+- Text in scripts the tokenizer saw little of falls back toward one token per byte. Many scripts use 2–4 bytes per character in UTF-8, so they cost more.
 
 ### Pre-tokenization
 
-Without a rule, BPE merges across words, and with repetitive data it learns whole sentences as single tokens. (This lesson's first draft did exactly that.) Real tokenizers first split text with a regex into chunks: words with their leading space, runs of punctuation, digits in groups of up to three. Merges happen only inside a chunk.
+Plain BPE has a trap. Without a rule, it merges across words. With repetitive training data, it can even learn whole sentences as single tokens. (This lesson's first draft did exactly that.)
+
+So real tokenizers first split text into chunks with a regex:
+
+- words, with their leading space
+- runs of punctuation
+- digits in groups of up to three
+
+Merges happen only inside a chunk.
 
 ### The window is shared
+
+One more thing before the code. The context window is not just "your prompt". Four things share it:
 
 | Takes space | Notes |
 |-------------|-------|
@@ -68,23 +95,35 @@ later merges: [' grow', ' grows', ' of', ' A', 'or', ' arg', ' argu', ' argume',
 'unbelievable' -> ['un', 'b', 'e', 'l', 'i', 'e', 'v', 'a', 'b', 'l', 'e']
 ```
 
-The tokenizer learned " the", " agent", " tool" and, merge by merge, " argument" → " arguments". "unbelievable" never appeared in training, so it falls apart into almost single letters.
+Read this output slowly. The tokenizer learned `" the"`, `" agent"` and `" tool"`. It also learned `" argument"` → `" arguments"`, one merge at a time.
+
+But "unbelievable" never appeared in training, so it falls apart into almost single letters. That is the whole idea in two lines: seen text is cheap, unseen text is expensive.
 
 ### Step 1: `train`
 
-`chunks()` splits the corpus with the pre-tokenization regex. Each distinct chunk is a tuple of bytes with a count. Each round counts adjacent pairs across all chunks (weighted by how often the chunk occurs), merges the most frequent pair into a new id, and stops early when the best pair occurs only once.
+`chunks()` splits the corpus with the pre-tokenization regex. Each distinct chunk becomes a tuple of bytes with a count.
+
+Each round then does this:
+
+1. Count adjacent pairs across all chunks, weighted by how often each chunk occurs.
+2. Merge the most frequent pair into a new id.
+3. Stop early when the best pair occurs only once.
 
 ### Step 2: `encode` and `decode`
 
-`encode` splits new text into chunks and, within each chunk, repeatedly applies the earliest-learned merge that matches. `decode` maps ids back to bytes and joins them. The round-trip test covers prose, Hindi, emoji, accents, tabs and the empty string: byte-level BPE can encode anything, because every byte is in the vocabulary.
+`encode` splits new text into chunks. Inside each chunk, it repeatedly applies the earliest-learned merge that matches. `decode` maps ids back to bytes and joins them.
+
+The round-trip test covers prose, Hindi, emoji, accents, tabs and the empty string. It works for all of them because byte-level BPE can encode anything: every byte is in the vocabulary.
 
 ### Step 3: Compare kinds of text, with a real tokenizer
+
+Now the useful part. Run the same idea against a real model's tokenizer:
 
 ```bash
 python3 main.py --live
 ```
 
-The live mode counts tokens with llama3.2's own tokenizer, through Ollama's raw mode (no chat template, so the count is the text plus one beginning-of-text token, which is measured and subtracted):
+This counts tokens with llama3.2's own tokenizer, through Ollama's raw mode. Raw mode skips the chat template, so the count is the text plus one beginning-of-text token. The script measures that extra token and subtracts it.
 
 ```text
 kind           chars bytes  our BPE chars/tok  llama3.2  chars/tok
@@ -100,19 +139,26 @@ What the real numbers say:
 
 1. **English prose is cheapest**: about 5 characters per token. The "4 characters per token" rule of thumb is for English, and even there it's rough (Phase 0 · Lesson 3 measured 5.26 on a longer text).
 2. **Code and JSON cost about twice as much per character.** Braces, quotes and indentation are tokens too. Tool calls and tool results are JSON, so agents pay this rate on much of their context.
-3. **Numbers are expensive.** "1,234,567" is several tokens, split into digit groups. One reason models struggle with arithmetic (Lesson 10).
+3. **Numbers are expensive.** "1,234,567" is several tokens, split into digit groups. This is one reason models struggle with arithmetic (Lesson 10).
 4. **Hindi costs about 3× English per character**, and the same meaning usually needs a similar number of characters. Non-English users of your agent fill the window faster and pay more.
 5. **Five emoji cost 14 tokens.**
 
-Our toy tokenizer, trained on 837 characters of English, does worse everywhere: a 150-entry vocabulary versus llama3.2's ~128,000. Both fall back to bytes for anything they didn't learn.
+Our toy tokenizer does worse everywhere. It was trained on 837 characters of English and has a 150-entry vocabulary, while llama3.2 has about 128,000. Both fall back to bytes for anything they didn't learn.
 
 ### Step 4: Budget the window
+
+Last step: turn this into a budget.
 
 ```text
 window budget, 8,192 tokens: {'fixed': 2524, 'history_total': 10000, 'kept_messages': 14, 'dropped_messages': 11, 'free': 68}
 ```
 
-`budget()` subtracts the fixed costs (system prompt, tool definitions, reserved output) and keeps history messages newest-first until the next one doesn't fit. With 600 + 900 + 1,024 tokens fixed, only 14 of 25 history messages fit. Phase 4 covers what to do with the other 11.
+`budget()` works like this:
+
+1. Subtract the fixed costs: system prompt, tool definitions and reserved output.
+2. Keep history messages newest-first until the next one doesn't fit.
+
+Here the fixed costs are 600 + 900 + 1,024 tokens. That leaves room for only 14 of 25 history messages. Phase 4 covers what to do with the other 11.
 
 ### Run the tests
 
@@ -120,9 +166,19 @@ window budget, 8,192 tokens: {'fixed': 2524, 'history_total': 10000, 'kept_messa
 python3 -m unittest -v test_main
 ```
 
-Eight tests: round-trips for any text, compression on trained text, the merge step, merges never crossing chunks, byte fallback for unseen scripts, the vocabulary floor, and the window budget.
+There are eight tests:
+
+- round-trips for any text
+- compression on trained text
+- the merge step
+- merges never crossing chunks
+- byte fallback for unseen scripts
+- the vocabulary floor
+- the window budget
 
 ## Use It
+
+You won't train your own tokenizer in production. Use the one that matches your model:
 
 | Tool | What it's for |
 |------|---------------|
@@ -135,7 +191,15 @@ Count with the model's own tokenizer whenever you can. Estimates are fine for ro
 
 ## Ship It
 
-`outputs/skill-token-budget-check.md` is a skill that estimates where an agent's context goes (system, tools, history, tool results, reserved output), measures it with the model's real tokenizer, and flags content that is unusually expensive per character.
+`outputs/skill-token-budget-check.md` is a skill that estimates where an agent's context goes:
+
+- system prompt
+- tools
+- history
+- tool results
+- reserved output
+
+It measures each with the model's real tokenizer, and flags content that is unusually expensive per character.
 
 ## Exercises
 

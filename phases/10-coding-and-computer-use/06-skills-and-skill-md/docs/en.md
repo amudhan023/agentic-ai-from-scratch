@@ -16,7 +16,14 @@
 
 ## The Problem
 
-Your team's agent needs to know how to write release notes, how to triage a production alert, how your PDF reports are styled, and how to debug a stuck agent. You paste all of it into the system prompt. It's 20,000 tokens, every request pays for it, and the model mixes up the release-note rules with the alert runbook.
+Your team's agent needs to know how to:
+
+- write release notes
+- triage a production alert
+- style your PDF reports
+- debug a stuck agent
+
+You paste all of it into the system prompt. It's 20,000 tokens, every request pays for it, and the model mixes up the release-note rules with the alert runbook.
 
 You need the knowledge *available* without it being *present*. And whoever maintains each piece of know-how should be able to change it without editing one giant prompt.
 
@@ -67,7 +74,10 @@ elif not re.search(r"\b(use when|use it when|trigger|when (?:the|a|someone|you))
     problems.append("description doesn't say WHEN to use the skill ...")
 ```
 
-Hard errors (missing or malformed name, missing description) reject the skill. A description with no "when" still loads, with a warning.
+Two severities:
+
+- **Hard errors** (missing or malformed name, missing description) reject the skill.
+- **A description with no "when"** still loads, with a warning.
 
 ### Step 3: three levels
 
@@ -117,11 +127,19 @@ python3 -m unittest -v
 | Other agents | The format is published as an open standard (Agent Skills), and tools like `npx skills add` install skills for several agents |
 | This course | `npx skills add Ramakm/agentic-ai-from-scratch` installs the five tutor skills; every lesson's `outputs/skill-*.md` follows the same frontmatter |
 
-Skills and MCP complement each other: an MCP server gives an agent new *capabilities* (tools to call), while a skill gives it *know-how* (how to do a task, possibly using those tools).
+Skills and MCP complement each other:
+
+- An MCP server gives an agent new *capabilities* (tools to call).
+- A skill gives it *know-how* (how to do a task, possibly using those tools).
 
 ## Ship It
 
-`outputs/skill-skill-author.md` is a skill for writing skills: pick a name that matches the folder, write a description with what + when, keep the body to the steps, and move long references into bundled files the body points to.
+`outputs/skill-skill-author.md` is a skill for writing skills. It will:
+
+1. Pick a name that matches the folder.
+2. Write a description with what + when.
+3. Keep the body to the steps.
+4. Move long references into bundled files the body points to.
 
 ## Exercises
 

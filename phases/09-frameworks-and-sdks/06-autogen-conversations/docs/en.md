@@ -16,20 +16,31 @@
 
 ## The Problem
 
-You put a writer and a critic in a chat and tell the critic to say APPROVE when the code is right. It works in the demo. In production the critic finds one more nit every round, the conversation never ends, and a weekend of back-and-forth shows up on the bill.
+You put a writer and a critic in a chat. You tell the critic to say APPROVE when the code is right. It works in the demo.
 
-Conversation-style multi-agent systems have no natural end. The model is never "done" in a way the code can see, unless you write down what done means. AutoGen makes that explicit with termination conditions, and the selector group chat adds a second risk: a model choosing who speaks next.
+In production, the critic finds one more nit every round. The conversation never ends. A weekend of back-and-forth shows up on the bill.
+
+Conversation-style multi-agent systems have no natural end. The model is never "done" in a way your code can see, unless you write down what done means.
+
+AutoGen makes that explicit with termination conditions. The selector group chat adds a second risk: a model choosing who speaks next.
 
 ## The Concept
+
+AutoGen has four pieces:
 
 | Piece | What it does | In this lesson |
 |-------|--------------|----------------|
 | Agent | Reads the transcript, adds one message | `AssistantAgent.respond` |
 | Transcript | The single shared history every agent sees | `list[Message]` |
 | Team | Picks the next speaker, loops until stopped | `RoundRobinGroupChat`, `SelectorGroupChat` |
-| Termination | Checked after every message; returns a stop reason | `TextMention`, `MaxMessages`, `|`, `&` |
+| Termination | Checked after every message; returns a stop reason | `TextMention`, `MaxMessages`, `\|`, `&` |
 
-**How an agent sees the chat.** The transcript is shared, but each agent turns it into chat messages from its own point of view: its own messages become `assistant`, everyone else's become `user` messages prefixed with the speaker's name.
+### How an agent sees the chat
+
+The transcript is shared. But each agent reads it from its own point of view:
+
+- Its own messages become `assistant` messages.
+- Everyone else's become `user` messages, prefixed with the speaker's name.
 
 | Transcript | Writer sees | Critic sees |
 |------------|-------------|-------------|
@@ -37,7 +48,7 @@ Conversation-style multi-agent systems have no natural end. The model is never "
 | writer: def is_even… | assistant: "def is_even…" | user: "writer: def is_even…" |
 | critic: Bug… | user: "critic: Bug…" | assistant: "Bug…" |
 
-**Speaker selection.**
+### Speaker selection
 
 | Team | Next speaker | Cost per turn | Failure mode |
 |------|--------------|---------------|--------------|
@@ -62,7 +73,8 @@ class Termination:
 TextMention("APPROVE") | MaxMessages(10)
 ```
 
-`|` stops when either fires: approve, or give up after 10 messages. Always pair a "success" condition with a budget. `&` remembers which conditions have fired and stops once all have, which is useful for "DONE was said *and* at least 4 messages happened".
+- `|` stops when **either** side fires. Here: approve, or give up after 10 messages. Always pair a "success" condition with a budget.
+- `&` remembers which conditions have fired and stops once **all** have. Use it for "DONE was said *and* at least 4 messages happened".
 
 ### Step 2: an agent's view
 
@@ -78,11 +90,25 @@ def view(self, transcript):
 
 ### Step 3: tools, AutoGen-style
 
-When the model calls tools, our `AssistantAgent` runs them and, by default, returns the tool results as its message without calling the model again. That's AutoGen's default (`reflect_on_tool_use` off, `max_tool_iterations=1`). It's cheaper, but the "message" other agents see is raw tool output. Turn reflection on when a human-readable summary matters.
+When the model calls tools, our `AssistantAgent` runs them. By default it returns the tool results as its message, without calling the model again. That matches AutoGen's defaults: `reflect_on_tool_use` off and `max_tool_iterations=1`.
+
+- **Upside:** it's cheaper.
+- **Downside:** the "message" other agents see is raw tool output.
+
+Turn reflection on when a human-readable summary matters.
 
 ### Step 4: teams
 
-Round-robin is `participants[turn % n]`. The selector builds a prompt from each agent's description plus the history, asks a model for a role, and accepts the answer only if it names exactly one eligible agent. We use AutoGen's own default selector prompt so you can read what the selector reads:
+Round-robin is `participants[turn % n]`.
+
+The selector works in four steps:
+
+1. Build a prompt from each agent's description plus the history.
+2. Ask a model for a role.
+3. Accept the answer only if it names exactly one eligible agent.
+4. Otherwise ask again.
+
+We use AutoGen's own default selector prompt, so you can read what the selector reads:
 
 ```text
 You are in a role play game. The following roles are available:
@@ -94,7 +120,10 @@ Read the following conversation. Then select the next role from {participants} t
 Read the above conversation. Then select the next role from {participants} to play. Only return the role.
 ```
 
-The previous speaker is excluded unless `allow_repeated_speaker=True`, and after 3 failed attempts the team falls back to the first eligible agent.
+Two rules apply:
+
+- The previous speaker is excluded unless `allow_repeated_speaker=True`.
+- After 3 failed attempts, the team falls back to the first eligible agent.
 
 ### Step 5: run it
 
@@ -116,11 +145,13 @@ selector: planner, fares, fx
   note: selector attempt 1: 'maybe planner or fx' is not exactly one of ['planner', 'fx']
 ```
 
-The selector's third answer named two roles. It was rejected and asked again, which costs an extra call.
+Look at the last line. The selector's third answer named two roles. It was rejected and asked again, which costs an extra call.
 
 ### Step 6: the real library
 
-`with_autogen.py` runs both teams on `autogen-agentchat` 0.7.5 with `ReplayChatCompletionClient`, AutoGen's own canned-reply model client. The output was the same transcripts and stop reasons. The real selector also consumed the ambiguous reply and asked again before picking `fx`.
+`with_autogen.py` runs both teams on `autogen-agentchat` 0.7.5. It uses `ReplayChatCompletionClient`, AutoGen's own canned-reply model client.
+
+The output matched ours: the same transcripts and the same stop reasons. The real selector also consumed the ambiguous reply and asked again before picking `fx`.
 
 ### Run the tests
 
@@ -132,18 +163,22 @@ python3 -m unittest -v
 
 | Need | AutoGen AgentChat |
 |------|-------------------|
-| Two agents iterating to approval | `RoundRobinGroupChat` + `TextMentionTermination | MaxMessageTermination` |
+| Two agents iterating to approval | `RoundRobinGroupChat` + `TextMentionTermination \| MaxMessageTermination` |
 | Model-chosen next speaker | `SelectorGroupChat`, or `selector_func` to decide in code |
 | Agents that hand off explicitly | `Swarm` with `HandoffMessage` |
 | Summarised tool results | `reflect_on_tool_use=True` |
 | Stop on cost or time | token-usage and timeout termination conditions |
 | Tests without a model | `ReplayChatCompletionClient` |
 
-A note on the ecosystem: in late 2025 Microsoft announced the Microsoft Agent Framework as the successor that brings AutoGen and Semantic Kernel together. The conversation model in this lesson carries over; check the AutoGen repository for its current status before starting a new project on it.
+A note on the ecosystem. In late 2025 Microsoft announced the Microsoft Agent Framework as the successor that brings AutoGen and Semantic Kernel together. The conversation model in this lesson carries over. Check the AutoGen repository for its current status before you start a new project on it.
 
 ## Ship It
 
-`outputs/skill-autogen-team-design.md` is a skill for designing an AutoGen team: write each agent's description as the selector will read it, choose round-robin, selector or a `selector_func`, and always define a success condition `|` a budget condition.
+`outputs/skill-autogen-team-design.md` is a skill for designing an AutoGen team. It has you:
+
+1. Write each agent's description the way the selector will read it.
+2. Choose round-robin, selector or a `selector_func`.
+3. Always define a success condition `|` a budget condition.
 
 ## Exercises
 

@@ -16,9 +16,16 @@
 
 ## The Problem
 
-Multi-agent frameworks make it easy to declare a team: "You are a world-class researcher", "You are a meticulous editor". Personas like that describe a mood, not a job. They don't say what the researcher must hand over, who uses it, or when the editor should stop editing. So teams drift. The editor rewrites the draft itself, and now two agents own the same document. The researcher produces SEO keywords nobody reads. The writer can publish, because it was given the publishing tool "just in case". The writer and editor send drafts back and forth forever.
+Multi-agent frameworks make it easy to declare a team: "You are a world-class researcher", "You are a meticulous editor".
 
-All of these are design bugs, visible on paper before any model runs. They're cheap to find if roles are written down in a form code can check.
+Personas like that describe a mood, not a job. They don't say what the researcher must hand over, who uses it, or when the editor should stop editing. So teams drift:
+
+- The editor rewrites the draft itself, and now two agents own the same document.
+- The researcher produces SEO keywords nobody reads.
+- The writer can publish, because it was given the publishing tool "just in case".
+- The writer and editor send drafts back and forth forever.
+
+All of these are design bugs. You can see them on paper before any model runs, and they're cheap to find if roles are written down in a form code can check.
 
 ## The Concept
 
@@ -31,6 +38,8 @@ All of these are design bugs, visible on paper before any model runs. They're ch
                                                                    publisher ──► published
 ```
 
+Each role is a small spec. Every field answers one question, and every field can be linted:
+
 | Spec field | Answers | Linted for |
 |------------|---------|------------|
 | `goal` | What does success look like? | Vague words, too short to be specific |
@@ -40,9 +49,17 @@ All of these are design bugs, visible on paper before any model runs. They're ch
 | `done_when` | When does it stop? | Missing |
 | `max_revisions` | How many rounds in a loop? | Loops without a limit |
 
-**One owner per artifact.** If two roles can produce the draft, nobody knows which version is current, and each will undo the other. The editor's job is to return `edit_notes`; the writer owns the draft.
+Two design rules sit behind the table.
 
-**Specialize by information and permission, not by adjective.** A good specialist has a narrower context (only the inputs it needs), a narrower tool set, and a checkable output. That's what makes it better than a generalist (Lesson 1), not being told it's an expert.
+**One owner per artifact.** If two roles can produce the draft, nobody knows which version is current, and each will undo the other. The editor's job is to return `edit_notes`. The writer owns the draft.
+
+**Specialize by information and permission, not by adjective.** A good specialist has three things a generalist lacks (Lesson 1):
+
+1. A narrower context: only the inputs it needs.
+2. A narrower tool set.
+3. A checkable output.
+
+Being told it's an expert is not on the list.
 
 ## Build It
 
@@ -51,7 +68,7 @@ cd code
 python3 main.py
 ```
 
-No model is needed: specs, the linter and the prompt generator are plain code. The pipeline run uses scripted outputs, two of which break their contracts on purpose.
+No model is needed. Specs, the linter and the prompt generator are plain code. The pipeline run uses scripted outputs, two of which break their contracts on purpose.
 
 ### Step 1: roles as data
 
@@ -60,6 +77,8 @@ Role("editor", "Check the draft against the brief and style guide; list required
      ["draft", "brief"], {"edit_notes": ["changes", "approved"]}, [],
      "Either approved=true or a list of specific changes.", max_revisions=2)
 ```
+
+Read it left to right: name, goal, inputs, outputs (with required fields), tools (none), done condition, revision limit.
 
 ### Step 2: lint the first draft of the team
 
@@ -75,7 +94,9 @@ Lint: first draft of the team
   - loop: editor <-> writer with no revision limit
 ```
 
-Each line is a real failure mode. The missing `approval` means the publisher either waits forever or someone hacks around it, which usually means publishing unchecked. The fix was a new role (`fact_checker`) that owns `approval`, not more instructions to the publisher.
+Eight problems, and each one is a real failure mode. The most interesting is the missing `approval`. Left alone, the publisher either waits forever or someone hacks around it, which usually means publishing unchecked.
+
+The fix was a new role, `fact_checker`, that owns `approval`. It was not more instructions to the publisher. After the fix:
 
 ```text
 Lint: revised team
@@ -91,6 +112,8 @@ def system_prompt(role, team):
              "You must return JSON with: " + ...,
 ```
 
+Here is the prompt generated for the editor:
+
 ```text
 Generated system prompt for the editor (from its spec)
   | You are the editor. Goal: Check the draft against the brief and style guide; list required changes or approve.
@@ -101,7 +124,10 @@ Generated system prompt for the editor (from its spec)
   | At most 2 revision rounds; then return your best version and say what's unresolved.
 ```
 
-The prompt tells the editor who its work is for. That's information a persona never carries, and it changes behaviour: knowing the fact-checker reads `edit_notes`, the editor has a reason to be specific. Because the prompt is generated, changing the team updates every affected prompt.
+Two things make this better than a persona:
+
+- **It tells the editor who its work is for.** Knowing the fact-checker reads `edit_notes`, the editor has a reason to be specific.
+- **It stays current.** Change the team, and every affected prompt updates, because the prompts are generated.
 
 ### Step 4: contracts at runtime
 
@@ -114,7 +140,12 @@ Pipeline run with contract checks (scripted outputs)
   publisher     not run: its input 'approval' failed its contract
 ```
 
-The specs pass lint, but a model can still ignore them. The editor rewrote the draft anyway; the fact-checker approved without listing what it checked. Checking each output against the spec (Phase 1 · Lesson 7) catches that at the handoff, and the pipeline stops before the side effect.
+The specs pass lint, but a model can still ignore them. Here:
+
+- The editor rewrote the draft anyway.
+- The fact-checker approved without listing what it checked.
+
+Checking each output against its spec (Phase 1 · Lesson 7) catches both at the handoff. The pipeline then stops before the side effect, so nothing gets published.
 
 ### Step 5: permissions follow the spec
 
@@ -148,7 +179,13 @@ Whatever the framework, keep the contract fields (inputs, outputs, tools, done) 
 
 ## Ship It
 
-`outputs/skill-agent-role-spec.md` is a skill for designing a team of roles: a spec template, the lint rules, prompt generation from specs, runtime contract checks at every handoff, and least-privilege tools per role.
+`outputs/skill-agent-role-spec.md` is a skill for designing a team of roles. It covers:
+
+- a spec template
+- the lint rules
+- prompt generation from specs
+- runtime contract checks at every handoff
+- least-privilege tools per role
 
 ## Exercises
 

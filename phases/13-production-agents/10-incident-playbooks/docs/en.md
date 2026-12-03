@@ -9,44 +9,72 @@
 
 ## Learning Objectives
 
-- Name the incident types that are specific to agents (provider failure, injection-driven exfiltration, a looping release, a slow tool) and the signal that reveals each.
-- Build detectors that compare a recent window with a baseline, at the right level: run outcomes, tool calls, or spans.
-- Write playbooks: severity, an automatic first action that's safe to take without a human, and a checklist for the person on call.
-- Generate a postmortem draft from the incident timeline.
+- Name the five incident types an agent service meets, with one detector and one first action for each.
+- Write a playbook with five fields: severity, detector and threshold, automatic first action, human checklist and exit condition.
+- Run detectors over a timeline and see each one fire on the right incident only.
+- Turn the event log into a blameless postmortem draft.
 
 ## The Problem
 
-Agent incidents don't look like web-service incidents. Error rates can be normal while the agent emails customer data to an attacker, because each send "succeeded". A release can pass every health check while a third of its runs loop for 40 steps. And one symptom (slow runs) can have three different causes, each needing a different fix.
+Your agent service is live. At 03:07 a pager goes off. The on-call engineer wakes up and asks:
 
-When something goes wrong at night, the person paged needs three things in the first five minutes: what kind of incident it is, what has already been done automatically, and what to check next. That's a playbook.
+- Is this real?
+- How bad is it?
+- What do I do first?
+
+If the answers live only in someone's head, they get invented under stress. Two people respond in two different ways. The fix is boring and effective: write the answers down *before* the incident, and let the system do the safe parts by itself.
 
 ## The Concept
 
-### Agent incident types
+### Five incidents, five signals
 
-| Incident | Signal | Level | Safe automatic action |
-|----------|--------|-------|-----------------------|
-| Provider failing | Error rate ↑ (503s) | Model calls | Fail over to the fallback provider (Lesson 6) |
-| Injection / exfiltration | External sends ↑ | Tool calls | Block the tool for external targets (Phase 12) |
-| Bad release | p95 steps ↑, cost per run ↑ | Runs | Roll back to the previous release (Lesson 7) |
-| Slow dependency | That tool's p95 latency ↑ | Spans | Enable a cache, or a fallback tool |
-| Cost runaway | Spend or stopped-run share ↑ | Runs | Kill switch (Lesson 5) |
+Agents fail in ways that ordinary services don't. Here are the five this lesson covers.
 
-**Automatic actions must be reversible and safe to take wrongly.** Switching to a fallback, blocking an outbound channel and rolling back are all safe. Deleting data, emailing customers and refunding are not: those are for humans.
+| Incident | Signal | Automatic first action |
+|----------|--------|------------------------|
+| Provider failing | Model error rate climbs | Fail over to the fallback provider |
+| Injection or exfiltration | Spike in sends to external targets | Block the tool for external targets |
+| Bad release | Runs take far more steps and cost more | Roll back to the previous release |
+| Slow dependency | One tool's latency jumps | Use a cache or a fallback tool |
+| Cost runaway | Spend per run or per tenant explodes | Kill switch (Lesson 5) |
 
-### Detect at the right level
+**One rule for automatic actions:** each must be *reversible* and *safe to take wrongly*. Failing over, blocking one tool and rolling back all qualify. If a detector fires by mistake, nobody is hurt. Deleting data or paging a customer would not qualify.
 
-The first version of this demo had a single *run latency* detector. When release r7 started looping, runs got slow, the latency detector fired, and its playbook enabled the search cache: the wrong fix for that cause. Worse, turning on the cache then hid the real slow-search incident later on. The detector now watches the *search tool's span latency*, which only the slow tool moves. Symptoms that many causes share (slow runs, high cost) are good for alerting a human, not for choosing an automatic fix.
+### Detectors compare "now" with "before"
 
-### What a playbook holds
+A detector compares the last 5 minutes with the first 15 minutes of the window. A raw number such as "20 errors" means little. "More than 3× baseline" means something.
+
+### A detector must watch the right thing
+
+The first version used a single detector, **run latency**, to decide when to turn on the search cache. It went wrong in an instructive way: when release r7 started looping, runs became slow. The detector saw slow runs and enabled the search cache. But search was never the problem.
+
+The fix was to watch the **search tool's own span latency**. A symptom that many causes share (slow runs) is a bad trigger. A signal that points at one cause (slow search) is a good one.
+
+### What a playbook contains
+
+Each playbook has the same five fields. Same shape every time means the on-call person knows where to look.
 
 | Field | Example |
 |-------|---------|
-| Severity | SEV1: possible data exfiltration |
-| Detector and threshold | More than 3× the baseline external sends in 5 minutes, and at least 3 |
+| Severity | SEV1 (customer harm or security), SEV2 (degraded), SEV3 (minor) |
+| Detector and threshold | More than 3× baseline external sends in 5 minutes, and at least 3 |
 | Automatic first action | Block email to external domains |
-| Human checklist | Page security; pull traces; preserve audit logs; notify customers if data left |
-| Exit condition | Detector clear, cause identified, follow-ups filed |
+| Human checklist | What to verify, in order |
+| Exit condition | When the incident is over |
+
+In code, a detector is a small function and a playbook is a small dict:
+
+```python
+search_latency = lambda w: p95(w.search_spans) > 3 * baseline(w.search_spans)
+
+runaway_steps = {
+    "severity": "SEV2",
+    "detector": "p95 steps per run > 3x baseline",
+    "action": "roll back to the previous release",
+    "checklist": ["compare traces of r7 and r6", "check what changed in the prompt or tools"],
+    "exit": "p95 steps back within 1.5x baseline for 10 minutes",
+}
+```
 
 ## Build It
 
@@ -55,59 +83,66 @@ cd code
 python3 main.py
 ```
 
-### Step 1: detectors against a baseline
+### Step 1: a timeline with injected incidents
 
-```python
-("search_latency", lambda c, b: f"search tool p95 {c['p95_search']:.1f}s (baseline {b['p95_search']:.1f}s)"
-    if c["p95_search"] > 3 * b["p95_search"] else None),
-```
+Why: you need ground truth to check the detectors. The demo injects four incidents at known minutes and runs the detectors over the log.
 
-Each detector compares the last 5 minutes with the first 15. A detector fires once, stays open while its condition holds, and closes when the condition clears.
+### Step 2: detectors and automatic actions
 
-### Step 2: the playbook acts
+Why: each detector fires once its threshold is crossed, and its playbook's first action runs at once.
 
-```python
-"runaway_steps": {"severity": "SEV2", "title": "Agent runs looping after a release",
-                  "auto": lambda sw: setattr(sw, "release", "r6") or "rolled back release r7 -> r6",
-                  "human": ["Diff r6 and r7 (Lesson 7)", "Add the failing trajectories to the eval suite", ...]},
-```
+### Step 3: the postmortem draft
 
-The actions flip *switches* that the simulated system reads: the provider, the email policy, the live release, the cache. That's the same shape as real feature flags.
+Why: the event log already holds the timeline. Writing a draft from it takes seconds and keeps humans working on *what to fix*, not on reconstructing the order of events.
 
 ### Output
 
-Two simulated hours, with four injected incidents:
-
 ```text
-  detector         sev   began detected clear  evidence -> automatic action
-  provider_errors  SEV2     20       20    25  error rate 11% (baseline 0%) -> switched model traffic to the fallback provider
-  external_email   SEV1     50       50    64  5 external email attempts in 5 min (baseline 0) -> blocked email to external domains (tool policy)
-  runaway_steps    SEV2     80       80    85  p95 steps 29 (baseline 7), cost/run 0.095 -> rolled back release r7 -> r6
-  search_latency   SEV3    105      105   110  search tool p95 4.7s (baseline 0.7s); run p95 21s -> enabled the read-only search result cache
+incident          sev   began  detected  cleared  what happened
+provider_errors   SEV2     20        20       25  error rate 11% -> fallback provider
+external_email    SEV1     50        50       64  5 attempts in 5 min -> blocked email to external domains
+runaway_steps     SEV2     80        80       85  p95 steps 29 vs 7, cost/run 0.095 -> rolled back r7 -> r6
+search_latency    SEV3    105       105      110  p95 4.7s vs 0.7s, run p95 21s -> enabled the read-only search cache
 ```
 
-Each incident was caught by its own detector and got its own fix. "Began" is only known because the incidents were injected. Real data is noisier, and real detection takes longer than the same-minute detection here.
+How to read it:
 
-The exfiltration detector stayed open until minute 64 even though sends were blocked at minute 50. The attack *attempts* continued until 59, and the detector counts attempts. That's deliberate: blocking the channel doesn't mean the attack stopped, and the human needs to know it's still going on.
+1. **One row per incident.** Times are minutes from the start of the run.
+2. **`provider_errors`** (SEV2). An 11% error rate triggered a switch to the fallback provider.
+3. **`external_email`** (SEV1). Five attempts to email external domains in five minutes. The tool was blocked for external targets.
+4. **`runaway_steps`** (SEV2). The p95 step count was 29 against a baseline of 7, and each run cost 0.095. The system rolled r7 back to r6.
+5. **`search_latency`** (SEV3). Search p95 was 4.7s against 0.7s. The system turned on the read-only search cache.
 
-The generated postmortem draft:
+Two notes on honesty:
+
+- **"Began" is known only because the incidents were injected.** In production you never know the true start. You only know when the detector fired.
+- **The exfiltration detector stayed open until minute 64.** The attempts continued until minute 59, so it only cleared once the 5-minute window was quiet again.
+
+The draft postmortem:
 
 ```text
-# Postmortem draft: Possible prompt-injection exfiltration (SEV1)
-
-## Timeline (minutes from start)
-- 50: problem began (known here because it was injected; in real life, from the data)
-- 50: detected by `external_email`: 5 external email attempts in 5 min (baseline 0)
-- 50: automatic action: blocked email to external domains (tool policy)
-- 64: detector back below threshold
+Timeline
+  50  external_email detected (SEV1)
+  50  automatic action: blocked email to external domains
+  50  on-call paged
+  64  external_email cleared
 
 Time to detect: 0 min. Time to first mitigation: 0 min (automatic). Detector clear after 14 min.
 
-## Follow-ups (from the playbook)
-- [ ] Page security
-- [ ] Pull traces of affected runs; find the injected content (Phase 12)
-...
+Follow-ups
+  - Page security
+  - Pull traces of affected runs; find the injected content (Phase 12)
 ```
+
+How to read it:
+
+1. **Time to detect is 0** because the detector is automatic and the demo's clock is exact. A real system has a gap, and the postmortem should show it.
+2. **Time to first mitigation is 0 (automatic).** That is the point of an automatic first action: the harm stops before a human wakes up.
+3. **The follow-ups** are for humans. The system stopped the bleeding; people work out where the injected content came from.
+
+### The test that matters
+
+One test checks that each injected incident fires **only its own detector**. Without it, a noisy detector could hide behind a real one. Four incidents should produce exactly four incident rows, each from the matching detector.
 
 ### Run the tests
 
@@ -115,42 +150,40 @@ Time to detect: 0 min. Time to first mitigation: 0 min (automatic). Detector cle
 python3 -m unittest -v
 ```
 
-One test checks that each injected incident fires *only* its own detector. That's the test that would have caught the first version.
-
 ## Use It
 
 | Concern | Here | Production |
 |---------|------|------------|
-| Metrics and windows | `stats()` over 5-minute windows | Prometheus or Datadog queries on run, tool-call and span metrics (Phase 11 traces) |
-| Detectors | Lambdas vs a baseline | Alert rules; anomaly detection on seasonal baselines |
-| Automatic actions | Switches | Feature flags, gateway routing rules, deploy rollbacks |
-| Paging and comms | Checklist | PagerDuty or Opsgenie, a status page, incident channels |
-| Postmortems | Generated draft | A blameless postmortem template, reviewed in a meeting |
+| Detection | Python functions over an in-memory log | Alert rules in your monitoring stack, using the traces and metrics from earlier lessons |
+| Paging | A line in the log | PagerDuty, Opsgenie or similar, routed by severity |
+| Automatic actions | Flags in memory | Feature flags, a gateway setting, a kill switch table (Lesson 5) |
+| Playbooks | Dicts | Runbooks in your docs, linked from each alert |
+| Postmortems | Generated draft | A blameless review, written with the people involved |
 
 ## Ship It
 
-`outputs/skill-agent-incident-playbook.md` is a skill for writing and running agent incident playbooks: detectors per incident type, safe automatic actions, the on-call checklist, and the postmortem.
+`outputs/skill-agent-incident-playbook.md` is a skill for writing an incident playbook for an agent service: the incident types, a detector and threshold for each, a safe automatic first action, a human checklist and an exit condition.
 
 ## Exercises
 
-1. **Easy.** Add a cost-runaway playbook that uses Lesson 5's stopped-run share, with the kill switch as its automatic action.
-2. **Medium.** Group correlated alerts: when `runaway_steps` is open, suppress a generic run-latency alert with "probably caused by runaway_steps", instead of paging twice.
-3. **Medium.** Add a "detector clear for 10 minutes" rule before automatic actions are reversed: switch back to the primary provider, re-enable external email after review. Which ones should never reverse automatically?
-4. **Hard.** Make the baseline seasonal: compare with the same hour last week instead of the first 15 minutes, and show a Monday-morning traffic spike that the fixed baseline misreads as an incident.
+1. **Easy.** Add a sixth incident, "tool returns bad data", with a detector, a severity and a safe first action.
+2. **Medium.** Make each detector require two consecutive windows before it fires. What does that do to false alarms, and to time to detect?
+3. **Medium.** Add a "storm" rule: if three detectors fire within two minutes, page the on-call once instead of three times.
+4. **Hard.** Replay a real day of traces through the detectors. How many alerts fire? How many were worth waking someone up?
 
 ## Key Terms
 
 | Term | What people say | What it actually means |
 |------|-----------------|------------------------|
-| Playbook | "Runbook" | Severity, detector, automatic first action and human checklist for one incident type |
-| Severity | "SEV1/2/3" | How bad it is, which sets who's paged and how fast |
-| Time to detect | "TTD" | From the start of the problem to the alert |
-| Time to mitigate | "TTM" | From the alert to the first action that limits the damage |
-| Blameless postmortem | "Incident review" | A write-up of what happened and how to prevent it, focused on systems, not people |
+| Playbook | "Runbook" | A written plan: signal, first action, checklist and exit condition for one kind of incident |
+| Severity | "SEV level" | How bad the incident is, which decides who gets woken up |
+| TTD | "Time to detect" | Time from the start of the problem to the alert |
+| TTM | "Time to mitigate" | Time from the start of the problem to the first action that reduces harm |
+| Blameless postmortem | "Incident review" | A review that asks what the system allowed, not who made a mistake |
 
 ## Further Reading
 
-- [Google SRE Book, Managing incidents](https://sre.google/sre-book/managing-incidents/)
+- [Google SRE Book, Managing Incidents](https://sre.google/sre-book/managing-incidents/)
 - [Google SRE Book, Postmortem culture](https://sre.google/sre-book/postmortem-culture/)
 - [PagerDuty, Incident response documentation](https://response.pagerduty.com/)
-- [OWASP, Top 10 for LLM applications](https://genai.owasp.org/llm-top-10/)
+- [OWASP, Top 10 for LLM Applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/)

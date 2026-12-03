@@ -16,16 +16,25 @@
 
 ## The Problem
 
-Lesson 1 ran agents on a thread pool inside the web server. That falls apart as soon as runs get long:
+Lesson 1 ran agents on a thread pool inside the web server. That works until runs get long. Then:
+
 - A deploy kills every run in progress.
 - Traffic spikes compete with running agents for the same machine.
 - A run that needs 20 minutes and three model retries has nowhere to wait between attempts.
 
-The standard answer is to put runs on a **queue** and let separate **workers** take them. But then three questions appear. What happens to a job whose worker died? What if the worker didn't die but froze for a minute, and comes back after another worker has finished the job? And which failures deserve another try?
+The standard answer is to put runs on a **queue** (a list of waiting jobs) and let separate **workers** take them. That moves the problem but doesn't remove it. Three new questions appear:
+
+1. What happens to a job whose worker died?
+2. What if the worker didn't die, but froze for a minute, and wakes up after another worker has finished the job?
+3. Which failures deserve another try?
+
+This lesson answers all three.
 
 ## The Concept
 
 ### A job's life
+
+A job moves through four states.
 
 | State | Meaning | Next |
 |-------|---------|------|
@@ -36,6 +45,8 @@ The standard answer is to put runs on a **queue** and let separate **workers** t
 
 ### The four mechanisms
 
+Each mechanism answers one of the questions above.
+
 | Mechanism | What it guarantees | Here |
 |-----------|-------------------|------|
 | Atomic lease | One worker per job at a time | `BEGIN IMMEDIATE` + `UPDATE ... WHERE id = ?` in one transaction |
@@ -43,16 +54,20 @@ The standard answer is to put runs on a **queue** and let separate **workers** t
 | Fencing token | A late worker can't overwrite the real result | A new random `lease_token` per lease; `complete()` requires a match |
 | Backoff + dead letter | Transient errors are retried, poison jobs stop | `available_at = now + base·2^(n-1)·jitter`; `dead` after `max_attempts` or a permanent error |
 
-Leases give **at-least-once** processing: a job whose worker *seemed* dead may be worked on twice. The fencing token makes sure only one result counts. Side effects inside the job still need Lesson 2's journal and idempotency keys.
+Leases give you **at-least-once** processing. A job whose worker only *seemed* dead may be worked on twice. The fencing token makes sure only one result counts.
+
+Side effects inside the job are a separate problem. They still need Lesson 2's journal and idempotency keys.
 
 ### Retryable or permanent
+
+Not every error deserves a retry.
 
 | Error | Retry? |
 |-------|--------|
 | Model API timeout, connection reset, 429, 5xx | Yes, with backoff |
 | Invalid input, a bug in the code, 400, 401 | No: straight to dead letter |
 
-Retrying a permanent error wastes three attempts, and it may repeat side effects three times. The first version of this demo did exactly that with the poison job.
+Retrying a permanent error wastes attempts. Worse, it may repeat side effects each time. The first version of this demo did exactly that with the poison job.
 
 ## Build It
 
@@ -63,6 +78,8 @@ python3 main.py
 
 ### Step 1: lease atomically
 
+The key rule: reading the job and claiming it must happen in one step. Otherwise two workers can both see the same job as free.
+
 ```python
 db.execute("BEGIN IMMEDIATE")              # take the write lock before reading
 row = db.execute("""SELECT id ... WHERE (status='queued' AND available_at <= ?)
@@ -71,7 +88,9 @@ db.execute("UPDATE jobs SET status='leased', lease_token=?, lease_until=?, attem
 db.execute("COMMIT")
 ```
 
-Reading and claiming happen in one write transaction, so two workers can't both see the same job as free. Postgres-backed queues do the same with `SELECT ... FOR UPDATE SKIP LOCKED`.
+`BEGIN IMMEDIATE` takes the write lock first, so the read and the claim can't be split. Postgres-backed queues get the same result with `SELECT ... FOR UPDATE SKIP LOCKED`.
+
+Notice the query also picks up `leased` jobs whose `lease_until` has passed. That is how a dead worker's job comes back.
 
 ### Step 2: heartbeat and fence
 
@@ -84,7 +103,11 @@ def complete(self, db, job, worker, result):
     cur = db.execute("UPDATE jobs SET status='done', result=? WHERE id=? AND lease_token=? AND status='leased'", ...)
 ```
 
+Both calls check `lease_token`. If another worker took over, the token changed, so the update matches zero rows. A heartbeat returning `False` means "you lost the job". A refused `complete` means "your result is stale".
+
 ### Step 3: fail with a decision
+
+The worker decides, at the moment of failure, whether a retry makes sense.
 
 ```python
 except Exception as e:
@@ -125,11 +148,18 @@ final: {'dead': 1, 'done': 6}
 first-attempt lease order: [7, 1, 2, 3, 4, 5, 6] (the priority-5 job jumps the line)
 ```
 
-Job 6 is the important one. Worker `w2` froze past its lease, `w3` took the job and finished it, and then `w2` woke up and tried to complete it with its old token. The database refused. Without the fencing token, the stale worker's result would have overwritten the real one.
+What each job shows:
+
+- **Job 3 (flaky).** Two timeouts, each retried with a longer delay (0.16s, then 0.26s). The third attempt works.
+- **Job 4 (poison).** A permanent error. It goes straight to the dead-letter queue after one attempt.
+- **Job 5 (crash).** The worker died. Its lease expired, `w3` took over and finished.
+- **Job 6 (stall).** The important one. Worker `w2` froze past its lease. `w3` took the job and finished it. Then `w2` woke up and tried to complete it with its old token, and the database refused. Without the fencing token, the stale worker's result would have overwritten the real one.
+- **Job 7 (priority 5).** It was leased first, ahead of jobs 1 to 6.
 
 Two bugs came out of writing this lesson:
-- **The poison job was retried three times.** Every error was treated as retryable until errors were split into retryable and permanent.
-- **The stall test was flaky.** The stalled worker sometimes came back before anyone had taken over, so nothing was fenced. The stall now waits until a takeover has actually happened, which is the situation being demonstrated.
+
+1. **The poison job was retried three times.** Every error was treated as retryable until errors were split into retryable and permanent.
+2. **The stall test was flaky.** The stalled worker sometimes came back before anyone had taken over, so nothing was fenced. The stall now waits until a takeover has actually happened, which is the situation being demonstrated.
 
 ### Run the tests
 
@@ -137,7 +167,7 @@ Two bugs came out of writing this lesson:
 python3 -m unittest -v
 ```
 
-One test has 5 threads lease 30 jobs concurrently and checks that each job was handed out exactly once.
+One test has 5 threads lease 30 jobs at the same time. It checks that each job was handed out exactly once.
 
 ## Use It
 

@@ -16,9 +16,15 @@
 
 ## The Problem
 
-On Tuesday someone tidies the refunds prompt: "Be concise" replaces "Always cite the policy clause you rely on". On Wednesday someone changes the `refund` tool to take integer cents instead of euros. On Thursday support asks why refunds stopped citing policy, and why a few in-flight runs crashed with "missing argument". Nobody can say which prompt and which tool schema a given run used, because neither had a version. The prompt lived in a Python string, and the schema in a decorator.
+Here is a normal week.
 
-Agents have more moving parts than a normal service (the model, the prompt, every tool schema, sampling settings), and any one of them can change behaviour. You need to know, for every run, exactly which combination produced it.
+1. **Tuesday.** Someone tidies the refunds prompt. "Be concise" replaces "Always cite the policy clause you rely on".
+2. **Wednesday.** Someone changes the `refund` tool to take integer cents instead of euros.
+3. **Thursday.** Support asks two questions. Why did refunds stop citing policy? Why did a few in-flight runs crash with "missing argument"?
+
+Nobody can say which prompt and which tool schema a given run used. Neither had a version. The prompt lived in a Python string, and the schema in a decorator.
+
+An agent has more moving parts than a normal service: the model, the prompt, every tool schema, the sampling settings. Any one of them can change behaviour. For every run, you need to know exactly which combination produced it.
 
 ## The Concept
 
@@ -31,7 +37,11 @@ Agents have more moving parts than a normal service (the model, the prompt, ever
 | Model | Provider's dated model id | Pinned; never "latest" in production |
 | Release | Hash of model + prompt + tool versions | `rel-e9c7c8552b`; every run records it |
 
-### Schema diffs → semver
+A **release** is the unit you deploy and roll back. It is just a manifest that pins the other three.
+
+### Schema diffs become semver
+
+Semver means major.minor.patch. The rule is simple: a bump is *major* when calls that worked before now fail. The lesson computes the bump from the schema diff, so nobody has to guess.
 
 | Change | Bump | Why |
 |--------|------|-----|
@@ -39,9 +49,11 @@ Agents have more moving parts than a normal service (the model, the prompt, ever
 | New optional parameter, enum widened, parameter became optional | minor | Old calls still work; new ones can do more |
 | Description changed | patch | Calls still validate, but the model may behave differently: still run evals |
 
-Description changes are only "patch" for the schema. For the *model*, a description is part of the prompt, and can change which tool it picks.
+Description changes are only "patch" for the schema. For the *model*, a description is part of the prompt, and it can change which tool the model picks.
 
 ### Two gates before promotion
+
+Each gate catches a problem the other can't see.
 
 | Gate | Catches |
 |------|---------|
@@ -57,6 +69,8 @@ python3 main.py
 
 ### Step 1: diff a schema
 
+Compare the old and new parameters. Every difference gets a level. The biggest level wins.
+
 ```python
 for name in op.keys() - np_.keys():
     reasons.append(("major", f"removed parameter `{name}`"))
@@ -68,6 +82,8 @@ bump = max(levels, key={"none": 0, "patch": 1, "minor": 2, "major": 3}.get)
 
 ### Step 2: releases are manifests
 
+A release id is a hash of the manifest. Same contents give the same id. Notes don't count.
+
 ```python
 manifest = {"model": "model-x-2026-06", "prompt": "p-714f6d4137", "tools": {"refund": "1.1.0"}}
 rid = "rel-" + digest(manifest)          # same contents, same id; notes don't count
@@ -75,7 +91,12 @@ rid = "rel-" + digest(manifest)          # same contents, same id; notes don't c
 
 ### Step 3: gate, promote, roll back
 
-The demo's eval suite uses a stand-in model that follows the prompt literally: it cites a clause only if told to, and promises delivery dates unless told not to. That keeps prompt edits deterministic for the demo. Your real gate runs your real eval suite against the real model (Phase 11, Phase 15).
+The demo's eval suite uses a stand-in model that follows the prompt literally:
+
+- It cites a clause only if told to.
+- It promises delivery dates unless told not to.
+
+That keeps prompt edits deterministic for the demo. Your real gate runs your real eval suite against the real model (Phase 11, Phase 15).
 
 ### Output
 
@@ -104,12 +125,20 @@ live now: rel-e9c7c8552b  manifest: {"model": "model-x-2026-06", "prompt": "p-71
 rollback -> live: rel-228266b7f9
 ```
 
-Each gate caught a problem the other couldn't see:
+How to read it:
+
+1. **The three tool changes** get 1.0.1, 1.1.0 and 2.0.0. Each is computed from the diff, with the reasons listed.
+2. **`rel-e9c7c8552b`** passes both gates, so it is promoted.
+3. **`rel-ce4cf34d6f`** is blocked by replay (0 of 3 calls valid).
+4. **`rel-5d72cbae83`** is blocked by the evals (33%).
+5. **Rollback** moves the pointer back to `rel-228266b7f9`. Nothing is rebuilt.
+
+Each gate caught what the other couldn't:
 
 - **The 2.0.0 tool passed every eval,** because the eval tasks never call `refund` with the old arguments. Replay caught it: none of yesterday's three real calls would validate.
 - **The "be concise" prompt passed replay,** because the schemas didn't change. The evals caught it: no more clause citations, and a promised delivery date.
 
-A first run of this demo scored the *original* prompt at 67%. The stand-in model checked for "never promise" case-sensitively, but the prompt says "Never promise". That's a reminder to sanity-check your evals against a known-good baseline before trusting them as a gate.
+A first run of this demo scored the *original* prompt at 67%. The stand-in model checked for "never promise" case-sensitively, but the prompt says "Never promise". It is a good reminder: check your evals against a known-good baseline before you trust them as a gate.
 
 ### Run the tests
 
@@ -127,7 +156,7 @@ python3 -m unittest -v
 | Replay | Recorded calls | Sampled production traces (Phase 11 · Replay and regression) |
 | Rollback | Pointer | Flip the flag or redeploy the previous manifest; in-flight runs keep their pinned release |
 
-**In-flight runs keep their release.** A durable run (Lesson 2) that started on `rel-228266b7f9` must finish on it, or be migrated deliberately. Otherwise replay meets a different schema halfway through.
+**In-flight runs keep their release.** A durable run (Lesson 2) that started on `rel-228266b7f9` must finish on it, or be migrated on purpose. Otherwise replay meets a different schema halfway through.
 
 ## Ship It
 

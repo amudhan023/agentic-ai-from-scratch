@@ -9,50 +9,72 @@
 
 ## Learning Objectives
 
-- Build a `task` tool that runs a fresh agent on a sub-problem and returns only its final answer.
-- Define subagent profiles: a description the parent reads, a system prompt, a toolset (read-only by default), a step limit, and optionally a different model.
-- Enforce the limits: a depth limit, a token budget shared with the parent, the same permission hooks, and an honest `read_only` flag on `task` itself.
-- Measure what delegation changes: the parent's context per call, and the total tokens.
+- Build a `task` tool that runs a fresh agent and returns only its final answer.
+- Define profiles: a description the parent reads, a system prompt, a read-only-by-default toolset, a step limit, and an optional model.
+- Enforce limits: a depth limit, a shared token budget, the same permission hooks, and an honest `read_only` flag on `task`.
+- Measure what delegation changes: the parent's context per call, and the total tokens spent.
 
 ## The Problem
 
-"Which functions in `inventory/` modify their arguments?" To answer, an agent lists the folder and reads four files. Every one of those reads stays in the main agent's context and is re-sent on every later call, long after it stopped being useful. By the time the agent gets back to the actual job (fixing something), a third of its context is files it has finished with.
+Say you ask your agent: "Which functions in `inventory/` modify their arguments?"
 
-Phase 8 showed the orchestrator–worker pattern for this. A harness needs a narrower version that's safe to hand to a model: one tool, a fixed set of worker types, limits the model can't negotiate, and a result that's just the answer.
+Here is what happens without delegation:
+
+1. The agent lists the folder.
+2. It reads four files.
+3. Those files stay in context, and get re-sent on every later call.
+4. By the time it starts the real job, a third of its context is finished files.
+
+Phase 8 showed the orchestrator–worker pattern. A harness needs a narrower version of it:
+
+- **One tool** (`task`), not a free-form multi-agent framework.
+- **A fixed set of worker types**, not whatever the model invents.
+- **Limits the model can't negotiate.**
+- **A result that is just the answer**, not the child's whole history.
 
 ## The Concept
 
-### What the child gets, and what comes back
+### Parent and child
 
-| | Parent | Child (subagent) |
-|-|--------|------------------|
-| Context | Its whole history | System prompt + the `prompt` argument. Nothing else |
-| Tools | All | The profile's toolset; never `task` itself |
-| Model | The configured one | The profile's (e.g. a cheaper one), or the parent's |
-| Steps | `max_steps` | The profile's own, smaller limit |
-| Budget | Shared | Shared: the child spends the same budget |
-| Hooks | All | Whatever `child_hooks(profile)` returns; 15.08 passes the tracer, a context manager and the same permissions |
-| Result | — | `[explorer subagent: final_answer after 6 step(s), ~3,546 tokens]` + the answer |
+| | Parent | Child |
+|-|--------|-------|
+| Context | Its whole history | The system prompt plus the `prompt` argument. Nothing else. |
+| Tools | All of them | The profile's toolset, and never `task` |
+| Model | The configured one | The configured one, or the profile's (for example a cheaper one) |
+| Steps | `max_steps` | `max_steps`, or the profile's smaller limit |
+| Budget | Shared | Shared |
+| Hooks | All of them | Whatever `child_hooks(profile)` returns. In 15.08 that is the tracer, a context manager and the same permissions. |
+| Result | | `[explorer subagent: final_answer after 6 step(s), ~3,546 tokens]` followed by the answer |
 
-Because the child sees only the prompt, the prompt has to be a complete brief. The `task` tool's description says so, and the child's system prompt says the parent will see only its final answer.
+The child sees only the prompt. So the prompt has to be a **complete brief**. Two things help:
+
+- The `task` tool's description says so.
+- The child's system prompt says the parent sees only its final answer.
 
 ### Profiles
 
+A profile is a worker type. This is the built-in explorer:
+
 ```python
-Profile("explorer", "Searches and reads the workspace to answer a focused question. Read-only. ...",
+Profile("explorer",
+        "Searches and reads the workspace to answer a focused question. Read-only. ...",
         "You are an explorer subagent. ... Report concrete facts with file:line references, in under 120 words.")
 ```
 
-The description is part of the `task` tool's description, so the parent model reads it when deciding whether to delegate. `tools=None` means every read-only tool. The `task` tool is marked read-only only if *every* profile's toolset is read-only. Plan mode (15.06) trusts that flag, so it has to be honest.
+Three details matter:
+
+1. **The description becomes part of the `task` tool's description.** That is how the parent model knows when to use it.
+2. **`tools=None` means every read-only tool.** You name tools only when you want fewer, or when you want one with side effects.
+3. **`task` is read-only only if every profile's toolset is read-only.** Plan mode (15.06) trusts that flag, so it has to be honest.
 
 ### Limits
 
-| Limit | How |
-|-------|-----|
-| No recursion | `task` is removed from every child toolset, and the `Delegator` hook blocks `task` at depth ≥ `max_depth` |
-| No escaping the budget | One `Budget` object shared by parent and children |
-| No escaping permissions | Pass the parent's `Permissions` instance in `child_hooks` (15.08's `app.build` does) |
-| A failed child | Comes back as an error result with its stop reason and partial answer, not as a crash |
+| Limit | How it works |
+|-------|--------------|
+| No recursion | `task` is removed from child toolsets. The `Delegator` hook also blocks `task` at depth ≥ `max_depth`. |
+| Shared budget | One `Budget` object. The child's tokens count against the parent's cap. |
+| No escaping permissions | Pass the parent's `Permissions` in `child_hooks`. 15.08's `app.build` does this. |
+| A failed child | It comes back as an error result with its stop reason and its partial answer. |
 
 ## Build It
 
@@ -61,9 +83,9 @@ cd code
 python3 main.py
 ```
 
-### Step 1: the tool and the hook
+### Step 1: the Delegator is the tool and the hook
 
-`Delegator` is both: `tool()` returns the `task` tool, and as a hook its `before_tool` records which run is calling. That way the child knows its depth and its parent's run id, which the tracer uses to nest runs in 15.07.
+Why: the child needs to know its depth and its parent's run id. The run id is how 15.07's tracer nests child spans under the parent. So the `Delegator` is also a `before_tool` hook, which records who is calling.
 
 ```python
 def run(self, args):
@@ -77,9 +99,18 @@ def run(self, args):
     return ToolResult(f"{head}\n{r.answer}", error=not r.ok)
 ```
 
-The child's tokens go into `parent.meta["subagent_tokens"]`, so reports can show the full cost.
+How it works:
+
+1. Look up the profile by the `agent` argument.
+2. Build a new `Agent` with the profile's tools, prompt, limits and model.
+3. Run it on the `prompt` argument, one level deeper than the parent.
+4. Return one header line plus the final answer. The child's history is dropped.
+
+The child's tokens are also added to `parent.meta["subagent_tokens"]`, so the total includes them.
 
 ### Step 2: the toolset
+
+Why: a child must never get `task` (no recursion), and must get only what its profile allows.
 
 ```python
 def toolset(self, profile):
@@ -90,9 +121,9 @@ def toolset(self, profile):
     return self.registry.subset(keep)
 ```
 
-### Output
+The child gets a **subset of the registry**, not the whole registry. A tool that isn't in it is an "unknown tool" to the child, which is the same error as any other typo.
 
-The same question answered alone and by delegating, with the same file reads in both:
+### Output
 
 ```text
   alone       main agent's context per call: [36, 82, 262, 615, 920, 1226, 1285]
@@ -100,14 +131,20 @@ The same question answered alone and by delegating, with the same file reads in 
   delegating  main agent's context per call: [36, 161, 219]
               last call 219 tokens · total spent ~4,081 tokens (incl. subagents) · final_answer
 
-  the task result the main agent got back:
-    [explorer subagent: final_answer after 6 step(s), ~3,546 tokens]
-    inventory/orders.py:6 add_line() appends to order['lines'] and returns the same dict, so it modifies its argument. ...
+the task result the main agent got back:
+  [explorer subagent: final_answer after 6 step(s), ~3,546 tokens]
+  inventory/orders.py:6 add_line() appends to order['lines'] and returns the same dict, so it modifies its argument. ...
 ```
 
-The main agent's last call shrank from 1,285 to 219 tokens. Total tokens also went down here, but only slightly, and that isn't guaranteed. The child re-sends *its own* growing context, and a subagent that does little work costs more than doing it inline. Delegation reliably buys a clean parent context. Whether it saves money depends on how much the parent does afterwards (exercise 4).
+How to read it:
 
-The limits:
+1. **Alone, the context only grows.** Seven calls, ending at 1,285 tokens.
+2. **Delegating, it stays small.** Three calls, ending at 219 tokens.
+3. **The total drops only a little**, from ~4,554 to ~4,081. That isn't guaranteed. The child re-sends its own growing context too, and a subagent that does little work costs *more* than doing it inline.
+4. **What delegation reliably buys is a clean parent context.** How much it saves in tokens depends on how much the parent does afterwards (exercise 4).
+5. **The result is short.** One header line plus a few sentences with `file:line` references.
+
+Now the limits:
 
 ```text
   explorer's tools: list_files, read_file, search
@@ -118,7 +155,11 @@ The limits:
   shared budget of 1,500 tokens: [explorer subagent: budget after 4 step(s), ~1,805 tokens]
 ```
 
-The explorer asked for `edit_file` and `task`. Neither is in its registry, so both came back as "unknown tool" observations. The budget run went past 1,500 because the budget is checked between model calls, not inside one. It stopped at the first check after the limit.
+How to read it:
+
+1. **The explorer has three tools**, all read-only.
+2. **It asked for `edit_file` and `task`.** Neither is in its registry, so both came back as "unknown tool" observations. It then answered honestly.
+3. **The budget run went past 1,500 tokens** (it ended at ~1,805). The budget is checked *between* model calls, not inside one. A single call can overshoot. It stops the run at the next check.
 
 ### Run the tests
 
@@ -130,35 +171,35 @@ python3 -m unittest -v
 
 | Concern | Here | Elsewhere |
 |---------|------|-----------|
-| Delegation tool | `task(agent, prompt)` | Claude Code's Task tool and custom subagents; OpenAI Agents SDK agents-as-tools |
-| Profiles | `Profile(name, description, system, tools, max_steps, llm)` | Claude Code subagent files (name, description, tools, model) |
-| Handoff vs delegation | Delegation: the parent keeps control | Agents SDK handoffs transfer control instead |
-| Parallel workers | One at a time | Phase 8 · Parallel fan-out, fan-in |
+| The tool | `task(agent, prompt)` | Claude Code's Task tool and custom subagents; OpenAI Agents SDK agents-as-tools |
+| Worker types | `Profile(name, description, system, tools, max_steps, llm)` | Claude Code subagent files |
+| Who has control | The parent keeps control | Agents SDK handoffs *transfer* control instead |
+| Parallel workers | One at a time here | Phase 8 · Parallel fan-out, fan-in |
 
 ## Ship It
 
-`outputs/skill-subagent-design.md` is a skill for designing subagent profiles: when to delegate at all, what each profile's description and tools should be, how to write the brief, and how to bound cost.
+`outputs/skill-subagent-design.md` is a skill for designing delegation: when to delegate, how to write profile descriptions and pick tools, how to write the brief, and how to bound cost.
 
 ## Exercises
 
-1. **Easy.** Add a `tester` profile that can run `bash` but nothing else. What does that do to `task.read_only`, and so to plan mode?
-2. **Medium.** Run several `task` calls from one reply in parallel threads, with a cap of three at once. What happens to the shared budget, and to the order of trace events?
-3. **Medium.** Give the explorer a cheaper model through `Profile.llm`. Measure answer quality against cost on five questions about this repo.
-4. **Hard.** Write the break-even: with a parent that makes P more calls after delegating, and a child that reads F tokens of files over S steps, when does delegation reduce total tokens? Check the formula against the numbers above.
+1. **Easy.** Add a `tester` profile that can run `bash` only. What does that do to `task.read_only`, and to plan mode?
+2. **Medium.** Run several `task` calls from one model reply in parallel threads, capped at three. What happens to the shared budget and to the trace order?
+3. **Medium.** Give the explorer a cheaper model with `Profile.llm`. Measure quality against cost on five questions about this repo.
+4. **Hard.** Write the break-even formula. The parent makes P more calls after delegating, and the child reads F tokens over S steps. Check it against the numbers above.
 
 ## Key Terms
 
 | Term | What people say | What it actually means |
 |------|-----------------|------------------------|
-| Subagent | "Child agent" | An agent run started by a tool call, with its own context, returning only its answer |
+| Subagent | "Child agent" | An agent run started by a tool call, with its own context, that returns only its answer |
 | Profile | "Agent type" | A subagent's description, prompt, tools, limits and model |
-| Brief | "The prompt" | The complete instructions a subagent gets; it sees nothing else |
+| Brief | "The prompt" | The complete instructions a subagent gets. It sees nothing else. |
 | Context isolation | "Fresh context" | The child's reads never enter the parent's history |
-| Depth limit | "No recursion" | How many levels of subagents may exist; 1 here |
+| Depth limit | "No recursion" | How many levels of subagents may exist. It is 1 here. |
 
 ## Further Reading
 
 - [Anthropic, How we built our multi-agent research system](https://www.anthropic.com/engineering/built-multi-agent-research-system)
 - [Claude Code, Subagents](https://docs.anthropic.com/en/docs/claude-code/sub-agents)
-- [OpenAI Agents SDK, Agents as tools and handoffs](https://openai.github.io/openai-agents-python/multi_agent/)
+- [OpenAI Agents SDK, Multi-agent orchestration](https://openai.github.io/openai-agents-python/multi_agent/)
 - [Cognition, Don't build multi-agents](https://cognition.ai/blog/dont-build-multi-agents)

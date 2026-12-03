@@ -16,9 +16,15 @@
 
 ## The Problem
 
-A user reports "the agent said it couldn't find the price". Your logs have a line per model call and a line per tool call, from three processes, interleaved with other users' requests. Which tool call belonged to that conversation? Did the price service fail, or did the agent pass it a bad argument? How many tokens did the whole run cost?
+A user reports: "the agent said it couldn't find the price". Your logs have a line per model call and a line per tool call. They come from three processes and are mixed in with other users' requests.
 
-Logs answer "what happened at this moment". Traces answer "what happened in this request", with parent-child structure, timings, and the same ID across every service the request touched.
+You want answers to three questions:
+
+1. Which tool call belonged to that conversation?
+2. Did the price service fail, or did the agent pass it a bad argument?
+3. How many tokens did the whole run cost?
+
+Logs tell you what happened at one moment. Traces tell you what happened in one request. They add parent-child structure, timings, and the same ID across every service the request touched.
 
 ## The Concept
 
@@ -40,9 +46,10 @@ Logs answer "what happened at this moment". Traces answer "what happened in this
 | Model call | `chat {model}` | `gen_ai.operation.name=chat`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons` |
 | Tool call | `execute_tool {tool}` | `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.call.id` |
 
-The GenAI conventions are still marked as in development, so names can change between versions. Pin the version you follow.
+Two cautions:
 
-**Content is opt-in.** Prompts and completions can contain personal data. The conventions treat capturing them as optional, and so does this lesson (`TRACE_CAPTURE_CONTENT=1`).
+- **The conventions can change.** The GenAI conventions are still marked as in development, so names can change between versions. Pin the version you follow.
+- **Content is opt-in.** Prompts and completions can contain personal data. The conventions treat capturing them as optional, and so does this lesson (`TRACE_CAPTURE_CONTENT=1`).
 
 ## Build It
 
@@ -75,11 +82,13 @@ def start_as_current_span(self, name, kind="INTERNAL", parent=None, **attributes
         _current.reset(token)
 ```
 
-`contextvars` follows the call stack, and it also works across `asyncio` tasks, which is why OpenTelemetry's Python SDK uses it.
+`contextvars` follows the call stack. It also works across `asyncio` tasks, which is why OpenTelemetry's Python SDK uses it.
 
 ### Step 2: instrument the agent
 
-`traced_llm` wraps the model function in a `chat {model}` CLIENT span and records token usage. `run_agent` opens `invoke_agent shopper` and an `execute_tool {name}` span per tool call. A tool exception is recorded on the tool span and returned to the model as an observation (Phase 2): the trace shows the error, and the agent keeps going.
+- `traced_llm` wraps the model function in a `chat {model}` CLIENT span and records token usage.
+- `run_agent` opens `invoke_agent shopper`, and an `execute_tool {name}` span for each tool call.
+- A tool exception is recorded on the tool span and returned to the model as an observation (Phase 2). The trace shows the error, and the agent keeps going.
 
 ### Step 3: cross a process boundary
 
@@ -90,7 +99,7 @@ with REMOTE.start_as_current_span(f"GET /price/{item}", kind="SERVER",
                                   parent=parse_traceparent(traceparent)): ...   # the service side
 ```
 
-The price service is a separate `Tracer` standing in for another process. It continues the trace from the header, so its spans join the agent's tree. Over HTTP, including MCP's Streamable HTTP transport and A2A's HTTP calls, it travels as an ordinary HTTP header.
+The price service is a separate `Tracer` standing in for another process. It continues the trace from the header, so its spans join the agent's tree. Over HTTP, including MCP's Streamable HTTP transport and A2A's HTTP calls, the context travels as an ordinary HTTP header.
 
 ### Step 4: run it
 
@@ -112,11 +121,18 @@ tokens: 1168 in / 78 out · spans with errors: ['execute_tool price', 'GET /pric
 OTLP-shaped JSON: 9,646 bytes written
 ```
 
-The user's question is answered in one glance. The agent asked for `pens` (plural), the price service had no such item, and the agent retried with `pen` on its next turn. The whole run used 1,168 input tokens. (The model is scripted; token counts are the script's.)
+The user's question is answered in one glance:
+
+1. The agent asked for `pens` (plural).
+2. The price service had no such item.
+3. The agent retried with `pen` on its next turn.
+4. The whole run used 1,168 input tokens.
+
+The model is scripted, so the token counts come from the script.
 
 ### Step 5: the real SDK
 
-`with_otel.py` reuses `run_agent` and `traced_llm` unchanged through a 30-line adapter over `opentelemetry-sdk` 1.45.2, with an in-memory exporter and the official `TraceContextTextMapPropagator` on the service side:
+`with_otel.py` reuses `run_agent` and `traced_llm` unchanged. It adds a 30-line adapter over `opentelemetry-sdk` 1.45.2, with an in-memory exporter and the official `TraceContextTextMapPropagator` on the service side:
 
 ```text
 10 spans, trace ids: ['938d60a7a62aa9a2ed5fe5e1706e1e9a']
@@ -129,7 +145,9 @@ invoke_agent shopper                 INTERNAL status=UNSET
   ...
 ```
 
-Same tree, one trace ID across both "services". The real SDK set `ERROR` on the server span by itself: `start_as_current_span` records exceptions and sets the status by default. Swap the in-memory exporter for an OTLP exporter and these spans go to Jaeger, Grafana Tempo, Honeycomb, Langfuse, Phoenix or any OTLP backend.
+You get the same tree, with one trace ID across both "services". The real SDK set `ERROR` on the server span by itself, because `start_as_current_span` records exceptions and sets the status by default.
+
+To ship the spans, swap the in-memory exporter for an OTLP exporter. They then go to Jaeger, Grafana Tempo, Honeycomb, Langfuse, Phoenix or any OTLP backend.
 
 ### Run the tests
 
@@ -150,7 +168,13 @@ Instrument once with OpenTelemetry and you can change backends without touching 
 
 ## Ship It
 
-`outputs/skill-agent-tracing.md` is a skill for adding tracing to an agent: span names and GenAI attributes for agent, model and tool spans, error status, `traceparent` propagation to tools and services, a content-capture policy, and an exporter choice.
+`outputs/skill-agent-tracing.md` is a skill for adding tracing to an agent. It covers:
+
+- span names and GenAI attributes for agent, model and tool spans
+- error status
+- `traceparent` propagation to tools and services
+- a content-capture policy
+- an exporter choice
 
 ## Exercises
 

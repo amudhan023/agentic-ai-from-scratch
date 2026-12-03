@@ -16,15 +16,24 @@
 
 ## The Problem
 
-Background agents run while you do something else: a refactor that takes an hour, a nightly dependency update, a report every Monday. Two failure modes are common:
-- **Too quiet.** The agent has been waiting since 9:20 for an approval nobody saw, and the task that was due today isn't done.
-- **Too loud.** A push for every progress update, every completed run and every retry. Within a week people mute it, and then they miss the approval.
+Background agents run while you do something else. Examples: a refactor that takes an hour, a nightly dependency update, a report every Monday.
 
-The same applies to machines. When your agent tells another system "refund approved" by webhook, that system needs to know the message really came from you, wasn't changed, and isn't a replay of yesterday's.
+Two failure modes are common:
+
+- **Too quiet.** The agent has been waiting since 9:20 for an approval nobody saw, and the task that was due today isn't done.
+- **Too loud.** A push for every progress update, every completed run and every retry. Within a week people mute it. Then they miss the approval.
+
+The same applies to machines. Say your agent tells another system "refund approved" by webhook. That system needs to know three things:
+
+1. The message really came from you.
+2. It wasn't changed on the way.
+3. It isn't a replay of yesterday's message.
 
 ## The Concept
 
 ### Which states notify
+
+Each run state gets a default. The reason matters more than the rule.
 
 | State | Default | Why |
 |-------|---------|-----|
@@ -33,14 +42,18 @@ The same applies to machines. When your agent tells another system "refund appro
 | failed | Push now; in quiet hours, defer to the morning | Someone should look, but rarely at midnight |
 | done | Digest, sent after 15 minutes without new completions | Good news can wait and be grouped |
 
-Deduplicate on (run, state): retries and at-least-once delivery from queues (Phase 13) will produce repeats.
+Deduplicate on (run, state). Retries and at-least-once delivery from queues (Phase 13) will produce repeats.
 
 ### Signed webhooks
+
+The sender signs every request. The receiver checks it.
 
 ```text
 signature = "v1=" + HMAC_SHA256(secret, f"{timestamp}." + body)
 headers:   X-Event-Id, X-Timestamp, X-Signature
 ```
+
+The receiver runs five checks:
 
 | Receiver check | Stops |
 |----------------|-------|
@@ -59,6 +72,8 @@ python3 main.py
 
 ### Step 1: the policy
 
+Why: one function decides, for every event, whether to push, hold, group or drop it. Here is the `needs_input` branch:
+
 ```python
 if state == "needs_input":
     if in_quiet(m) and not deadline_today:
@@ -67,9 +82,14 @@ if state == "needs_input":
     self.sent.append((m, "push", ...))
 ```
 
-`tick(m)` releases deferred notifications in the morning, and sends the digest once completions have stopped for 15 minutes.
+`tick(m)` does two timed jobs:
+
+1. It releases deferred notifications in the morning.
+2. It sends the digest once completions have stopped for 15 minutes.
 
 ### Step 2: sign and deliver
+
+Why: the signature proves who sent the request. The retry loop survives a receiver that is briefly down.
 
 ```python
 sig = "v1=" + hmac.new(SECRET, f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
@@ -81,9 +101,13 @@ for attempt in range(1, max_attempts + 1):
         time.sleep(base * 2 ** (attempt - 1))
 ```
 
-Signing the timestamp with the body means an attacker can't take an old signature and attach a fresh timestamp.
+Signing the timestamp together with the body means an attacker can't take an old signature and attach a fresh timestamp.
+
+The backoff doubles each time: `base`, then `2 × base`, then `4 × base`. That gives a struggling receiver room to recover.
 
 ### Output
+
+Part 1 is the policy. Each line is an event and what the policy did with it.
 
 ```text
   09:02  R1 progress    -> in app only
@@ -105,7 +129,11 @@ Signing the timestamp with the body means an attacker can't take an old signatur
   08:00  [push] R7 needs your input: review the draft blog post (held overnight)
 
   9 events -> 6 notifications
+```
 
+Part 2 sends a signed webhook to another system, then attacks it.
+
+```text
 PART 2: a signed webhook to another system
 
   delivery: HTTP 204 after 3 attempts
@@ -122,9 +150,23 @@ PART 2: a signed webhook to another system
     400 rejected: timestamp outside tolerance (possible replay)
 ```
 
-Only one push happened at night: the vendor payment with a deadline. That's the one case where waking someone is right.
+How to read Part 1:
 
-The first version answered the duplicate with `400`. That's wrong: if the first `204` had been lost in transit, the sender would have treated the retry's `400` as a failure. A duplicate is a success that already happened, so it gets a `200`.
+1. **Nine events became six notifications.**
+2. **The progress event stayed in the app.** R1's progress at 09:02 never pushed.
+3. **The two "done" events became one digest** at 09:29, 15 minutes after the last completion. The duplicate R2 event was dropped.
+4. **R3 and R4 pushed at once.** Daytime, someone is needed.
+5. **R5 and R7 waited until 08:00.** They arrived in quiet hours with no deadline.
+6. **Only one push happened at night: R6, the vendor payment with a deadline.** That's the one case where waking someone is right.
+
+How to read Part 2:
+
+1. **The receiver was down twice (503, 503).** The sender retried and got `204` on attempt 3.
+2. **Sending the same event id again got `200`.** The receiver acknowledged it and did not process it twice.
+3. **The tampered body got `400`:** the signature no longer matched.
+4. **The replay an hour later got `400`:** the timestamp was outside the ±5 minute window.
+
+One bug is worth knowing about. The first version answered the duplicate with `400`. That's wrong. If the first `204` had been lost in transit, the sender would have treated the retry's `400` as a failure. A duplicate is a success that already happened, so it gets a `200`.
 
 ### Run the tests
 

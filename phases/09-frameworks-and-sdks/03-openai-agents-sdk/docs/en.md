@@ -16,9 +16,15 @@
 
 ## The Problem
 
-A support bot starts as one agent with ten tools and a 2,000-word system prompt covering billing, shipping, returns and "please don't do homework". It gets worse at everything as the prompt grows. You split it into a triage agent and specialists, and now you need a way to pass the conversation between them, a way to reject off-topic requests cheaply, and a final answer your backend can parse instead of free text.
+A support bot starts as one agent with ten tools and a 2,000-word system prompt. The prompt covers billing, shipping, returns and "please don't do homework". As the prompt grows, the bot gets worse at everything.
 
-The Agents SDK packages exactly those needs. It is small enough to rebuild, which is the best way to understand its defaults before they surprise you in production.
+So you split it into a triage agent and specialists. Now you need three things:
+
+1. A way to pass the conversation between agents.
+2. A cheap way to reject off-topic requests.
+3. A final answer your backend can parse, instead of free text.
+
+The Agents SDK packages exactly those needs. It is small enough to rebuild, and rebuilding is the best way to learn its defaults before they surprise you in production.
 
 ## The Concept
 
@@ -31,7 +37,13 @@ The Agents SDK packages exactly those needs. It is small enough to rebuild, whic
 | Input guardrail | A check on the user input that can trip a wire and abort the run | `homework_guardrail` |
 | `output_type` | A schema the final message must parse into | `Resolution` |
 
-**Handoffs vs agents-as-tools.** With a handoff, the specialist takes over the conversation and produces the final answer. With an agent used as a tool, the caller stays in charge and gets the specialist's answer back as a tool result. Use handoffs for routing ("you're talking to billing now"), agents-as-tools for orchestration (Phase 8 · Orchestrator–worker).
+**Handoffs vs agents-as-tools.** The difference is who stays in charge.
+
+| | Handoff | Agent as a tool |
+|---|---------|-----------------|
+| Who produces the final answer | The specialist | The caller |
+| What the caller gets back | Nothing; control moves | The specialist's answer, as a tool result |
+| Use it for | Routing ("you're talking to billing now") | Orchestration (Phase 8 · Orchestrator–worker) |
 
 **Run trace for the demo:**
 
@@ -59,7 +71,7 @@ def function_tool(fn):
     return FunctionTool(fn.__name__, (fn.__doc__ or "").strip(), {...}, fn)
 ```
 
-Parameters with defaults become optional. The real SDK does the same through Pydantic and also reads per-argument descriptions from the docstring.
+Parameters with defaults become optional. The real SDK does the same through Pydantic, and it also reads per-argument descriptions from the docstring.
 
 ### Step 2: handoffs are tools
 
@@ -70,7 +82,7 @@ for target in agent.handoffs:
         "description": f"Hand off to {target.name}. {target.handoff_description}", ...}})
 ```
 
-In the loop, a call to that tool doesn't run a function. It sets `current = target`, and the next turn uses the new agent's instructions and tools with the same message history.
+In the loop, a call to that tool doesn't run a function. It sets `current = target`. The next turn uses the new agent's instructions and tools, with the same message history.
 
 ### Step 3: guardrails, then the loop
 
@@ -81,7 +93,13 @@ for guard in agent.input_guardrails:
         raise InputGuardrailTripwireTriggered(guard.__name__, result.info)
 ```
 
-Our version checks before any model call. **The real SDK's default is different:** input guardrails have `run_in_parallel=True`, so the first agent's model call starts at the same time. That saves latency when the input is fine, but a tripped guardrail may still have cost you a model call. Set `run_in_parallel=False` when the check must happen first.
+Our version checks before any model call.
+
+**The real SDK's default is different.** Input guardrails have `run_in_parallel=True`, so the first agent's model call starts at the same time.
+
+- When the input is fine, this saves latency.
+- When a guardrail trips, you may still have paid for a model call.
+- Set `run_in_parallel=False` when the check must happen first.
 
 ### Step 4: typed output
 
@@ -91,7 +109,7 @@ def parse_output(agent, text):
     return agent.output_type(**{f.name: data[f.name] for f in dataclasses.fields(agent.output_type)})
 ```
 
-Bad JSON becomes a `ModelBehaviorError`, the SDK's name for "the model broke the contract".
+Bad JSON becomes a `ModelBehaviorError`. That is the SDK's name for "the model broke the contract".
 
 ### Step 5: run it
 
@@ -109,7 +127,9 @@ guardrail check:
 
 ### Step 6: the real SDK, offline
 
-`with_openai_agents.py` builds the same two agents on `openai-agents` 0.25.0. Each agent gets the SDK's own test double, `agents.testing.ScriptedModel`, so no API key or network is needed. Output from that run:
+`with_openai_agents.py` builds the same two agents on `openai-agents` 0.25.0. Each agent gets the SDK's own test double, `agents.testing.ScriptedModel`. No API key or network is needed.
+
+Output from that run:
 
 ```text
 handoff_call_item      Triage agent
@@ -124,9 +144,9 @@ final_output: Resolution(action='refund_duplicate', amount=19.99, message="You w
 blocked: InputGuardrailTripwireTriggered: {'matched': ['essay']}
 ```
 
-Two things we hit while porting, both worth knowing:
+Two things we hit while porting. Both are worth knowing:
 
-1. **Dataclass output types get wrapped.** With `output_type` set to a `@dataclass`, the SDK expected `{"response": {...}}` and rejected our plain JSON with `ModelBehaviorError: Invalid JSON when parsing model output`. A Pydantic `BaseModel` is used as the schema directly, so we switched to that.
+1. **Dataclass output types get wrapped.** With `output_type` set to a `@dataclass`, the SDK expected `{"response": {...}}`. It rejected our plain JSON with `ModelBehaviorError: Invalid JSON when parsing model output`. A Pydantic `BaseModel` is used as the schema directly, so we switched to that.
 2. **Tracing is on by default** and exports to OpenAI. Offline, call `set_tracing_disabled(True)` or configure your own trace processor.
 
 ### Run the tests
@@ -135,7 +155,15 @@ Two things we hit while porting, both worth knowing:
 python3 -m unittest -v
 ```
 
-The tests cover schema generation, handoffs appearing as tools, the specialist seeing the full history, a guardrail that blocks before the model is called, bad structured output, `max_turns`, and tool errors becoming observations.
+The tests cover:
+
+- schema generation
+- handoffs appearing as tools
+- the specialist seeing the full history
+- a guardrail that blocks before the model is called
+- bad structured output
+- `max_turns`
+- tool errors becoming observations
 
 ## Use It
 
@@ -149,11 +177,18 @@ The tests cover schema generation, handoffs appearing as tools, the specialist s
 | Bound cost | `Runner.run(..., max_turns=N)` (default 10, raises `MaxTurnsExceeded`) |
 | Conversation memory across runs | sessions, e.g. `SQLiteSession` |
 | Test without a model | `agents.testing.ScriptedModel` |
-| Non-OpenAI models | the SDK's model provider interface, or an OpenAI-compatible endpoint |
+| Non-OpenAI models | The SDK's model provider interface, or an OpenAI-compatible endpoint |
 
 ## Ship It
 
-`outputs/skill-openai-agents-sdk.md` is a skill for designing an Agents SDK app: list agents with their tools and handoffs, decide handoff vs agent-as-tool for each edge, choose blocking or parallel guardrails, define output types as `BaseModel`s, set `max_turns`, and write a `ScriptedModel` test for each route.
+`outputs/skill-openai-agents-sdk.md` is a skill for designing an Agents SDK app. It walks you through:
+
+1. Listing the agents, with their tools and handoffs.
+2. Deciding handoff vs agent-as-tool for each edge.
+3. Choosing blocking or parallel guardrails.
+4. Defining output types as `BaseModel`s.
+5. Setting `max_turns`.
+6. Writing a `ScriptedModel` test for each route.
 
 ## Exercises
 

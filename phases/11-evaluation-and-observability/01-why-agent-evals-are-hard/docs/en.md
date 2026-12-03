@@ -16,9 +16,20 @@
 
 ## The Problem
 
-You change a prompt, run your 50-task eval once, and the score goes from 66% to 62%. You revert the change. A week later someone else makes the same change, runs once, gets 70%, and ships it. Both decisions were coin flips. Agents sample from a model, call tools with variable results, and take different paths each run. One run per task measures your luck as much as your agent.
+Here is a story that happens on many teams.
 
-Then there's what "pass" means. The agent got the right total but looked up the prices in a different order than the reference: pass or fail? It got the right answer by guessing instead of using tools: pass or fail? Different metrics answer different questions, and picking one without knowing which question you're asking is how teams end up optimising the wrong thing.
+1. You change a prompt and run your 50-task eval once. The score goes from 66% to 62%.
+2. You revert the change.
+3. A week later, someone else makes the same change, runs once, gets 70%, and ships it.
+
+Both decisions were coin flips. Agents sample from a model, call tools with variable results, and take different paths each run. One run per task measures your luck as much as your agent.
+
+Then there's the question of what "pass" means:
+
+- The agent got the right total but looked up the prices in a different order than the reference. Pass or fail?
+- It got the right answer by guessing instead of using tools. Pass or fail?
+
+Different metrics answer different questions. If you pick one without knowing which question you're asking, you end up optimising the wrong thing.
 
 ## The Concept
 
@@ -38,7 +49,10 @@ Then there's what "pass" means. The agent got the right total but looked up the 
 | pass@k | 1 − C(n−c, k) / C(n, k) | If I can try k times and pick a winner, how often do I succeed? |
 | pass^k | C(c, k) / C(n, k) | If a user tries k times, how often does it work *every* time? |
 
-pass@k suits workflows where you can verify and retry, like code with tests. pass^k suits customer-facing agents, where every conversation has to work.
+Which one to report:
+
+- **pass@k** suits workflows where you can verify and retry, like code with tests.
+- **pass^k** suits customer-facing agents, where every conversation has to work.
 
 ## Build It
 
@@ -78,7 +92,12 @@ def wilson(successes, n, z=1.96):
    10 trial(s) x 50 tasks: 62.2%  95% interval 57.9%–66.3%  (width 8.5%)
 ```
 
-The Wilson interval behaves well near 0% and 100%, where the textbook `p ± 1.96·√(p(1−p)/n)` gives nonsense like negative rates. One caveat: it treats all attempts as independent, but attempts on the same task are correlated (a hard task is hard every time), so the true interval is somewhat wider. Step 4's bootstrap over tasks accounts for that.
+Why the Wilson interval:
+
+- It behaves well near 0% and 100%.
+- The textbook `p ± 1.96·√(p(1−p)/n)` gives nonsense there, like negative rates.
+
+One caveat: Wilson treats all attempts as independent. But attempts on the same task are correlated (a hard task is hard every time), so the true interval is somewhat wider. Step 4's bootstrap over tasks accounts for that.
 
 ### Step 3: pass@k vs pass^k
 
@@ -99,7 +118,11 @@ def paired_bootstrap(a, b, rng, iters=4000):
     boots = sorted(mean(diffs[rng.randrange(n)] for _ in range(n)) for _ in range(iters))
 ```
 
-Pair by task (both agents saw the same tasks), resample tasks with replacement, and read the 2.5th and 97.5th percentiles of the mean difference:
+The method:
+
+1. Pair by task, since both agents saw the same tasks.
+2. Resample tasks with replacement.
+3. Read the 2.5th and 97.5th percentiles of the mean difference.
 
 ```text
 4. Is B better than A? 50 tasks, 1 trial each, then 5 trials each:
@@ -107,7 +130,9 @@ Pair by task (both agents saw the same tasks), resample tasks with replacement, 
    5 trial(s): A 60.0%, B 68.8%, difference +8.8% (95% CI +1.2% to +16.4%) -> B is better
 ```
 
-With one trial, the truly better agent scored 4 points *lower*, and the interval said, correctly, "can't tell". With five trials, the interval excludes zero. Notice the measured +8.8% still overshoots the true +3.1%: an interval that excludes zero tells you the direction, not the exact size.
+- With one trial, the truly better agent scored 4 points *lower*. The interval said, correctly, "can't tell".
+- With five trials, the interval excludes zero.
+- The measured +8.8% still overshoots the true +3.1%. An interval that excludes zero tells you the direction, not the exact size.
 
 ### Step 5: what counts as a pass
 
@@ -115,7 +140,11 @@ With one trial, the truly better agent scored 4 points *lower*, and the interval
 5. Grading 3 runs (2 correct, 1 wrong): exact-trajectory match passes 1, final-answer check passes 2
 ```
 
-Run 2 looked up the pen price before the notebook price. It's correct, and an exact-trajectory grader fails it. Lesson 3 builds graders that check what matters about the path (required calls, forbidden calls, order only where order matters) instead of the exact sequence.
+Run 2 looked up the pen price before the notebook price. It's correct, and an exact-trajectory grader fails it. Lesson 3 builds graders that check what matters about the path instead of the exact sequence:
+
+- required calls
+- forbidden calls
+- order only where order matters
 
 ### Run the tests
 
@@ -136,7 +165,12 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-eval-design-questions.md` is a skill that interviews you before you build an eval: what decision it informs, which metric answers that question (pass@1, pass@k, pass^k), how many tasks and trials you need for the difference you care about, and how passes will be graded.
+`outputs/skill-eval-design-questions.md` is a skill that interviews you before you build an eval. It asks:
+
+- What decision does the eval inform?
+- Which metric answers that question (pass@1, pass@k, pass^k)?
+- How many tasks and trials do you need for the difference you care about?
+- How will passes be graded?
 
 ## Exercises
 

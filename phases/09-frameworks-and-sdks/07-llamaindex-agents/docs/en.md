@@ -16,11 +16,20 @@
 
 ## The Problem
 
-Your company has HR policies in one place, IT policies in another and a product wiki in a third. One big vector index mixes them, so "how many days do I get?" retrieves laptop-replacement rules. You want an agent that knows which knowledge base to ask, and can combine an answer with a calculation.
+Your company keeps knowledge in three places: HR policies, IT policies and a product wiki. One big vector index mixes them. So "how many days do I get?" retrieves laptop-replacement rules.
 
-That's LlamaIndex's home turf: indexes as tools. But when you look at the bill, a three-step agent run made four model calls, and nobody can explain the fourth. It's inside the query engine.
+You want an agent that:
+
+1. Knows which knowledge base to ask.
+2. Can combine the answer with a calculation.
+
+That is LlamaIndex's home turf: indexes as tools.
+
+Then you look at the bill. A three-step agent run made four model calls, and nobody can explain the fourth. It is hiding inside the query engine.
 
 ## The Concept
+
+The stack has five layers. Watch the last column.
 
 | Layer | What it does | Model calls |
 |-------|--------------|-------------|
@@ -30,7 +39,9 @@ That's LlamaIndex's home turf: indexes as tools. But when you look at the bill, 
 | `FunctionTool` | Exposes a Python function; schema from the signature | 0 |
 | Agent (`ReActAgent`, `FunctionAgent`) | Chooses tools step by step | 1 per step |
 
-**The ReAct text protocol.** LlamaIndex's `ReActAgent` doesn't need native function calling. It describes the tools in the prompt and parses replies:
+### The ReAct text protocol
+
+LlamaIndex's `ReActAgent` doesn't need native function calling. It describes the tools in the prompt and parses the replies:
 
 | Model writes | Agent does |
 |--------------|------------|
@@ -38,7 +49,7 @@ That's LlamaIndex's home turf: indexes as tools. But when you look at the bill, 
 | `Thought: …` `Answer: …` | Returns the answer |
 | Anything else | Appends `Observation: Error: Could not parse…` and asks again |
 
-`FunctionAgent` is the alternative for models with native tool calling: no text format to parse, so fewer format failures.
+`FunctionAgent` is the alternative for models with native tool calling. There is no text format to parse, so there are fewer format failures.
 
 ## Build It
 
@@ -49,7 +60,10 @@ python3 main.py
 
 ### Step 1: an index and a query engine
 
-`KeywordIndex` is BM25 over sentences (Phase 5 · Hybrid search). `QueryEngine.query()` retrieves the top-k chunks and sends them to the model with a synthesis prompt modelled on LlamaIndex's default:
+`KeywordIndex` is BM25 over sentences (Phase 5 · Hybrid search). `QueryEngine.query()` does two things:
+
+1. Retrieves the top-k chunks.
+2. Sends them to the model with a synthesis prompt modelled on LlamaIndex's default:
 
 ```text
 Context information is below.
@@ -84,7 +98,9 @@ except json.JSONDecodeError:
     args = ast.literal_eval(raw.group(1))    # literals only: never runs code
 ```
 
-Models often write Python-style dicts (`{'a': 24}`). `ast.literal_eval` accepts those but rejects anything that isn't a plain literal, so `{__import__('os')}` fails. A test checks exactly that. Never use `eval` here.
+Models often write Python-style dicts, like `{'a': 24}`. `ast.literal_eval` accepts those. It rejects anything that isn't a plain literal, so `{__import__('os')}` fails. A test checks exactly that.
+
+Never use `eval` here.
 
 ### Step 4: run it
 
@@ -101,7 +117,14 @@ Three agent steps, four model calls. The extra one is the query engine writing "
 
 ### Step 5: the real library
 
-`with_llamaindex.py` runs the same question on `llama-index-core` 0.14.26: a `SummaryIndex` wrapped in a `QueryEngineTool`, a `FunctionTool` for `subtract`, and a `ReActAgent`, all driven by a scripted `CustomLLM`. It also made **4 model calls** and gave the same answer. Its query engine prompt, captured from that run:
+`with_llamaindex.py` runs the same question on `llama-index-core` 0.14.26. It uses:
+
+- a `SummaryIndex` wrapped in a `QueryEngineTool`
+- a `FunctionTool` for `subtract`
+- a `ReActAgent`
+- a scripted `CustomLLM` to drive it all
+
+It also made **4 model calls** and gave the same answer. This is its query engine prompt, captured from that run:
 
 ```text
 Context information is below.
@@ -115,7 +138,7 @@ Query: annual vacation days
 Answer:
 ```
 
-The real ReAct system prompt (also captured) lists each tool as `> Tool Name: … Tool Description: … Tool Args: {JSON schema}` and feeds tool results back as `user: Observation: …`, the same shape as ours.
+The real ReAct system prompt (also captured) lists each tool as `> Tool Name: … Tool Description: … Tool Args: {JSON schema}`. It feeds tool results back as `user: Observation: …`, the same shape as ours.
 
 ### Run the tests
 
@@ -137,14 +160,18 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-llamaindex-agent-design.md` is a skill for designing a LlamaIndex agent: one tool per knowledge base with a routing-quality description, a choice between query-engine tools and raw-retrieval tools based on the call budget, and a scripted-LLM test that counts model calls.
+`outputs/skill-llamaindex-agent-design.md` is a skill for designing a LlamaIndex agent. It covers:
+
+1. One tool per knowledge base, with a routing-quality description.
+2. A choice between query-engine tools and raw-retrieval tools, based on the call budget.
+3. A scripted-LLM test that counts model calls.
 
 ## Exercises
 
 1. **Easy.** Ask "What happens if I lose my laptop?" Which tool should the agent pick? Write the script and check `hr.last_sources` stays empty.
 2. **Medium.** Add a `retrieve_hr` tool that returns raw chunks with sources instead of a synthesised answer. Count model calls for the demo question.
 3. **Medium.** Give both policy tools the vague description "Company policies". Run a real model on 10 questions and count wrong routing decisions.
-4. **Hard.** Implement `FunctionAgent` for the native tool-calling format (Phase 2) and compare parse failures against `ReActAgent` with a small local model.
+4. **Hard.** Implement `FunctionAgent` for the native tool-calling format (Phase 2). Compare parse failures against `ReActAgent` with a small local model.
 
 ## Key Terms
 

@@ -16,7 +16,10 @@
 
 ## The Problem
 
-"Fix the discount being applied after tax." The agent searches for `discount`, finds `apply_discount` in `pricing.py`, edits it, and the bug remains. The bug is in the *order of calls* in `checkout.py`, which never mentions the word "discount" in a way the agent searched for. Or the agent reads 40 files one by one to get oriented, using a third of its context before it writes a line.
+"Fix the discount being applied after tax." Two things can go wrong:
+
+1. The agent searches for `discount`, finds `apply_discount` in `pricing.py`, edits it, and the bug remains. The bug is in the *order of calls* in `checkout.py`, which never mentions the word "discount" in a way the agent searched for.
+2. The agent reads 40 files one by one to get oriented. It uses a third of its context before it writes a line.
 
 What the agent lacks is a table of contents: what's defined where, what calls what, and which of that matters for this task. Humans build this in their heads over weeks. A repo map builds it in milliseconds.
 
@@ -134,11 +137,20 @@ python3 -m unittest -v
 | SWE-agent | Search commands and a file viewer; the agent builds its own picture |
 | LSP-backed tools | "Go to definition" and "find references" from a language server, exact rather than heuristic |
 
-A precomputed map costs a fixed number of tokens on every turn and helps the first few steps most. Exploration costs nothing up front and more turns later. Many agents combine a short map or instruction file with search tools.
+The trade-off:
+
+- A precomputed map costs a fixed number of tokens on every turn. It helps the first few steps most.
+- Exploration costs nothing up front and more turns later.
+
+Many agents combine a short map or instruction file with search tools.
 
 ## Ship It
 
-`outputs/skill-repo-context.md` is a skill for preparing a coding agent's context for a repository: write a short project instruction file (how to run tests, layout, conventions), generate a budgeted repo map for the task, and decide what to leave for the agent to search.
+`outputs/skill-repo-context.md` is a skill for preparing a coding agent's context for a repository. It will:
+
+1. Write a short project instruction file (how to run tests, layout, conventions).
+2. Generate a budgeted repo map for the task.
+3. Decide what to leave for the agent to search.
 
 ## Exercises
 

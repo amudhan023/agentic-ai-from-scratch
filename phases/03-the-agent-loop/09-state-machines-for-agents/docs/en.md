@@ -16,15 +16,21 @@
 
 ## The Problem
 
-A support agent with `lookup_order`, `refund` and `send_email` in a free loop can do anything in any order. Usually it does the right thing. But "usually" is the wrong word for money. Nothing in the loop stops it from refunding before checking that the order exists, refunding an order delivered three months ago, or refunding twice.
+Give a support agent three tools (`lookup_order`, `refund` and `send_email`) in a free loop, and it can use them in any order. Most of the time it does the right thing. But "most of the time" is the wrong standard when money is involved. Nothing in a free loop stops the agent from:
 
-You could add rules to the prompt ("always verify first"). Prompts are suggestions. The 3B model in this lesson's live run labelled a refund request as "returns" even with the label definitions in its prompt.
+- refunding before checking that the order exists
+- refunding an order delivered three months ago
+- refunding twice
 
-Some workflows have a known shape: classify, verify, check policy, act. For those, write the shape down as code, and let the model fill in only the decisions that need language understanding.
+You could add rules to the prompt: "always verify first". But a prompt is a suggestion, not a guarantee. The 3B model in this lesson's live run labelled a refund request as "returns" even with the label definitions right there in its prompt.
+
+Some workflows have a known shape: classify, verify, check policy, act. For those, write the shape down as code. Then let the model fill in only the decisions that truly need language understanding.
 
 ## The Concept
 
 ### Free loop versus state machine
+
+A **state machine** is a fixed set of states, plus a table that says which state may follow which. The code, not the model, walks the table. Here is how it compares with the free loop from Lesson 1:
 
 | | Free loop (Lesson 1) | State machine |
 |--|---------------------|---------------|
@@ -34,6 +40,8 @@ Some workflows have a known shape: classify, verify, check policy, act. For thos
 | Infinite loops | Bounded by `max_steps` | Bounded per state (`max_visits`) |
 | Debugging | Read the transcript | Read the path: `classify → verify_order → check_policy → refund` |
 | Good for | Open-ended tasks | Known procedures with risky steps |
+
+Neither shape is better in general. Use the free loop when you cannot know the steps in advance. Use a state machine when you know the steps and some of them are dangerous.
 
 ### This lesson's machine
 
@@ -46,11 +54,17 @@ Some workflows have a known shape: classify, verify, check policy, act. For thos
 | `refund` | code: the **only** state that moves money | `done` |
 | `decline`, `answer_faq`, `escalate` | code | `done` |
 
-`python3 main.py --mermaid` prints the same table as a Mermaid diagram you can paste into GitHub.
+You can print the same table as a Mermaid diagram, ready to paste into GitHub:
 
-The model makes one decision: the category. Everything with consequences is code you can test.
+```bash
+python3 main.py --mermaid
+```
+
+Read the "Who decides" column. The model makes one decision: the category. Everything with consequences is code that you can test.
 
 ## Build It
+
+Run the demo. It handles three tickets, and each one takes a different path:
 
 ```bash
 cd code
@@ -76,27 +90,46 @@ ticket: How long does shipping take?
   reply:  Orders ship within 2 business days; delivery takes 3 to 5 days.
 ```
 
+The first ticket has no order number, so the machine pauses and asks. The second is outside the 30-day window, so it is declined. The third is a plain question and never goes near the refund path.
+
 ### Step 1: The transition table
 
-`TRANSITIONS` maps each state to the set of states it may go to. `Machine.run` calls the current state's handler, and if the handler returns a state that isn't allowed, it raises `IllegalTransition`. A bug like "classify jumps straight to refund" fails loudly in tests instead of quietly in production.
+`TRANSITIONS` maps each state to the set of states it may go to. `Machine.run` calls the current state's handler. If the handler returns a state that is not allowed, `run` raises `IllegalTransition`.
+
+This is the point of the whole design. A bug like "classify jumps straight to refund" fails loudly in a test, not quietly in production.
 
 ### Step 2: Handlers are small and mostly code
 
-Each handler takes the context and returns the next state's name. Only `classify` calls the model. `check_policy` is three lines of plain Python, which is the point: the refund window is a business rule, and business rules belong in code.
+Each handler takes the context and returns the name of the next state. Only `classify` calls the model. `check_policy` is three lines of plain Python. That is on purpose: the refund window is a business rule, and business rules belong in code, where you can read them and test them.
 
 ### Step 3: `choose`, the constrained decision
+
+For the one decision that needs the model, `choose` asks it to pick from a list:
 
 ```python
 choose(llm, question, ["refund", "shipping", "returns", "other"], definitions=DEFINITIONS)
 ```
 
-It asks for exactly one word, accepts `"Refund."` or `"The category is shipping."` when exactly one option appears, retries with "Invalid. Reply with exactly one of: …", and falls back to the last option (`other`, which escalates to a human). The fallback is the safest option, not the most likely one.
+Here is how it works:
+
+1. It asks for exactly one word.
+2. It accepts `"Refund."` or `"The category is shipping."` when exactly one option appears in the reply.
+3. If the reply is not valid, it retries with "Invalid. Reply with exactly one of: …".
+4. If the retries fail, it falls back to the last option, `other`, which escalates to a human.
+
+Notice the fallback. It is the **safest** option, not the **most likely** one. When you cannot trust the answer, hand the ticket to a person.
 
 ### Step 4: Pausing, and a bug the tests caught
 
-`ask_customer` is a pause state: the machine returns `waiting_user`, and you resume later with `machine.run(ctx, state="verify_order")`. The first version kept its visit counter inside `run()`, so **every pause reset it**. A customer who never sent an order number could loop forever, one polite question at a time. `test_cycle_is_bounded` caught it. The counter now lives in `Ctx`, with the rest of the run's state, so it survives pauses (and would survive a checkpoint, as in Lesson 8).
+`ask_customer` is a pause state. The machine returns `waiting_user`, and you resume later with `machine.run(ctx, state="verify_order")`.
+
+The first version of this code kept its visit counter inside `run()`. So **every pause reset the counter**. A customer who never sent an order number could loop forever, one polite question at a time. `test_cycle_is_bounded` caught it.
+
+The fix was to move the counter into `Ctx`, with the rest of the run's state. Now it survives pauses. It would also survive a checkpoint, as in Lesson 8. The lesson is general: any limit that guards a loop must live in the state that survives the pause, or the pause becomes a way around the limit.
 
 ### Step 5: Measure the one decision the model makes
+
+The model makes only one decision here, so it is easy to measure. Run it on 8 labelled tickets:
 
 ```bash
 python3 main.py --live        # 8 labelled tickets, llama3.2, temperature 0
@@ -117,7 +150,7 @@ ok  want=other    got=other    raw='Informational' (+1 retry)
 exactly one valid word on the first try: 6/8;  correct label: 3/8
 ```
 
-"Refund" and "returns" overlap in everyday English, and the model leaned on "returns" for almost everything. Adding one line of definition per label:
+"Refund" and "returns" overlap in everyday English, and the model leaned on "returns" for almost everything. So the next run adds one line of definition per label:
 
 ```text
 with label definitions:
@@ -132,9 +165,11 @@ ok  want=other    got=other    raw='other'
 exactly one valid word on the first try: 8/8;  correct label: 5/8
 ```
 
-Definitions improved the format (8/8 valid words) and accuracy (3/8 → 5/8). Refund requests were still labelled "returns". With this model, the classifier is the weak link.
+Definitions helped. The format got better (8/8 valid words), and so did accuracy (3/8 → 5/8). But refund requests were still labelled "returns". With this model, the classifier is the weak link.
 
-Now look at what the machine does with those mistakes. A refund request labelled "returns" goes to `answer_faq` and gets the returns policy. That's a worse answer, but **no money moves**: `refund` is reachable only through `verify_order` and `check_policy`. In a free loop, a confused model can call the wrong tool with real consequences. Here, the worst a wrong label can do is route the ticket to a safe state.
+Now look at what the machine does with those mistakes. A refund request labelled "returns" goes to `answer_faq` and gets the returns policy. That is a worse answer, but **no money moves**, because `refund` is reachable only through `verify_order` and `check_policy`.
+
+In a free loop, a confused model can call the wrong tool with real consequences. Here, the worst a wrong label can do is send the ticket to a safe state. That is the real payoff of a state machine. You do not need a perfect model. You need a design where the model's mistakes are cheap.
 
 ### Run the tests
 
@@ -142,7 +177,15 @@ Now look at what the machine does with those mistakes. A refund request labelled
 python3 -m unittest -v test_main
 ```
 
-Ten tests: the refund, decline and pause paths, unknown orders, illegal transitions, the visit limit across pauses, handler coverage of the transition table, the Mermaid output, and `choose`'s parsing, retry and fallback.
+There are ten tests. They cover:
+
+- the refund, decline and pause paths
+- unknown orders
+- illegal transitions
+- the visit limit across pauses
+- handler coverage of the transition table
+- the Mermaid output
+- `choose`'s parsing, retry and fallback
 
 ## Use It
 
@@ -153,11 +196,11 @@ Ten tests: the refund, decline and pause paths, unknown orders, illegal transiti
 | AWS Step Functions / Temporal | Durable workflows; an LLM call is one step among many |
 | XState / `transitions` (Python) | General-purpose state machine libraries; wrap model calls in actions |
 
-The pattern scales up: each state can run its own small agent loop with its own tools. The machine decides *which* loop runs; the loop decides *how*.
+The pattern scales up. Each state can run its own small agent loop with its own tools. The machine decides *which* loop runs, and the loop decides *how*.
 
 ## Ship It
 
-`outputs/skill-agent-state-machine.md` is a skill that turns a free agent loop into a state machine: it finds the risky tools, designs states so they're reachable only after their checks, scopes tools per state, and writes the illegal-transition and visit-limit tests.
+`outputs/skill-agent-state-machine.md` is a skill that turns a free agent loop into a state machine. It finds the risky tools, designs states so they are reachable only after their checks, scopes tools per state, and writes the illegal-transition and visit-limit tests.
 
 ## Exercises
 

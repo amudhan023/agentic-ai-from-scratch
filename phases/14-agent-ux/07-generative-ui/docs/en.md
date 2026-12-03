@@ -16,13 +16,22 @@
 
 ## The Problem
 
-"Show me order 1042" deserves more than a paragraph: a card with the status, a table of items and a "Start a return" button. You could ask the model to write HTML. Then the text it read from a customer's message (Phase 12: indirect injection) arrives inside your page as `<img src=x onerror=...>`, a link says `javascript:...`, and a button is wired to `delete_account`.
+"Show me order 1042" deserves more than a paragraph. A good answer is a card with the status, a table of items and a "Start a return" button.
 
-Generative UI is safe only if the model picks from things you built, and your code decides what they're allowed to do.
+The easy way is to ask the model to write HTML. Here is what goes wrong:
+
+1. The model reads a customer's message (Phase 12: indirect injection).
+2. That text arrives inside your page as `<img src=x onerror=...>`.
+3. A link says `javascript:...`.
+4. A button is wired to `delete_account`.
+
+Generative UI is safe only if two things hold. The model picks from things you built. Your code decides what they're allowed to do.
 
 ## The Concept
 
 ### The model proposes, the catalog disposes
+
+The model's output passes through four gates before it reaches the page.
 
 ```text
 model ─▶ JSON tree ─▶ normalise (narrow) ─▶ validate against catalog ─▶ render (escape everything) ─▶ page
@@ -40,11 +49,16 @@ model ─▶ JSON tree ─▶ normalise (narrow) ─▶ validate against catalog
 | Node count, depth and text length limits | Huge or deeply nested trees that hang the client |
 | Every string escaped at render time | Script in titles, cells and labels |
 
-Escaping and validation do different jobs. Escaping makes text safe to *display*. Validation decides what's allowed to *exist*: an escaped `javascript:` URL is still a working link.
+Escaping and validation do different jobs:
+
+- **Escaping** makes text safe to *display*.
+- **Validation** decides what's allowed to *exist*.
+
+An escaped `javascript:` URL is still a working link. Only validation stops it.
 
 ### When the model gets the shape wrong
 
-Small models often produce *almost* the right structure. Choose deliberately what to tolerate:
+Small models often produce *almost* the right structure. Choose deliberately what to tolerate.
 
 | Mistake | Response |
 |---------|----------|
@@ -61,6 +75,8 @@ python3 main.py            # add --real to also try AGENT_BASE_URL / AGENT_MODEL
 
 ### Step 1: validate
 
+Why: this is the gate. Nothing reaches the renderer unless it matches the catalog.
+
 ```python
 spec = CATALOG.get(node["type"])
 if spec is None:
@@ -71,7 +87,16 @@ if node["type"] == "button" and props.get("action") not in ACTIONS: raise SpecEr
 if node["type"] == "link" and not props.get("href", "").startswith("https://"): raise SpecError(...)
 ```
 
+The checks, in order:
+
+1. The component type must be in the catalog.
+2. Every prop must be known, and must have the right type.
+3. A button's action must be on the allow-list.
+4. A link must start with `https://`.
+
 ### Step 2: render, escaping everything
+
+Why: even a valid spec contains text from outside. Escape every string, every time.
 
 ```python
 e = lambda v: html.escape(str(v))
@@ -82,6 +107,8 @@ if t == "button":
 The button carries a `data-action`. Your client-side code maps the allowed actions to real handlers. The model never supplies code.
 
 ### Output
+
+Each line is one spec, and what the pipeline did with it.
 
 ```text
 good spec            rendered
@@ -95,7 +122,12 @@ raw HTML component   fallback: unknown component 'html' (allowed: card, text, ta
 broken JSON          fallback: Expecting property name enclosed in double quotes
 ```
 
-The injected spec *renders*, harmlessly: its script is text on the page.
+How to read it:
+
+1. **The good spec renders** as a card, with a stat inside it.
+2. **The injected spec renders too, harmlessly.** Its `<img onerror=...>` and `<script>` appear as `&lt;...&gt;` text on the page.
+3. **The `javascript:` link, the `delete_account` button and the `html` component all fall back** to a plain-text answer. Each error names the rule that failed.
+4. **Broken JSON also falls back,** with the parser's own message.
 
 ### With a real model
 
@@ -109,13 +141,22 @@ real model (llama3.2:latest), attempt 2: fallback: every component needs a type
     model output: { "card": { "type": "card", "props": { "title": "Order #1042" }, "children": [ ...
 ```
 
-The model wrapped the tree in an extra `{"card": ...}`. Sending the validation error back for a repair produced the same output again. So the code now unwraps exactly that shape, a single key whose value is a component of that type, and validates the result as strictly as anything else. The test suite checks that a wrapped `javascript:` link is still rejected. After that:
+What happened:
+
+1. The model wrapped the tree in an extra `{"card": ...}`.
+2. Sending the validation error back for a repair produced the same output again.
+3. So the code now unwraps exactly that shape: a single key whose value is a component of that type. Then it validates the result as strictly as anything else.
+4. The test suite checks that a wrapped `javascript:` link is still rejected.
+
+After that:
 
 ```text
 real model (llama3.2:latest), attempt 1: rendered (after unwrapping a top-level wrapper)
 ```
 
-But look at what rendered: a table with column headers and **no rows**, the items as loose text underneath, and prices in `$` when the prompt said EUR. Every node was valid. The UI was still poor. Validation guarantees the page is *safe*; whether it's *right* is an eval question.
+But look at what rendered. A table with column headers and **no rows**. The items as loose text underneath. Prices in `$` when the prompt said EUR.
+
+Every node was valid, and the UI was still poor. Validation guarantees the page is *safe*. Whether it's *right* is an eval question.
 
 ### Run the tests
 

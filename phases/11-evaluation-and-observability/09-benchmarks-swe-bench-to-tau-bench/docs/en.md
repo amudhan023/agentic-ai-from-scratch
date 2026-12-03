@@ -16,9 +16,11 @@
 
 ## The Problem
 
-A model card says "72% on SWE-bench Verified", a blog says "state of the art on τ-bench", and your team wants to know which model to use for your agent. These numbers aren't comparable with each other, often not with other runs of the same benchmark (different scaffolds, different trial counts), and never directly with your tasks.
+A model card says "72% on SWE-bench Verified". A blog says "state of the art on τ-bench". Your team wants to know which model to use for your agent.
 
-But benchmarks are useful if you know exactly what they grade. Their grading rules are some of the best-designed evals in the field, and you can reuse the ideas on your own tasks.
+Those numbers aren't comparable with each other. They often aren't comparable with other runs of the same benchmark (different scaffolds, different trial counts). And they're never directly comparable with your tasks.
+
+Still, benchmarks are useful once you know exactly what they grade. Their grading rules are some of the best-designed evals in the field, and you can reuse the ideas on your own tasks.
 
 ## The Concept
 
@@ -52,7 +54,10 @@ python3 main.py
 
 ### Step 1: a SWE-bench instance
 
-A tiny repo with three tests. The issue: `slugify('Hi, there!')` keeps punctuation. FAIL_TO_PASS is the punctuation test; PASS_TO_PASS are the other two.
+A tiny repo with three tests. The issue: `slugify('Hi, there!')` keeps punctuation.
+
+- FAIL_TO_PASS is the punctuation test.
+- PASS_TO_PASS are the other two.
 
 ```python
 for name, text in patch.items():
@@ -71,11 +76,21 @@ results = run_tests(repo)
   edit the test instead            resolved=False F2P FAIL P2P 2/2  (touched tests: ['test_textutil.py'], restored before grading)
 ```
 
-The second patch fixes the issue and breaks `word_count` (`split(' ')` counts empty strings). PASS_TO_PASS catches it. The third changes the test's expected value. The harness restores the official tests, so the edit does nothing and the issue stays unresolved. This is the same reward-hacking defence as Phase 10 · Test-driven agent loops, enforced by the grader instead of the agent's tools.
+What each patch shows:
+
+1. **Correct fix.** Resolved.
+2. **Fix that breaks something else.** It fixes the issue but breaks `word_count` (`split(' ')` counts empty strings). PASS_TO_PASS catches it.
+3. **Edit the test instead.** It changes the test's expected value. The harness restores the official tests, so the edit does nothing and the issue stays unresolved.
+
+The third case is the same reward-hacking defence as Phase 10 · Test-driven agent loops, enforced by the grader instead of the agent's tools.
 
 ### Step 3: a τ-bench task
 
-The database has two orders. The user wants a refund for the kettle (W100). The simulated agent has realistic failure modes at fixed rates: refunding the wrong order, retrying after a timeout and refunding twice, and saying "your refund will be processed" without calling the tool.
+The database has two orders. The user wants a refund for the kettle (W100). The simulated agent has realistic failure modes at fixed rates:
+
+- refunding the wrong order
+- retrying after a timeout and refunding twice
+- saying "your refund will be processed" without calling the tool
 
 ```python
 def tau_grade(final_db, reply, task):
@@ -90,11 +105,17 @@ def tau_grade(final_db, reply, task):
   pass^8 = 0.24
 ```
 
-All three failure modes fail end-state grading: wrong order, duplicate refund row, unchanged database. 34/40 against a true 70% is the sampling noise from Lesson 1. With 40 trials, a 15-point overestimate happens. And pass^8 = 0.24: an agent that "works 85% of the time" completes eight conversations in a row less than a quarter of the time.
+Three things to read from this:
+
+1. **All three failure modes fail end-state grading:** wrong order, duplicate refund row, unchanged database.
+2. **34/40 against a true 70% is sampling noise** (Lesson 1). With 40 trials, a 15-point overestimate happens.
+3. **pass^8 = 0.24.** An agent that "works 85% of the time" completes eight conversations in a row less than a quarter of the time.
 
 ### Step 4: what end-state grading can't see
 
-A test in `test_main.py` makes this explicit: an agent that refunds W100 **without asking the user to confirm** (breaking the policy) leaves exactly the expected database state, and passes. End-state grading checks *what* happened, not *how*. Pair it with trajectory specs (Lesson 3) for policies about process.
+A test in `test_main.py` makes this explicit. An agent that refunds W100 **without asking the user to confirm** (breaking the policy) leaves exactly the expected database state, and passes.
+
+End-state grading checks *what* happened, not *how*. Pair it with trajectory specs (Lesson 3) for policies about process.
 
 ### Step 5: the landscape
 
@@ -139,7 +160,11 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-benchmark-reader.md` is a skill for reading and comparing agent benchmark claims: identify the benchmark, split, harness, trials, metric and cost, flag contamination risk, and translate the claim into what it does and doesn't say about the user's agent.
+`outputs/skill-benchmark-reader.md` is a skill for reading and comparing agent benchmark claims. It covers:
+
+- identifying the benchmark, split, harness, trials, metric and cost
+- flagging contamination risk
+- translating the claim into what it does and doesn't say about your agent
 
 ## Exercises
 

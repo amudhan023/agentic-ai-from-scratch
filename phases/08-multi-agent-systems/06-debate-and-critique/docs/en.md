@@ -16,9 +16,21 @@
 
 ## The Problem
 
-Phase 6 · Lesson 5 had an agent critique its own work, and Lesson 7 used a verifier. Multi-agent systems push the idea further: three agents answer and vote, or debate for a few rounds, or one proposes and another critiques. Papers report gains from all of these. Teams also report runs where three agents confidently agreed on something false, or a critic talked the proposer out of a correct answer.
+Phase 6 · Lesson 5 had an agent critique its own work. Lesson 7 used a verifier. Multi-agent systems push the idea further:
 
-Both are true, and the difference is what each extra agent adds. A vote helps when the voters' mistakes are independent. A debate helps when an agent can actually be persuaded by a better argument, which requires that one exists in the room. A critique helps when the critic catches more errors than it invents. You can reason about all three with a small simulation.
+- Three agents answer and vote.
+- Agents debate for a few rounds.
+- One agent proposes and another critiques.
+
+Papers report gains from all of these. Teams also report runs where three agents confidently agreed on something false, or a critic talked the proposer out of a correct answer.
+
+Both are true. The difference is what each extra agent adds:
+
+- A vote helps when the voters' mistakes are independent.
+- A debate helps when an agent can be persuaded by a better argument, which requires that one exists in the room.
+- A critique helps when the critic catches more errors than it invents.
+
+A small simulation lets you reason about all three.
 
 ## The Concept
 
@@ -29,7 +41,7 @@ Both are true, and the difference is what each extra agent adds. A vote helps wh
 | Critic without tools | A second opinion | It catches far more errors than it raises false alarms | False alarms make the proposer change right answers |
 | Checker with a tool | Evidence: recompute, run tests, look up the source | The answer can be checked | Nothing can be checked |
 
-**Correlated errors.** Three copies of the same model, prompted the same way, tend to make the same mistake on the same question. When two of them are wrong they're often wrong identically, and then they outvote the one that's right. Different models, different prompts, or different tools break that correlation.
+**Correlated errors.** Three copies of the same model, prompted the same way, tend to make the same mistake on the same question. When two of them are wrong, they're often wrong identically, and then they outvote the one that's right. Different models, different prompts or different tools break that correlation.
 
 ## Build It
 
@@ -38,7 +50,14 @@ cd code
 python3 main.py
 ```
 
-**This lesson is a simulation.** Each agent answers an order-total question (price × quantity, minus a discount) correctly 60% of the time. When wrong, it makes one of a few specific mistakes: the "same-model" team shares a favourite mistake (forgetting the discount); the "diverse" team's models each have a different one. Everything is seeded. The numbers show how the strategies behave under these assumptions, not how any real model performs.
+**This lesson is a simulation.** Every number below comes from seeded random draws under the assumptions here. They show how the strategies behave. They don't show how any real model performs.
+
+The setup:
+
+- Each agent answers an order-total question (price × quantity, minus a discount) correctly 60% of the time.
+- When wrong, it makes one of a few specific mistakes.
+- The "same-model" team shares a favourite mistake: forgetting the discount.
+- The "diverse" team's models each have a different mistake.
 
 ### Step 1: agents and common random numbers
 
@@ -50,7 +69,9 @@ def solve(profile, q, key):
     ...
 ```
 
-Agent `a`'s first answer to question `i` is always drawn with key `(i, a, 0)`, so every strategy starts from exactly the same first answers. The same-model and diverse teams are even right on exactly the same questions; they differ only in what they say when wrong.
+Agent `a`'s first answer to question `i` is always drawn with key `(i, a, 0)`. So every strategy starts from exactly the same first answers. That's what "common random numbers" means: differences in the results come from the strategy, not from luck.
+
+The same-model and diverse teams are even right on exactly the same questions. They differ only in what they say when wrong.
 
 ### Step 2: the strategies
 
@@ -86,7 +107,7 @@ Four things to read off this table:
 1. Voting helped, and helped more with a diverse team.
 2. Debate matched voting at three times the calls.
 3. A critic without tools barely beat one agent.
-4. A checker that could recompute the total beat everything, with the fewest calls of any multi-step strategy, because it only calls the model again when the answer is actually wrong.
+4. A checker that could recompute the total beat everything. It also used the fewest calls of any multi-step strategy, because it only calls the model again when the answer is actually wrong.
 
 ### Step 4: why correlation matters
 
@@ -96,7 +117,9 @@ Why the same-model team gains less: how often are two wrong answers identical?
   diverse   : 0/62 times (0%)
 ```
 
-When two same-model agents are both wrong, most of the time they're wrong in the same way, so they form a wrong majority. The diverse team's wrong answers never matched, so the vote fell back on the first agent instead of locking in an error.
+When two same-model agents are both wrong, they're usually wrong in the same way, so they form a wrong majority.
+
+The diverse team's wrong answers never matched. So the vote fell back on the first agent instead of locking in an error.
 
 ### Step 5: debate without new information
 
@@ -107,7 +130,9 @@ Debate vs vote, same first answers (same-model team)
   lone dissenters conform with p=1.0: 68.5%  (vote: 68.5%)
 ```
 
-In this simulation agents can only adopt each other's answers; nobody can produce a better argument than "the others said so". So the debate ends where a vote would have, at three times the calls, and conformity occasionally makes it worse. Published debate gains come from rounds where agents bring real reasoning or evidence and actually revise. That's worth testing on your own tasks before paying for it.
+In this simulation, agents can only adopt each other's answers. Nobody can produce a better argument than "the others said so". So the debate ends where a vote would have, at three times the calls. Conformity occasionally makes it worse.
+
+Published debate gains come from rounds where agents bring real reasoning or evidence and actually revise. Test that on your own tasks before paying for it.
 
 ### Step 6: what a critic breaks
 
@@ -118,7 +143,9 @@ A critic without tools, and what it breaks
   catches 90% of errors, objects to 5% of right answers: fixed 72, broke 5
 ```
 
-Every objection to a right answer is a chance to turn it wrong, because the proposer answers again and is only right 60% of the time. A picky critic (40% false alarms) breaks more than it fixes. Measure your critic's catch rate and false-alarm rate on labelled examples before you put it in a loop (Phase 6 · Lesson 5's regression check is this same idea).
+Every objection to a right answer is a chance to turn it wrong. The proposer answers again, and it is only right 60% of the time.
+
+So a picky critic (40% false alarms) breaks more than it fixes. Measure your critic's catch rate and false-alarm rate on labelled examples before you put it in a loop. Phase 6 · Lesson 5's regression check is the same idea.
 
 ### Run the tests
 
@@ -138,7 +165,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-multi-agent-checking.md` is a skill for choosing and tuning a checking strategy: look for a tool-based check first, measure error correlation between candidate agents, compare debate against an equal-size vote, measure a critic's catch and false-alarm rates, and set redo limits.
+`outputs/skill-multi-agent-checking.md` is a skill for choosing and tuning a checking strategy. It covers:
+
+- looking for a tool-based check first
+- measuring error correlation between candidate agents
+- comparing debate against an equal-size vote
+- measuring a critic's catch and false-alarm rates
+- setting redo limits
 
 ## Exercises
 

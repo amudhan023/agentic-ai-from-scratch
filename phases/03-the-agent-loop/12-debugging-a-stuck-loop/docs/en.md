@@ -16,13 +16,19 @@
 
 ## The Problem
 
-Lesson 2's live run asked `llama3.2` how many times taller the Eiffel Tower is than the Statue of Liberty. It ran until `max_steps` without an answer, using every step. Nothing crashed, nothing logged an error, and the step budget did its job. But all you learn from `stop: max_steps` is *that* it failed, not *why*.
+In Lesson 2, a live run asked `llama3.2` how many times taller the Eiffel Tower is than the Statue of Liberty. It ran until `max_steps` without an answer. Nothing crashed and nothing logged an error. The step budget did its job and stopped it.
 
-Reading the trace by hand tells you why, and in a long run that takes a while. You want the computer to read it: "steps 2–5 alternate between `round(1.062295)` (error) and `1.062295` (echo)". And you want the loop itself to notice, so it can step in before step 6 rather than after.
+But `stop: max_steps` only tells you *that* the run failed. It does not tell you *why*.
+
+You can read the trace by hand and find out. In a long run, that takes a while. So you want the computer to read it and say something like: "steps 2–5 alternate between `round(1.062295)` (error) and `1.062295` (echo)".
+
+You also want the loop itself to notice, so it can step in before step 6 instead of after.
 
 ## The Concept
 
 ### The five patterns
+
+Stuck runs are not random. Most of them fit one of five shapes:
 
 | Pattern | What it looks like | Usual cause | Intervention |
 |---------|-------------------|-------------|--------------|
@@ -32,23 +38,27 @@ Reading the trace by hand tells you why, and in a long run that takes a while. Y
 | **No progress** | The same successful result keeps coming back | Re-fetching what it already has | "You already have that. Answer." |
 | **Premature stop** | Final "answer" is a tool call written as text | Model wrote the call in `content` (Lesson 5) | Not stuck: rescue the call |
 
+The last one is not really a loop. It is on the list because it also looks like "the agent did nothing useful", and the same tooling can find it.
+
 ### Detect, nudge, then force
 
-A watchdog runs the detectors after every step:
+A watchdog runs the detectors after every step. When one fires, it escalates in two stages:
 
-1. **First detection:** append a *specific* nudge as a user message. Specific matters: "you repeated `calculator(round(...))` and it failed the same way" beats "please try something else".
-2. **After a nudge:** each step that repeats an earlier call or fails outright is a strike. Past `patience` strikes, **take the tools away**: one last model call with no tools, asking for the answer.
+1. **First detection: nudge.** Append a *specific* message as a user message. Specific matters. "You repeated `calculator(round(...))` and it failed the same way" works better than "please try something else".
+2. **After a nudge: count strikes.** Each step that repeats an earlier call, or fails outright, is a strike. Past `patience` strikes, **take the tools away**. Make one last model call with no tools, asking for the answer.
 
-The forced answer may be partial or unverified. It's still better than `max_steps` with nothing, and the run records that it was forced.
+The forced answer may be partial or unverified. It is still better than `max_steps` with nothing. And the run records that the answer was forced, so nobody mistakes it for a normal finish.
 
 ## Build It
+
+Run the demo:
 
 ```bash
 cd code
 python3 main.py
 ```
 
-A scripted model that keeps calling `round()`, which the calculator doesn't support:
+It uses a scripted model that keeps calling `round()`, which the calculator doesn't support. First, the run without a watchdog:
 
 ```text
 without watchdog:
@@ -64,9 +74,9 @@ diagnosis:
            fix: Tell the model the result won't change, and what to do instead.
 ```
 
-Note `repeated_call` fires at step 4, not 3: step 2 sent `round(330/93, 2)` without spaces, which is a different string. Exercise 1 fixes that.
+The diagnosis reads the finished run and names two problems. Note that `repeated_call` fires at step 4, not step 3. Step 2 sent `round(330/93, 2)` without spaces, which is a different string. Exercise 1 fixes that.
 
-With the watchdog, the same stuck model gets a nudge at step 3, ignores it, collects two strikes, and is forced to answer:
+Now the same stuck model with the watchdog. It gets a nudge at step 3 and ignores it. Then it collects two strikes and is forced to answer:
 
 ```text
   [watchdog] Your last calls all failed with the same kind of error. Read the error: it says what is al
@@ -79,19 +89,27 @@ With the watchdog, the same stuck model gets a nudge at step 3, ignores it, coll
   stop: forced_answer after 6 steps; interventions: ['error_streak', 'forced_answer']
 ```
 
-And a model that listens fixes its call after one nudge (`330 / 93`) and finishes in 5 steps.
+The answer is right (330 / 93 ≈ 3.55), and the stop reason says `forced_answer`. A model that listens does better still. After one nudge it fixes its call to `330 / 93` and finishes in 5 steps.
 
 ### Step 1: `steps()` normalises a transcript
 
-It groups the transcript into model steps: each assistant message's calls (tool name plus canonical JSON arguments) and the results that answer them, matched by `tool_call_id`. Every detector works on this one shape.
+Different agents write transcripts in different shapes. So the first job is to turn any of them into one shape.
+
+`steps()` groups a transcript into model steps. For each step, it records the assistant message's calls (tool name plus canonical JSON arguments) and the results that answer them, matched by `tool_call_id`.
+
+Every detector works on this one shape. That is what keeps each of them short.
 
 ### Step 2: The detectors
 
-Each detector is a short function that returns a `Finding(kind, step, evidence, fix)`. They're independent, so you can add your own (Exercise 3) without touching the others. `diagnose()` runs them all and sorts the findings by step.
+Each detector is a short function that returns a `Finding(kind, step, evidence, fix)`. The four fields answer the questions you would ask yourself: what pattern, at which step, what proof, and what to try.
+
+The detectors are independent, so you can add your own (Exercise 3) without touching the others. `diagnose()` runs them all and sorts the findings by step.
 
 ### Step 3: Reading a real trace
 
-`stuck_trace.json` is the real `llama3.2` run from Lesson 2, saved while this lesson was being written. It's in ReAct text format (`Action:` / `Observation:`), not native tool calls. `from_react()` converts it, so the same detectors read it:
+The repo includes `stuck_trace.json`. It is the real `llama3.2` run from Lesson 2, saved while this lesson was being written.
+
+It is in ReAct text format (`Action:` / `Observation:`), not native tool calls. `from_react()` converts it to the same internal shape, so the same detectors can read it:
 
 ```bash
 python3 main.py diagnose stuck_trace.json
@@ -104,11 +122,13 @@ python3 main.py diagnose stuck_trace.json
            fix: The model already has this. Tell it so, and ask for the answer.
 ```
 
-That's exactly what happened: it computed a ratio from remembered heights (with a unit mix-up), then spent four steps trying to round it with a function the calculator doesn't have. A diagnosis tool is only useful if it reads the traces you actually have. Converting to one internal shape keeps each detector simple.
+That matches what happened in the run. The model computed a ratio from remembered heights (with a unit mix-up). Then it spent four steps trying to round the result with a function the calculator doesn't have.
+
+The lesson here is about the tool, not the model. A diagnosis tool is only useful if it can read the traces you actually have. Converting to one internal shape keeps each detector simple.
 
 ### Step 4: What a real model actually did
 
-Running the same calculator tasks against `llama3.2` with **native** tool calling (9 runs, temperature 0.8, no watchdog), it never looped:
+You might expect stuck loops to be the main failure. So here is a test. I ran the same calculator tasks against `llama3.2` with **native** tool calling: 9 runs, temperature 0.8, no watchdog. It never looped.
 
 | Task | Runs | What happened |
 |------|------|---------------|
@@ -116,7 +136,11 @@ Running the same calculator tasks against `llama3.2` with **native** tool callin
 | 330 / 93, rounded to 2 decimals | 3 | 1 text tool call; 2 made one call, then answered "3.55" themselves |
 | 15% of 2,340, rounded | 3 | All 3 made one call, then answered without retrying |
 
-With this small model, the common failure was **giving up early**, not looping: 4 runs stopped with a call written as text, and 5 answered from their own arithmetic after one tool call. Lesson 11 shows a likely reason: after the first tool result, `llama3.2`'s chat template stops showing it the tool definitions. The text-format ReAct run looped, and native tool calling quit early. Your detectors have to cover both, which is why `text_tool_call` is in the list even though it isn't strictly "stuck".
+With this small model, the common failure was **giving up early**, not looping. Four runs stopped with a call written as text. Five answered from their own arithmetic after one tool call.
+
+Lesson 11 shows a likely reason. After the first tool result, `llama3.2`'s chat template stops showing the model the tool definitions. So it has nothing left to call.
+
+So the text-format ReAct run looped, and native tool calling quit early. Your detectors need to cover both. That is why `text_tool_call` is in the list, even though it isn't strictly "stuck".
 
 ### Run the tests
 
@@ -124,7 +148,11 @@ With this small model, the common failure was **giving up early**, not looping: 
 python3 -m unittest -v test_main
 ```
 
-Twelve tests: each detector's positive and negative cases, the ReAct adapter and the diagnosis of the real trace, and the watchdog's three outcomes (nudge works, nudge then force, patience).
+There are twelve tests. They cover:
+
+- each detector's positive and negative cases
+- the ReAct adapter, and the diagnosis of the real trace
+- the watchdog's three outcomes: the nudge works, nudge then force, and patience
 
 ## Use It
 

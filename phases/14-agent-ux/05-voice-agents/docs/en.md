@@ -16,39 +16,50 @@
 
 ## The Problem
 
-Text chat forgives a lot. A two-second wait is fine, the user can't interrupt mid-reply, and pauses don't mean anything. Voice forgives almost nothing:
-- **Pauses are ambiguous.** "I'd like to change my order… to arrive on Thursday": the half-second pause in the middle isn't the end of the turn.
-- **Silence feels broken.** In human conversation, the gap between one person stopping and the other starting is typically a few hundred milliseconds.
-- **People interrupt.** "No wait, Wednesday!" If the agent keeps talking, it seems not to be listening. If it stops but its history says it delivered the whole reply, its next turn refers to things the user never heard.
+Text chat forgives a lot. A two-second wait is fine. The user can't interrupt mid-reply. Pauses mean nothing.
+
+Voice forgives almost nothing. Three things go wrong:
+
+1. **Pauses are ambiguous.** Take "I'd like to change my order… to arrive on Thursday." The half-second pause in the middle is not the end of the turn.
+2. **Silence feels broken.** In human conversation, the gap between one person stopping and the other starting is usually a few hundred milliseconds.
+3. **People interrupt.** "No wait, Wednesday!" If the agent keeps talking, it seems deaf. If it stops, but its history says it delivered the whole reply, its next turn refers to things the user never heard.
 
 ## The Concept
 
 ### The pipeline and its budget
+
+Audio flows through five stages. Each one adds delay.
 
 ```text
 mic ─▶ VAD ─▶ end of turn? ─▶ STT final ─▶ agent (LLM TTFT + generation) ─▶ TTS ─▶ speaker
           wait for silence      ~150 ms        ~400 ms + tokens              ~180 ms to first audio
 ```
 
-The numbers in the simulation are illustrative, not measurements of any product. The point is how they add up. Every stage you can stream (STT partials, LLM tokens, TTS by sentence) takes its time off the critical path.
+The numbers in the simulation are illustrative. They are not measurements of any product. The point is how they add up.
+
+Every stage you can stream (STT partials, LLM tokens, TTS by sentence) takes its time off the critical path.
 
 ### End of turn
 
+The agent has to decide when you are done talking. The usual rule is "wait for N milliseconds of silence". Picking N is a trade-off.
+
 | Silence threshold | Effect |
 |-------------------|--------|
-| Too short | Thinking pauses end the turn: the agent answers half a question |
-| Too long | Every reply has dead air before it |
-| Better | A threshold plus a check on *what* was said: a trailing "to…" or "and…" suggests they're not done (semantic endpointing) |
+| Too short | Thinking pauses end the turn. The agent answers half a question. |
+| Too long | Every reply has dead air before it. |
+| Better | A threshold plus a check on *what* was said. A trailing "to…" or "and…" suggests they're not done. This is called semantic endpointing. |
 
 ### Barge-in
 
+Barge-in means the user speaks while the agent is talking. Not every sound counts.
+
 | Signal | Should it stop the agent? |
 |--------|---------------------------|
-| The agent's own voice, echoing into the mic | No: echo cancellation and a threshold |
-| A cough or a short noise | No: require ~200 ms of continuous speech |
-| The user speaking | Yes: stop audio, cancel the remaining generation, and listen |
+| The agent's own voice, echoing into the mic | No. Use echo cancellation and a threshold. |
+| A cough or a short noise | No. Require about 200 ms of continuous speech. |
+| The user speaking | Yes. Stop the audio, cancel the rest of the generation, and listen. |
 
-After a barge-in, the assistant message in the history must contain **only the words that were played**, marked as interrupted. Otherwise the model believes it said things the user never heard, and refers back to them.
+After a barge-in, the assistant message in the history must contain **only the words that were played**, marked as interrupted. If it holds the full planned reply, the model believes it said things the user never heard, and refers back to them.
 
 ## Build It
 
@@ -58,6 +69,8 @@ python3 main.py
 ```
 
 ### Step 1: end of turn
+
+Why: this is the "when do I start talking?" decision. The function walks the audio frames and counts quiet time after the user has spoken. When the quiet time reaches the threshold, the turn is over.
 
 ```python
 def end_of_turn(energy, silence_ms):
@@ -71,11 +84,18 @@ def end_of_turn(energy, silence_ms):
                 return (i + 1) * FRAME_MS
 ```
 
+The `heard` flag matters. Silence before the user starts talking must not count as an end of turn.
+
 ### Step 2: first audio
 
-With "whole reply", TTS starts after the last token. With "sentence by sentence", TTS starts as soon as the first sentence is complete, and the next ones are synthesised while the first one plays.
+Why: the user judges the agent by when the first sound arrives, not when the last one does. Two ways to start:
+
+- **Whole reply.** TTS starts after the last token is generated.
+- **Sentence by sentence.** TTS starts as soon as the first sentence is complete. The next sentences are synthesised while the first one plays.
 
 ### Step 3: barge-in
+
+Why: you need to ignore short noise, stop on real speech, and know how much of the reply was already played.
 
 ```python
 run = run + FRAME_MS if e > SPEECH_THRESHOLD else 0
@@ -83,6 +103,10 @@ if run >= confirm_ms:                                  # 200 ms of continuous sp
     heard = int(stop / 1000 * lat.words_per_s)         # words actually played so far
     return stop, " ".join(agent_words[:heard])
 ```
+
+1. `run` counts continuous speech. Any quiet frame resets it to 0.
+2. Once `run` reaches `confirm_ms` (200 ms), the barge-in is real.
+3. The code works out how many words were played by the stop time, and keeps only those.
 
 ### Output
 
@@ -112,11 +136,14 @@ if run >= confirm_ms:                                  # 200 ms of continuous sp
   history records: {'role': 'assistant', 'content': 'Sure, I can change that. [interrupted]'}
 ```
 
-Reading it:
+How to read it:
 
-- **500 ms survived the 460 ms pause, but only just.** Users pause longer than that, and a silence threshold alone is a fragile way to detect the end of a turn.
-- **Even with sentence streaming, the gap is 1.6 seconds,** most of it spent waiting to be sure the user had finished. That's why production systems predict end of turn instead of only waiting for silence, and start work speculatively.
-- **After the barge-in, the agent's history says only "Sure, I can change that."** That's all the user heard, so the next turn won't assume they heard "Thursday".
+1. **The 300 ms threshold cut the user off at 1800 ms.** The 460 ms thinking pause looked like an end of turn.
+2. **500 ms survived the 460 ms pause, but only just.** Users pause longer than that. A silence threshold alone is a fragile way to detect the end of a turn.
+3. **Sentence streaming saves 600 ms.** First audio comes at 880 ms instead of 1480 ms.
+4. **The gap is still 1.6 seconds** with the 700 ms wait added. Most of it is spent waiting to be sure the user finished. That's why production systems predict the end of turn and start work speculatively, instead of only waiting for silence.
+5. **Echo and the 100 ms cough did nothing.** Only real speech stopped the agent, 200 ms after it began (1800 ms to 2000 ms).
+6. **After the barge-in, the history says only "Sure, I can change that."** That's all the user heard, so the next turn won't assume they heard "Thursday".
 
 ### Run the tests
 

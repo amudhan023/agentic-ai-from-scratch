@@ -16,9 +16,17 @@
 
 ## The Problem
 
-Your refund agent returns JSON your backend parses. Most of the time it's fine. Sometimes the amount is a string, sometimes a field is missing, and once it refunded $120 on a $79 order. Your code either crashes on the bad JSON or, worse, accepts it.
+Your refund agent returns JSON that your backend parses. Most of the time it's fine. But sometimes:
 
-Validation alone isn't enough: a crash or a silent rejection doesn't fix anything. What you want is for every violation, whether a type error, a missing field or a business rule, to go back to the model as a precise message, with a limit on how many times it can try. That's the core of Pydantic AI.
+- the amount is a string
+- a field is missing
+- once, it refunded $120 on a $79 order
+
+Your code either crashes on the bad JSON or, worse, accepts it.
+
+Validation alone isn't enough. A crash or a silent rejection fixes nothing. You want every violation to go back to the model as a precise message. That covers type errors, missing fields and business rules. You also want a limit on how many times the model may try.
+
+That is the core of Pydantic AI.
 
 ## The Concept
 
@@ -34,14 +42,16 @@ Validation alone isn't enough: a crash or a silent rejection doesn't fix anythin
 | `UsageLimits(request_limit=50)` | Bounds model requests per run | same |
 | `FunctionModel`, `TestModel` | Offline models for tests | `scripted_llm` |
 
-**The retry loop for output:**
+### The retry loop for output
+
+Every reply from the model falls into one of four cases:
 
 | Model sends | Check | Result |
 |-------------|-------|--------|
-| Plain text | output_type isn't `str` | Retry: "please include your response in a tool call" |
-| `final_result` with bad types | schema validation | Retry with every field error listed |
-| `final_result` that breaks a rule | output validator raises `ModelRetry` | Retry with your message |
-| Valid `final_result` | all pass | Return the typed object |
+| Plain text | `output_type` isn't `str` | Retry: "please include your response in a tool call" |
+| `final_result` with bad types | Schema validation | Retry with every field error listed |
+| `final_result` that breaks a rule | Output validator raises `ModelRetry` | Retry with your message |
+| Valid `final_result` | All checks pass | Return the typed object |
 
 ## Build It
 
@@ -61,11 +71,22 @@ def get_order(ctx: RunContext[Deps], order_id: str) -> dict:
     return ctx.deps.orders[order_id]
 ```
 
-`ctx` is skipped when building the tool's schema; the model only sees `order_id`. In tests, `deps` is a dict. In production, it's your database client. No globals either way.
+`ctx` is skipped when the tool's schema is built. The model only sees `order_id`.
+
+- In tests, `deps` is a dict.
+- In production, it's your database client.
+- Either way, there are no globals.
 
 ### Step 2: validate everything, report everything
 
-`validate()` checks required fields, types (allowing int → float, like Pydantic's lax mode), `ge`/`le` constraints and unexpected fields, and reports all errors at once:
+`validate()` checks:
+
+- required fields
+- types (int is allowed for float, like Pydantic's lax mode)
+- `ge` / `le` constraints
+- unexpected fields
+
+It reports all errors at once:
 
 ```text
 4 validation error(s) for RefundDecision: order_id: Input should be a valid string, got 7; refund: Input should be a valid boolean, got 'yes'; amount: Field required; unexpected fields: ['extra']
@@ -81,7 +102,7 @@ schemas.append({"type": "function", "function": {
     "parameters": schema_for(self.output_type)}})
 ```
 
-Calling `final_result` is how the model says "I'm done". Its arguments go through `validate()` and then each output validator.
+Calling `final_result` is how the model says "I'm done". Its arguments go through `validate()`, and then through each output validator.
 
 ### Step 4: bounded retries
 
@@ -92,7 +113,7 @@ def retry(key, call_id, msg):
         raise UnexpectedModelBehavior(f"Exceeded maximum retries ({self.retries}) for {key}: {msg}")
 ```
 
-Counters are per tool and one for output, so a flaky search tool can't use up the output's retries.
+There is one counter per tool and one for output. A flaky search tool can't use up the output's retries.
 
 ### Step 5: run it
 
@@ -112,7 +133,7 @@ The $120 refund passed type validation but failed the business rule. The model g
 
 ### Step 6: the real library
 
-`with_pydantic_ai.py` builds the same agent on `pydantic-ai-slim` 2.71.0 with `FunctionModel`, which lets a Python function play the model:
+`with_pydantic_ai.py` builds the same agent on `pydantic-ai-slim` 2.71.0. It uses `FunctionModel`, which lets a Python function play the model:
 
 ```text
 tools offered: ['get_order'] + output tool: ['final_result']
@@ -122,7 +143,7 @@ output: RefundDecision(order_id='A-1001', refund=True, amount=79.0, reason='arri
 requests: 3, tool calls: 1
 ```
 
-Same output, same 3 requests and 1 tool call. Pydantic AI lists output tools separately from function tools, but to the model both are just tools, and the default output tool is named `final_result`.
+The output is the same, with the same 3 requests and 1 tool call. Pydantic AI lists output tools separately from function tools. To the model, both are just tools, and the default output tool is named `final_result`.
 
 ### Run the tests
 
@@ -136,23 +157,29 @@ python3 -m unittest -v
 |------|-------------|
 | Typed output | `output_type=YourModel` (also unions, lists, `NativeOutput`, `PromptedOutput` for other output modes) |
 | Business rules | `@agent.output_validator` raising `ModelRetry` |
-| Tool input problems | raise `ModelRetry` in the tool |
+| Tool input problems | Raise `ModelRetry` in the tool |
 | More attempts | `retries=2`, or `retries={"tools": 3, "output": 1}` for separate limits (2.71) |
 | Budgets | `usage_limits=UsageLimits(request_limit=…, …)` |
 | Unit tests | `TestModel` (auto-generates valid calls) or `FunctionModel` (you script it) |
 | Tracing | Logfire / OpenTelemetry integration (Phase 11) |
-| Multi-agent | call another agent inside a tool (delegation), or the graph library |
+| Multi-agent | Call another agent inside a tool (delegation), or use the graph library |
 
 ## Ship It
 
-`outputs/skill-typed-agent-contract.md` is a skill for designing a typed agent contract: deps type, output model with constraints, business-rule validators that raise `ModelRetry` with fix-it messages, retry and usage limits, and a `FunctionModel` test per failure path.
+`outputs/skill-typed-agent-contract.md` is a skill for designing a typed agent contract. It covers:
+
+1. The deps type.
+2. The output model with constraints.
+3. Business-rule validators that raise `ModelRetry` with fix-it messages.
+4. Retry and usage limits.
+5. A `FunctionModel` test for each failure path.
 
 ## Exercises
 
 1. **Easy.** Add `le=1000` to `amount` and send a $5,000 refund. Read the retry message.
 2. **Medium.** Make the output a union: `RefundDecision | Escalation`. How should the tools and `final_result` change?
 3. **Medium.** Give `get_order` its own retry limit of 3 while output stays at 1.
-4. **Hard.** Write a `TestModel`-style model for `main.py`: it reads the tool schemas and generates valid arguments automatically. Use it to smoke-test any agent without writing a script.
+4. **Hard.** Write a `TestModel`-style model for `main.py`. It reads the tool schemas and generates valid arguments automatically. Use it to smoke-test any agent without writing a script.
 
 ## Key Terms
 

@@ -16,12 +16,12 @@
 
 ## The Problem
 
-The simplest chat memory is a list: append every message, send the whole list. It works for ten turns. At a hundred turns it costs real money on every call (Phase 3 · Lesson 11), and eventually it no longer fits the context window at all.
+The simplest chat memory is a list: append every message, send the whole list. It works for ten turns. At a hundred turns it costs real money on every call (Phase 3 · Lesson 11). Eventually it no longer fits the context window at all.
 
-So you cut it. `history[-12:]` is the obvious first try, and it fails in two different ways:
+So you cut it. `history[-12:]` is the obvious first try, and it fails in two ways:
 
-1. **It forgets the user.** People introduce themselves, their goal and their constraints in the first message. A sliding window drops exactly that message first.
-2. **It breaks the request.** If the slice starts on a tool result, the result answers a tool call that is no longer there. OpenAI-compatible APIs reject that with an HTTP 400 error. Some local servers accept it silently and the model reads a weather report that answers nothing.
+1. **It forgets the user.** People give their name, goal and constraints in the first message. A sliding window drops exactly that message first.
+2. **It breaks the request.** If the slice starts on a tool result, the result answers a tool call that is no longer there. OpenAI-compatible APIs reject that with an HTTP 400 error. Some local servers accept it silently, and the model reads a weather report that answers nothing.
 
 ## The Concept
 
@@ -43,19 +43,19 @@ A history is not a flat list. It is a list of **units**:
 | Plain turn | one `user` or `assistant` message | Can be dropped alone |
 | Tool exchange | one `assistant` message with `tool_calls`, then one `tool` message per call | Keep all of it or none of it |
 
-Every API that supports tool calling requires each `tool` message to answer a `tool_call_id` from an earlier assistant message in the same request. Cutting between them produces an invalid request.
+Every API with tool calling requires each `tool` message to answer a `tool_call_id` from an earlier assistant message in the same request. Cutting between them makes an invalid request.
 
 ### Count in tokens, not messages
 
-"Last 12 messages" is a guess about size. One tool result can be longer than the twelve messages before it. A token window measures what you are actually limited by.
+"Last 12 messages" is a guess about size. One tool result can be longer than the twelve messages before it. A token window measures the thing you are actually limited by.
 
 ### Pin, then fill from the newest
 
-The token window does three things in order:
+The token window works in three steps:
 
 1. **Pin** the system prompt and the first user message. They hold who the agent is and what the user wants.
-2. **Fill** from the newest unit backwards until the next unit would not fit.
-3. **Mark** the gap with a short message ("[14 earlier messages were removed to save space]") so the model knows the history is incomplete and does not invent what was in it.
+2. **Fill** from the newest unit backwards, until the next unit would not fit.
+3. **Mark** the gap with a short message ("[14 earlier messages were removed to save space]"). The model then knows the history is incomplete, and does not invent what was in it.
 
 ## Build It
 
@@ -77,23 +77,29 @@ token window 600    20 msgs  ~  582 tokens  valid
                    answer: You're Arjun, and your budget is 1,500 euros.
 ```
 
-The answers come from `scripted()`, a stand-in model that answers only from its window. It answers the invalid "naive" history too; a real API would refuse it before any model saw it.
+The answers come from `scripted()`, a stand-in model that answers only from its window. It answers the invalid "naive" history too. A real API would refuse that history before any model saw it.
 
 ### Step 1: `groups()` and `validate()`
 
-`groups()` walks the history and attaches each `tool` message to the assistant message that called it. Every strategy that respects these units produces a valid request. `validate()` checks a history the way a provider does: each tool result must answer a pending call, and each call must get its results before the conversation moves on. Run it in your agent loop before every call; it turns a confusing 400 error into a clear message.
+`groups()` walks the history and attaches each `tool` message to the assistant message that called it. A strategy that respects these units always produces a valid request.
+
+`validate()` checks a history the way a provider does: each tool result must answer a pending call, and each call must get its results before the conversation moves on. Run it in your agent loop before every call. It turns a confusing 400 error into a clear message.
 
 ### Step 2: The naive slice
 
-`last_n_naive()` keeps the system prompt and `messages[-13:]`. With 13, the slice starts exactly on the result of `call_7`, and the request is invalid. Change `n` to 12 and it happens to be valid. That is the danger: it works in your tests and breaks on a conversation with a slightly different shape.
+`last_n_naive()` keeps the system prompt and `messages[-13:]`. With 13, the slice starts exactly on the result of `call_7`, and the request is invalid. With 12 it happens to be valid.
+
+That is the danger. It works in your tests and breaks on a conversation with a slightly different shape.
 
 ### Step 3: The safe slice
 
-`last_n_safe()` drops leading `tool` messages until the tail starts on a whole unit. The request is valid, and the agent still cannot remember the user's name. Safe is not the same as useful.
+`last_n_safe()` drops leading `tool` messages until the tail starts on a whole unit. The request is valid, but the agent still can't remember the user's name. Safe is not the same as useful.
 
 ### Step 4: The token window
 
-`token_window()` pins the system prompt and the first user turn, reserves room for the marker, then adds whole units from the newest backwards. With a 600-token budget it keeps 20 of 36 messages, stays under budget, and still knows who Arjun is. `test_token_window_fits_pins_and_marks` checks the budget, validity and the pin at four sizes.
+`token_window()` pins the system prompt and the first user turn, reserves room for the marker, then adds whole units from the newest backwards.
+
+With a 600-token budget it keeps 20 of 36 messages, stays under budget, and still knows who Arjun is. `test_token_window_fits_pins_and_marks` checks the budget, validity and the pin at four sizes.
 
 ### Step 5: Try it on a real model
 
@@ -103,7 +109,10 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-Each buffer is sent as-is and the reply printed. Two things to look for: whether your server returns an error for the naive history (hosted APIs do; some local servers do not), and whether the model, when it has no name in its window, says so or makes one up.
+Each buffer is sent as-is and the reply is printed. Look for two things:
+
+1. Does your server return an error for the naive history? Hosted APIs do. Some local servers don't.
+2. When the model has no name in its window, does it say so, or make one up?
 
 ### Run the tests
 
@@ -111,7 +120,16 @@ Each buffer is sent as-is and the reply printed. Two things to look for: whether
 python3 -m unittest -v test_main
 ```
 
-Ten tests: unit grouping, validation in both directions, the naive slice orphaning a result, the safe slice staying valid for every `n`, the token window at four budgets, forgetting without the pin, no marker when nothing is cut, and scripted recall.
+There are ten tests:
+
+- unit grouping
+- validation in both directions
+- the naive slice orphaning a result
+- the safe slice staying valid for every `n`
+- the token window at four budgets
+- forgetting without the pin
+- no marker when nothing is cut
+- scripted recall
 
 ## Use It
 
@@ -126,7 +144,7 @@ Read the defaults. Several frameworks trim by message count, and several need an
 
 ## Ship It
 
-`outputs/skill-history-buffer.md` is a skill that adds a safe history buffer to an agent: unit grouping, a validator run before every call, a token window with pinned messages and a cut marker, and tests for every budget.
+`outputs/skill-history-buffer.md` is a skill that adds a safe history buffer to an agent. It has unit grouping, a validator run before every call, a token window with pinned messages and a cut marker, and tests for every budget.
 
 ## Exercises
 

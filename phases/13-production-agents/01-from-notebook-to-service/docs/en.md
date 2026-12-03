@@ -16,19 +16,32 @@
 
 ## The Problem
 
-The notebook version works: `answer = run_agent("What is our refund window?")`. Then you wrap it in a web framework, one route, `return run_agent(request.json["task"])`, and deploy it.
+In a notebook, the agent is one line:
 
-Here's what goes wrong next:
-- **Long runs hit a timeout.** An agent run takes 40 seconds, and the load balancer times out at 30. The client retries, and now two runs are doing the same work.
-- **A missing field crashes the request.** Someone posts `{"prompt": ...}` instead of `{"task": ...}`, and the traceback goes back as a 500.
-- **A burst starts too many runs.** Fifty requests arrive at once, each run calls a model, and you hit the provider's rate limit with fifty runs in flight.
-- **Deploys cut runs off.** The platform deploys a new version and sends your process `SIGTERM`, killing a run halfway through a refund.
+```python
+answer = run_agent("What is our refund window?")
+```
 
-None of this is about the agent. It's about the service around it.
+So the first deploy is easy. You wrap it in a web framework, add one route, and ship:
+
+```python
+return run_agent(request.json["task"])
+```
+
+It works in the demo. Then real traffic arrives, and four things go wrong.
+
+1. **Long runs hit a timeout.** A run takes 40 seconds. The load balancer gives up at 30. The client retries, and now two runs do the same work.
+2. **A missing field crashes the request.** Someone posts `{"prompt": ...}` instead of `{"task": ...}`. The traceback goes back to them as a 500.
+3. **A burst starts too many runs.** Fifty requests arrive at once. Each run calls a model. You hit the provider's rate limit with fifty runs in flight.
+4. **Deploys cut runs off.** The platform ships a new version and sends your process `SIGTERM`. A run dies halfway through a refund.
+
+None of these bugs is in the agent. They are all in the service around it. This lesson builds that service.
 
 ## The Concept
 
-### Synchronous vs asynchronous runs
+### Why runs should be asynchronous
+
+The fix for most of the problems above is one design choice: don't make the client wait for the answer. Return a run id right away, and let the client check back.
 
 | | `POST` returns the answer | `POST` returns `202` + run id |
 |-|---------------------------|-------------------------------|
@@ -38,6 +51,8 @@ None of this is about the agent. It's about the service around it.
 | Status | Gone if the connection drops | `GET /v1/runs/{id}` any time |
 
 ### The checklist
+
+Each concern gets one small mechanism. Here is the whole list, with the HTTP status code each one uses.
 
 | Concern | Here | Status code |
 |---------|------|-------------|
@@ -51,7 +66,14 @@ None of this is about the agent. It's about the service around it.
 | Platform probes | `/healthz` (alive), `/readyz` (should get traffic) | 200 / 503 |
 | Deploys | Stop accepting, drain in-flight runs, then exit | 503 while draining |
 
-**Liveness vs readiness.** `/healthz` says "don't restart me". `/readyz` says "send me traffic". While draining, the service is alive but not ready, so the load balancer stops routing to it before it exits.
+### Liveness vs readiness
+
+These two probes sound alike, but they answer different questions.
+
+- `/healthz` says "don't restart me."
+- `/readyz` says "send me traffic."
+
+While the service drains for a deploy, it is alive but not ready. The load balancer sees `/readyz` fail and stops routing to it. Then the service can finish its runs and exit without new work arriving.
 
 ## Build It
 
@@ -62,9 +84,16 @@ python3 main.py
 
 ### Step 1: keep the agent a plain function
 
-`run_agent(task, llm, tools, max_steps, deadline)` knows nothing about HTTP. The service calls it from a worker thread. That keeps the agent testable on its own, and lets you swap in a queue (Lesson 3) or durable execution (Lesson 2) later.
+`run_agent(task, llm, tools, max_steps, deadline)` knows nothing about HTTP. The service calls it from a worker thread.
+
+Why do it this way?
+
+- You can test the agent on its own.
+- You can swap the thread pool for a queue (Lesson 3) or durable execution (Lesson 2) later, without touching the agent.
 
 ### Step 2: validate, then admit
+
+Every request goes through two gates. First, is the input valid? Second, is there room to run it?
 
 ```python
 if not isinstance(task, str) or not task.strip():
@@ -77,13 +106,17 @@ self.pool.submit(self._execute, run)
 return 202, accepted, {"Location": f"/v1/runs/{run.id}"}
 ```
 
-The semaphore counts running *and* waiting runs. When it's full, the service says no immediately, which a client can retry, instead of queueing work it will never get to.
+The semaphore counts running runs *and* waiting runs. When it is full, the service says no right away. A client can retry that. The alternative is to queue work the service will never get to.
 
-The `accepted` snapshot fixed a real bug. The first version returned `run.status` after submitting, and the fast run had already finished, so the `202` said `"succeeded"`.
+One line in this snippet fixed a real bug. The first version returned `run.status` after submitting the job. A fast run had already finished by then, so the `202` said `"succeeded"`. The `accepted` snapshot is taken before the worker can touch the run.
 
 ### Step 3: deadlines and failures
 
-The worker wraps every run in `try/finally`, so a crash marks that run `failed` and always releases its slot. The deadline is checked between steps.
+The worker wraps every run in `try/finally`.
+
+- A crash marks that run `failed`.
+- The slot is always released, so one bad run can't use up capacity.
+- The deadline is checked between steps.
 
 ### Step 4: shutdown
 
@@ -92,6 +125,8 @@ def shutdown(self):
     self.accepting = False                  # new POSTs get 503, /readyz says draining
     self.pool.shutdown(wait=True)           # in-flight runs finish
 ```
+
+The order matters. Stop accepting first, then wait for what is already running.
 
 ### Output
 
@@ -117,7 +152,17 @@ graceful shutdown
   GET /readyz after shutdown         503  {"status": "draining"}
 ```
 
-Look at "timeout after 1.51s" with a 1.0s deadline. The deadline is checked *between* steps, so it can't interrupt a tool call that's already blocking. A deadline bounds the number of steps. Each tool still needs its own timeout (the sandbox in Phase 12 had one), and the model call needs an HTTP timeout.
+How to read it:
+
+1. **Bad input** gets a `400` and a reason, never a traceback.
+2. **The async run** returns `202` with a `Location` header. Polling that URL shows the result.
+3. **The repeated POST** with the same `Idempotency-Key` returns the same run, not a new one.
+4. **Overload.** Two workers plus two queue slots means four requests fit. The last two get `503` with `Retry-After`.
+5. **Shutdown.** The in-flight run finishes first. After that, new requests get `503` and `/readyz` says `draining`.
+
+Look at "timeout after 1.51s" with a 1.0s deadline. The deadline is checked *between* steps, so it can't interrupt a tool call that is already blocking.
+
+That tells you what a deadline is: it limits the number of steps, not the time inside one. Each tool still needs its own timeout (the sandbox in Phase 12 had one), and the model call needs an HTTP timeout.
 
 ### Run the tests
 
@@ -126,6 +171,8 @@ python3 -m unittest -v
 ```
 
 ## Use It
+
+This lesson uses the standard library so you can see every part. In production you swap each part for a stronger one.
 
 | Concern | Here | Typical production stack |
 |---------|------|--------------------------|
@@ -136,7 +183,7 @@ python3 -m unittest -v
 | Idempotency | In-memory key map | A unique constraint on the key in the database, with expiry |
 | Status updates | Polling | Server-sent events or websockets (Phase 14) |
 
-Everything in memory here disappears on restart. That's the problem Lesson 2 fixes.
+Everything held in memory here disappears on restart. That is the problem Lesson 2 fixes.
 
 ## Ship It
 

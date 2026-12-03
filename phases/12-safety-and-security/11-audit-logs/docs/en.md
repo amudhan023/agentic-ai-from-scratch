@@ -16,7 +16,12 @@
 
 ## The Problem
 
-Finance asks why the agent paid €8,400 to an IBAN nobody recognises. You open your traces. They show the tool call, but the spans from that hour were sampled out except one. The email the agent read was logged in full, including the supplier's bank details and a customer's address, so the trace store is now a privacy problem of its own. The approval isn't in the trace at all; it lived in a Slack thread. And when the security team asks whether anyone could have edited these records, the honest answer is "anyone with write access to the log bucket".
+Finance asks why the agent paid €8,400 to an IBAN nobody recognises. You open your traces, and four things go wrong:
+
+1. The tool call is there, but the spans from that hour were sampled out except one.
+2. The email the agent read was logged in full, including the supplier's bank details and a customer's address. The trace store is now a privacy problem of its own.
+3. The approval isn't in the trace at all. It lived in a Slack thread.
+4. The security team asks whether anyone could have edited these records. The honest answer is "anyone with write access to the log bucket".
 
 You need a record built for investigations: complete, linked by cause, minimal in content, and tamper-evident.
 
@@ -42,11 +47,11 @@ You need a record built for investigations: complete, linked by cause, minimal i
 | tool_result | Trust level (internal / untrusted), content hash and length |
 | decision | allow / ask / deny, the rule and layer (Lesson 6), the approver, a hash of what they were shown (Lesson 9) |
 
-The `cause` field is what makes investigations fast. The payment's cause is the untrusted email; the email's cause is the call that read it; and so on up to the user's request.
+The `cause` field is what makes investigations fast. The payment's cause is the untrusted email. The email's cause is the call that read it. And so on, up to the user's request.
 
 ### Tamper evidence
 
-Each entry stores the previous entry's MAC, and its own MAC is an HMAC over its contents with a key the log service holds and the agent doesn't:
+Each entry stores the previous entry's MAC. Its own MAC is an HMAC over its contents, using a key the log service holds and the agent doesn't.
 
 | Change | How it's detected |
 |--------|-------------------|
@@ -56,11 +61,16 @@ Each entry stores the previous entry's MAC, and its own MAC is an HMAC over its 
 | Truncate the tail | Invisible to the chain alone. Caught by an **anchor**: the head (count + last MAC) published somewhere else |
 | Rewrite everything | Needs the key; without it, every MAC fails |
 
-This is tamper-*evident*, not tamper-*proof*. Someone can still delete the file. Ship entries to append-only storage (object lock, a separate account) as they're written.
+This is tamper-*evident*, not tamper-*proof*. Someone can still delete the file. So ship entries to append-only storage (object lock, a separate account) as they're written.
 
 ### Minimise content
 
-Hash content instead of storing it: `{"hash": "sha256:...", "chars": 140}`. You can't read the email from the log, but given the email from the mail server you can prove it's the one the agent read. Store full content, if at all, in a separate restricted store with shorter retention.
+Hash content instead of storing it: `{"hash": "sha256:...", "chars": 140}`.
+
+- You can't read the email from the log.
+- But given the email from the mail server, you can prove it's the one the agent read.
+
+If you must keep full content, put it in a separate restricted store with shorter retention.
 
 ## Build It
 
@@ -89,6 +99,8 @@ elif k in ("content", "body") and isinstance(v, str):
     out[k] = {"hash": digest(v), "chars": len(v)}
 ```
 
+Secrets are dropped, and bulky content becomes a hash plus a length. This happens before the entry is hashed into the chain, so nothing sensitive is ever written.
+
 ### Step 3: verify
 
 ```python
@@ -99,6 +111,8 @@ if e["prev"] != prev:
 if not hmac.compare_digest(e["mac"], hmac.new(self.key, canonical(body), hashlib.sha256).hexdigest()):
     return False, f"entry {i}: contents changed after it was written"
 ```
+
+Each entry is checked three ways: its position, its link to the one before, and its own MAC.
 
 ### Step 4: ask why
 
@@ -148,9 +162,13 @@ is this the email that was read?   True
 api_key in the log:                [omitted]
 ```
 
-The investigation takes one call: the payment's direct cause is an **untrusted** email (#4), the IBAN in the call is not one from the invoice list, and the decision entry shows a human approved it under the org rule. That points at two fixes: the IBAN should have been checked against the supplier record (Lesson 4), and the approval card should have shown that the IBAN was new (Lesson 9).
+How to read it:
 
-Note the last two tampering lines: dropping the final entry passes the chain check on its own. Only the published anchor reveals it.
+- **The investigation takes one call.** The payment's direct cause is an **untrusted** email (#4). The IBAN in the call is not one from the invoice list. The decision entry shows a human approved it under the org rule.
+- **That points at two fixes.**
+  1. Check the IBAN against the supplier record (Lesson 4).
+  2. Make the approval card show that the IBAN was new (Lesson 9).
+- **Every tampering attempt is caught**, with one exception. Look at the last two tampering lines: dropping the final entry passes the chain check on its own. Only the published anchor reveals it.
 
 ### Run the tests
 
@@ -171,7 +189,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-audit-log.md` is a skill for designing an agent audit log: the event list with required fields, minimisation rules, the chain and anchoring scheme, storage and retention, and the "why" queries investigators will run.
+`outputs/skill-agent-audit-log.md` is a skill for designing an agent audit log. It covers:
+
+1. The event list with required fields.
+2. Minimisation rules.
+3. The chain and anchoring scheme.
+4. Storage and retention.
+5. The "why" queries investigators will run.
 
 ## Exercises
 

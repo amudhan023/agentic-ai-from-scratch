@@ -16,9 +16,15 @@
 
 ## The Problem
 
-"Book the cheapest Lyon–Paris train arriving before 10:00." The search returns three trains. The cheapest, T3 at 39 euros, arrives at 10:25. A model that goes straight from the search result to `book()` often grabs the cheapest one, because "cheapest" is the most salient word in the request. The constraint is right there; it just wasn't applied.
+Take this request: "Book the cheapest Lyon–Paris train arriving before 10:00."
 
-Chain-of-thought prompting (Wei et al., 2022) showed that writing out intermediate steps improves multi-step reasoning. ReAct (Phase 3 · Lesson 2) applied the idea to agents: a thought before each action. Two things are less often said. First, the thought is text, and the action is a separate output; nothing forces them to agree. Second, thinking costs tokens and latency on every step, and whether it pays off depends on the model and the task. You find out by measuring.
+The search returns three trains. The cheapest, T3 at 39 euros, arrives at 10:25. That is too late. A model that goes straight from the search result to `book()` often picks T3 anyway. "Cheapest" is the loudest word in the request, so it wins. The arrival constraint is right there, but nobody applied it.
+
+Two ideas help here, and each has a catch:
+
+1. **Chain-of-thought prompting** (Wei et al., 2022) showed that writing out intermediate steps improves multi-step reasoning. ReAct (Phase 3 · Lesson 2) applied this to agents: a thought before each action.
+2. **The catch, part one.** The thought is text. The action is a separate output. Nothing forces them to agree.
+3. **The catch, part two.** Thinking costs tokens and latency on every step. Whether it pays off depends on your model and your task. You find out by measuring.
 
 ## The Concept
 
@@ -29,7 +35,7 @@ Chain-of-thought prompting (Wei et al., 2022) showed that writing out intermedia
 | **Act** | Nothing | Applies the obvious criterion, drops the others |
 | **Think** | `Thought: <constraints>; <candidates>; <choice and why>` | Slower; and the action can still differ from the thought |
 
-Many reasoning models now think internally before answering (Lesson 9). This lesson is about the explicit, visible version you control with the prompt: useful for any model, and inspectable.
+Many reasoning models now think internally before answering (Lesson 9). This lesson covers the explicit, visible version that you control with the prompt. It works with any model, and you can inspect it.
 
 ### Three checks, in code
 
@@ -39,11 +45,13 @@ Many reasoning models now think internally before answering (Lesson 9). This les
 | **Correctness** | Is it the best train that meets them? | Valid but suboptimal choices |
 | **Consistency** | Does the last thought name the train that was booked? | Right reasoning, wrong action |
 
-The consistency check is deliberately simple: the last train id mentioned in the thought must be the id in the call. It's a heuristic (a thought that ends with "not T3" would fool it), and it is cheap enough to run on every step.
+The consistency check is deliberately simple. The last train id in the thought must equal the id in the call.
+
+It is a heuristic. A thought that ends with "not T3" would fool it. But it is cheap enough to run on every step.
 
 ### Thoughts are for the agent and for you
 
-Thoughts belong in traces (Phase 0 · Lesson 7), where they explain decisions when something goes wrong. They don't belong in the user's reply. The check `leaked` flags a reply that contains "Thought:".
+Thoughts belong in traces (Phase 0 · Lesson 7). There they explain decisions when something goes wrong. They don't belong in the user's reply. The `leaked` check flags any reply that contains "Thought:".
 
 ## Build It
 
@@ -64,19 +72,31 @@ style: think
   task 3: booked T6 (best T7)  correct=False  meets constraints=True  thought matches action=False  thought chars=113  thoughts leaked to user=False
 ```
 
-The offline transcripts are hand-built (`STAND_INS`) so each outcome appears once; they're not a measurement of any model. The checks that judge them are real.
+The offline transcripts are hand-built (`STAND_INS`), so that each outcome appears once. They don't measure any model. The checks that judge them are real.
+
+What the output shows:
 
 - **Act** books the cheapest train and ignores the constraints on tasks 1 and 3. The constraint check catches both.
-- **Think** gets tasks 1 and 2 right, at a cost of about 100 characters of thought per booking.
-- **Task 3, think:** the thought correctly narrows to T6 and T7 and picks T7, and the call books T6. T6 meets every constraint, so the constraint check passes it. Only the consistency check notices that the action didn't follow the reasoning. Without it, the visible reasoning would make the wrong booking look justified.
+- **Think** gets tasks 1 and 2 right. It costs about 100 characters of thought per booking.
+- **Task 3 with think is the interesting case.** The thought correctly narrows the choice to T6 and T7, and picks T7. Then the call books T6.
+  - T6 meets every constraint, so the constraint check passes it.
+  - Only the consistency check sees that the action didn't follow the reasoning.
+  - Without that check, the visible reasoning would make the wrong booking look justified.
 
 ### Step 1: `run()`
 
-A normal tool loop (search, book, reply) that also collects every `Thought:` line, records what was booked, and at the moment of `book()` compares the last thought's last train id with the booked id. It then scores the booking against the constraints and against `best()`, the correct answer computed in code.
+This is a normal tool loop (search, book, reply). It also does four extra things:
+
+1. Collects every `Thought:` line.
+2. Records what was booked.
+3. At the moment of `book()`, compares the last thought's last train id with the booked id.
+4. Scores the booking against the constraints, and against `best()`, the correct answer computed in code.
 
 ### Step 2: The prompts
 
-`SYSTEM["think"]` asks for one line starting with "Thought:" before every tool call, naming the constraints and the chosen id, and tells the model not to put thoughts in the reply. Asking for the id explicitly is what makes the consistency check possible.
+`SYSTEM["think"]` asks for one line starting with "Thought:" before every tool call. The line must name the constraints and the chosen id. The prompt also tells the model not to put thoughts in the reply.
+
+Asking for the id explicitly is what makes the consistency check possible.
 
 ### Step 3: Run the experiment
 
@@ -86,7 +106,20 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live 5
 ```
 
-Both styles, three tasks, five runs each at temperature 0.7. Count, per style: correct bookings, constraint violations, inconsistent thoughts, thought length, leaks. Predict first: does thinking help your model on task 1? On task 2, where there's nothing to reason about, does it just cost tokens? Small models sometimes write the thought *inside* the reply or skip it entirely; the counters show both.
+This runs both styles on three tasks, five runs each, at temperature 0.7. Per style, count:
+
+- correct bookings
+- constraint violations
+- inconsistent thoughts
+- thought length
+- leaks
+
+Predict before you look:
+
+1. Does thinking help your model on task 1?
+2. On task 2, where there's nothing to reason about, does it just cost tokens?
+
+Small models sometimes write the thought *inside* the reply, or skip it entirely. The counters show both.
 
 ### Run the tests
 
@@ -94,7 +127,15 @@ Both styles, three tasks, five runs each at temperature 0.7. Count, per style: c
 python3 -m unittest -v test_main
 ```
 
-Seven tests: the best train per task, the constraint check, act ignoring constraints, think catching the slip, thoughts costing characters without leaking, leak detection, and an unknown train being invalid.
+There are seven tests:
+
+- the best train for each task
+- the constraint check
+- act ignoring constraints
+- think catching the slip
+- thoughts costing characters without leaking
+- leak detection
+- an unknown train being invalid
 
 ## Use It
 
@@ -107,14 +148,20 @@ Seven tests: the best train per task, the constraint check, act ignoring constra
 
 ## Ship It
 
-`outputs/skill-reasoned-actions.md` is a skill that adds visible reasoning to an agent's tool calls: a prompt contract, thought parsing, thought–action consistency and constraint checks in code, keeping thoughts in traces and out of replies, and an act-vs-think experiment.
+`outputs/skill-reasoned-actions.md` is a skill that adds visible reasoning to an agent's tool calls. It covers:
+
+- a prompt contract
+- thought parsing
+- thought–action consistency and constraint checks in code
+- thoughts kept in traces and out of replies
+- an act-versus-think experiment
 
 ## Exercises
 
 1. **Easy.** Add a fourth task with no valid train (arrive before 06:00). What should the agent do? Add a check for "booked something when nothing was valid".
 2. **Medium.** Move the reasoning into the tool call: add a required `reason` argument to `book`. Is the consistency check easier or harder to write?
 3. **Medium.** Make the consistency check stricter: every train id the thought rules out must not be the one booked. Which thought phrasings break it?
-4. **Hard.** Run `--live 20` and compute, per style, accuracy with a 95% interval (the bootstrap from Phase 5 · Lesson 10 works on 0/1 outcomes too). Is the difference real for your model?
+4. **Hard.** Run `--live 20` and compute, per style, the accuracy with a 95% interval (the bootstrap from Phase 5 · Lesson 10 works on 0/1 outcomes too). Is the difference real for your model?
 
 ## Key Terms
 

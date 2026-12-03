@@ -16,11 +16,23 @@
 
 ## The Problem
 
-"Migrate all 200 modules from `print` to `logging`." An agent starts well. By module 40 its context is full of old diffs and test output; quality drops, it forgets the pattern it settled on, and it starts re-editing files it already did. At module 73 the laptop sleeps, the process dies, and when you restart there's no record of which modules are done, which are half-done, or why module 51 was skipped.
+Take this task: "Migrate all 200 modules from `print` to `logging`." Here is how it goes wrong.
 
-Long tasks fail for two separate reasons: **context** (one window can't hold the whole history) and **lifetime** (one process can't be trusted to survive). The fix for both is the same: the agent's memory of the task lives in files, not in its context.
+1. The agent starts well.
+2. By module 40, its context is full of old diffs and test output. Quality drops. It forgets the pattern it settled on and re-edits files it already did.
+3. At module 73, the laptop sleeps and the process dies.
+4. On restart, nothing records which modules are done, which are half-done, or why module 51 was skipped.
+
+Long tasks fail for two separate reasons:
+
+- **Context.** One window can't hold the whole history.
+- **Lifetime.** One process can't be trusted to survive.
+
+The fix for both is the same: the agent's memory of the task lives in files, not in its context.
 
 ## The Concept
+
+**What goes on disk:**
 
 | State | File | Written when | Read when |
 |-------|------|--------------|-----------|
@@ -36,7 +48,12 @@ Long tasks fail for two separate reasons: **context** (one window can't hold the
 | `in_progress` | Started; maybe half-edited, maybe finished but unverified | **Run the check first**, then fix or mark done |
 | `done` + `verified` | Check passed after the last edit | Skip |
 
-**Session loop:** fresh context = instructions + `PROGRESS.md` + the remaining todo items. Work item by item. When the transcript passes the budget, the harness says "write a note and stop". The next session starts from files, not from the transcript.
+**Session loop:**
+
+1. A fresh context holds the instructions, `PROGRESS.md` and the remaining todo items.
+2. The agent works item by item.
+3. When the transcript passes the budget, the harness says "write a note and stop".
+4. The next session starts from the files, not from the transcript.
 
 ## Build It
 
@@ -45,7 +62,7 @@ cd code
 python3 main.py
 ```
 
-The demo migrates 8 modules with a 6,000-character context budget and kills the process in session 2 right after editing `mod_04`.
+The demo migrates 8 modules with a 6,000-character context budget. It kills the process in session 2, right after editing `mod_04`.
 
 ### Step 1: state that survives crashes
 
@@ -66,7 +83,7 @@ def mark_done(self, id):
         return f"error: run_check({id!r}) must pass after the last edit before it can be marked done"
 ```
 
-The same rule as Lesson 1, applied per item: edits clear the item's check result.
+This is the same rule as Lesson 1, applied per item. Edits clear the item's check result.
 
 ### Step 3: the harness forces handoffs
 
@@ -75,11 +92,24 @@ if size > budget_chars and not warned:
     messages.append({"role": "user", "content": "Context nearly full: write a note for your next session, then stop."})
 ```
 
-The model decides *what* to write; the harness decides *when*. Waiting for the model to notice its context is full doesn't work: it can't see its own context size.
+The model decides *what* to write. The harness decides *when*. Waiting for the model to notice its context is full doesn't work, because it can't see its own context size.
 
 ### Step 4: a scripted model that only knows its context
 
-The offline "model" is a deterministic policy. It plans from the todo list in its first message, reacts to tool results, and re-checks `in_progress` items first. It never reads the disk directly, so it's in the same position as a real model starting a fresh session. While writing it we hit a bug worth knowing: after finishing its last item, its plan list was empty, so it re-read the *original* todo list from its first message and kept re-checking and re-marking `mod_08` until the budget stopped it. The harness's budget turned an endless loop into one wasted session. The fix was to tell "not planned yet" apart from "nothing left".
+The offline "model" is a deterministic policy:
+
+- It plans from the todo list in its first message.
+- It reacts to tool results.
+- It re-checks `in_progress` items first.
+- It never reads the disk directly, so it's in the same position as a real model starting a fresh session.
+
+While writing it we hit a bug worth knowing:
+
+1. After finishing its last item, its plan list was empty.
+2. So it re-read the *original* todo list from its first message.
+3. It kept re-checking and re-marking `mod_08` until the budget stopped it.
+
+The harness's budget turned an endless loop into one wasted session. The fix was to tell "not planned yet" apart from "nothing left".
 
 ### Step 5: run it
 
@@ -102,7 +132,18 @@ Goal: replace print() with logging in every module under src/.
 same task in one unbounded session: peak context 12,671 chars
 ```
 
-Session 2 died with `mod_04` edited but not marked done. Session 3 found it `in_progress`, ran the check first (it passed, since the edit had completed), marked it done, and moved on. Session 3 handed off partway through `mod_08`, and session 4 again checked first, found it incomplete, finished it, and verified it. The ~6,600-character peak per session is the budget plus the step that crossed it. It stays flat however many modules there are, while the single session's context grows with every module: 12,671 characters for 8 modules, and it would keep growing.
+What happened, session by session:
+
+1. **Session 1** finished 3 items and handed off.
+2. **Session 2** died with `mod_04` edited but not marked done.
+3. **Session 3** found `mod_04` as `in_progress` and ran the check first. It passed, since the edit had completed. Session 3 marked it done and moved on, then handed off partway through `mod_08`.
+4. **Session 4** checked `mod_08` first and found it incomplete. It finished and verified it.
+
+On context size:
+
+- The ~6,600-character peak per session is the budget plus the step that crossed it.
+- It stays flat however many modules there are.
+- The single session's context grows with every module: 12,671 characters for 8 modules, and it would keep growing.
 
 ### Run the tests
 
@@ -120,11 +161,24 @@ python3 -m unittest -v
 | Compaction | Summarising the transcript in place (Phase 4 · Context compaction), the alternative to a full handoff |
 | Durable execution | Workflow engines (Temporal, LangGraph checkpointers) for agents that must survive restarts |
 
-Compaction and handoff solve the same problem differently. Compaction keeps one session going by summarising it. Handoff ends the session and starts clean from files. Handoff is more robust to crashes and drift, because the files are the source of truth, not a summary of a transcript.
+Compaction and handoff solve the same problem differently:
+
+- **Compaction** keeps one session going by summarising it.
+- **Handoff** ends the session and starts clean from files.
+
+Handoff is more robust to crashes and drift, because the files are the source of truth, not a summary of a transcript.
 
 ## Ship It
 
-`outputs/skill-long-horizon-harness.md` is a skill for setting up a long-running agent task: todo and progress files, item statuses, verification per item, a per-session context budget with forced handoffs, atomic writes, checkpoints, and a "re-check in_progress first" rule.
+`outputs/skill-long-horizon-harness.md` is a skill for setting up a long-running agent task. It covers:
+
+- todo and progress files
+- item statuses
+- verification per item
+- a per-session context budget with forced handoffs
+- atomic writes
+- checkpoints
+- a "re-check in_progress first" rule
 
 ## Exercises
 

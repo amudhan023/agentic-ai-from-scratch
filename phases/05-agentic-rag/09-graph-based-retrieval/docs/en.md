@@ -16,20 +16,25 @@
 
 ## The Problem
 
-"Who should I page if a checkout dependency breaks?" The answer is in six sentences across the documentation:
+"Who should I page if a checkout dependency breaks?" The answer is spread over six sentences in the documentation:
 
 ```
 checkout service --depends_on--> inventory service    inventory service <--owns-- warehouse team <--leads-- Mina Shah
 checkout service --depends_on--> fraud service        fraud service     <--owns-- risk team      <--leads-- Tom Berg
 ```
 
-None of those six sentences looks like the question. "Mina Shah leads the warehouse team" shares no words with "page if a checkout dependency breaks". Vector search finds the first hop (the sentences mentioning checkout) and stops. Lesson 5's decomposition could chain searches, one model call per hop, and only if the model plans the right steps.
+None of those six sentences looks like the question. "Mina Shah leads the warehouse team" shares no words with "page if a checkout dependency breaks".
 
-Many organisational and technical questions have this shape: ownership, dependencies, reporting lines, which policy applies to which product. Their answers are paths, and paths are what graphs store.
+- **Vector search** finds the first hop (the sentences that mention checkout) and stops.
+- **Lesson 5's decomposition** can chain searches, but it costs one model call per hop, and only works if the model plans the right steps.
+
+Many organisational and technical questions have this shape: ownership, dependencies, reporting lines, which policy applies to which product. Their answers are paths. Graphs store paths.
 
 ## The Concept
 
 ### Text to triples
+
+A **triple** is one fact in the form (subject, relation, object).
 
 | Sentence | Triple |
 |----------|--------|
@@ -38,17 +43,24 @@ Many organisational and technical questions have this shape: ownership, dependen
 | The checkout service depends on the fraud service. | (checkout service, depends_on, fraud service) |
 | The payments team meets on Tuesdays. | *(nothing: no pattern for it)* |
 
-Here, extraction is a list of regular expressions. In practice a model does it, with a schema of allowed relations (Phase 1 · Lesson 6). Either way, extraction **loses information**: anything that doesn't fit a relation is gone from the graph. Keep the source sentence id on every triple so you can get back to the text.
+Here, extraction is a list of regular expressions. In practice a model does it, with a schema of allowed relations (Phase 1 · Lesson 6).
+
+Either way, extraction **loses information**. Anything that doesn't fit a relation is gone from the graph. Keep the source sentence id on every triple, so you can get back to the text.
 
 ### Graph retrieval
 
-1. **Link**: find the graph nodes the question mentions (`checkout service`).
-2. **Expand**: collect every triple within k hops, following edges in both directions.
-3. **Render**: give the triples to the model as text, one per line.
+1. **Link.** Find the graph nodes the question mentions (`checkout service`).
+2. **Expand.** Collect every triple within k hops, following edges in both directions.
+3. **Render.** Give the triples to the model as text, one per line.
 
 ### Hops cost context
 
-Each hop adds every neighbour of every node reached so far. In a real graph, popular nodes (a shared library, a large team) have hundreds of edges, and three hops can reach most of the graph. Restricting which relations to follow, or ranking paths, keeps it manageable. Microsoft's GraphRAG takes a different route: it clusters the graph into communities and pre-writes a summary of each, so broad questions are answered from summaries instead of walking edges.
+Each hop adds every neighbour of every node reached so far. In a real graph, popular nodes (a shared library, a large team) have hundreds of edges. Three hops can then reach most of the graph.
+
+Two ways to keep this manageable:
+
+- Restrict which relations you follow, or rank paths.
+- Do what Microsoft's GraphRAG does: cluster the graph into communities and pre-write a summary of each. Broad questions are then answered from summaries instead of by walking edges.
 
 ## Build It
 
@@ -85,23 +97,34 @@ Q (3 hops): Who should I page if a checkout dependency breaks?
   graph 3 hops  facts on path 6/6   context 12 lines
 ```
 
-"Facts on path" counts how many of the facts the answer needs are in the context (both entities of a fact on one line). Read across each block:
+"Facts on path" counts how many of the facts the answer needs are in the context. A fact counts when both of its entities appear on one line.
 
-- **One hop:** everything works. A graph adds nothing for direct questions, and it costs extraction.
-- **Two hops:** vector top-3 misses the deputy; top-6 happens to include it, because "deputy" is a word in the question. The graph needs 2 hops, as the path has 2 edges.
-- **Three hops:** vector search tops out at 2 of 6, however many results you take; the leaders' sentences don't resemble the question. The graph gets 4 of 6 at two hops and all 6 at three, with 12 lines of context, 12 of the 13 triples in this small graph. Three hops also pulled in the search service and the growth team, which are irrelevant. On a real graph, that is where the context explodes.
+Read across each block:
+
+- **One hop.** Everything works. A graph adds nothing for direct questions, and it costs you extraction.
+- **Two hops.** Vector top-3 misses the deputy. Top-6 happens to include it, because "deputy" is a word in the question. The graph needs 2 hops, because the path has 2 edges.
+- **Three hops.** Vector search tops out at 2 of 6, however many results you take. The leaders' sentences don't resemble the question. The graph gets 4 of 6 at two hops and all 6 at three. That costs 12 lines of context, which is 12 of the 13 triples in this small graph. Three hops also pulled in the search service and the growth team, which are irrelevant. On a real graph, this is where the context explodes.
 
 ### Step 1: `extract()` and `Graph`
 
-`extract()` tries each pattern and returns a triple or nothing. Active and passive phrasing ("owns" / "is owned by") produce the same triple, so the graph doesn't care how the sentence was written. `Graph` indexes every triple under both of its nodes, so walks go both ways: from the checkout service you can reach the team that *owns* it.
+`extract()` tries each pattern and returns a triple or nothing. Active and passive phrasing ("owns" and "is owned by") produce the same triple, so the graph doesn't care how a sentence was written.
+
+`Graph` indexes every triple under both of its nodes, so walks go both ways. From the checkout service you can reach the team that *owns* it.
 
 ### Step 2: `link()`
 
-Matches node names in the question, or a node's first word ("mina" finds `mina shah`). Real entity linking also handles aliases, abbreviations and typos; it is often the weakest step in graph RAG. A question that links to no entity retrieves nothing.
+It matches node names in the question, or a node's first word ("mina" finds `mina shah`).
+
+Real entity linking also handles aliases, abbreviations and typos. It is often the weakest step in graph RAG. A question that links to no entity retrieves nothing.
 
 ### Step 3: `neighbourhood()`
 
-Breadth-first: each hop collects all triples touching the current frontier and moves the frontier to their other ends. Triples are deduplicated, nodes are visited once.
+It works breadth-first. Each hop:
+
+1. Collects all triples touching the current frontier.
+2. Moves the frontier to their other ends.
+
+Triples are deduplicated, and each node is visited once.
 
 ### Step 4: Ask a real model
 
@@ -111,7 +134,11 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-For each question, the model answers once from vector top-3 and once from the graph neighbourhood at the question's hop count. For the 3-hop question, does it answer "Mina Shah and Tom Berg" from the triples? Does it say what's missing from the vector context, or guess? Can it follow `-->` arrows reliably, or would sentences ("Mina Shah leads the warehouse team") work better as context?
+For each question, the model answers once from vector top-3, and once from the graph neighbourhood at the question's hop count. Check three things:
+
+1. For the 3-hop question, does it answer "Mina Shah and Tom Berg" from the triples?
+2. Does it say what's missing from the vector context, or does it guess?
+3. Can it follow `-->` arrows reliably, or would plain sentences ("Mina Shah leads the warehouse team") work better as context?
 
 ### Run the tests
 
@@ -119,7 +146,16 @@ For each question, the model answers once from vector top-3 and once from the gr
 python3 -m unittest -v test_main
 ```
 
-Eight tests: extraction patterns, active and passive giving one triple, linking (including punctuation), neighbourhood growth in both directions, fact coverage, the 3-hop scoreboard, every case covered at its hop count, and context growing with hops.
+There are eight tests:
+
+- extraction patterns
+- active and passive phrasing giving one triple
+- linking, including punctuation
+- neighbourhood growth in both directions
+- fact coverage
+- the 3-hop scoreboard
+- every case covered at its hop count
+- context growing with hops
 
 ## Use It
 
@@ -133,13 +169,18 @@ Eight tests: extraction patterns, active and passive giving one triple, linking 
 
 ## Ship It
 
-`outputs/skill-graph-retrieval.md` is a skill that decides whether a corpus needs graph retrieval, then sets up schema-guided extraction with source ids, entity linking, relation-filtered neighbourhood retrieval with a hop limit, and a path-coverage test against vector search.
+`outputs/skill-graph-retrieval.md` is a skill that decides whether a corpus needs graph retrieval. If it does, the skill sets up:
+
+- schema-guided extraction with source ids
+- entity linking
+- relation-filtered neighbourhood retrieval with a hop limit
+- a path-coverage test against vector search
 
 ## Exercises
 
 1. **Easy.** Add a pattern for "X meets on Y" so no sentence is lost. What relation name would you use, and does it help any question?
 2. **Medium.** Make `neighbourhood()` accept a set of allowed relations. For the paging question, which relations are enough, and how many lines does 3 hops take now?
-3. **Medium.** Store the source sentence index with each triple and render the original sentences instead of arrows. Compare the two context formats with `--live`.
+3. **Medium.** Store the source sentence index with each triple, and render the original sentences instead of arrows. Compare the two context formats with `--live`.
 4. **Hard.** Replace `extract()` with a model call that returns JSON triples for a fixed list of relations. Run it over the 14 sentences five times. How often does it miss a triple, invent one, or reverse one?
 
 ## Key Terms

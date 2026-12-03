@@ -16,11 +16,17 @@
 
 ## The Problem
 
-Your operations agent exports the sales report every day. The export API's `v1` was retired last month. Every morning the agent calls `v1`, gets `410 Gone`, reads the error, calls `v2`, and succeeds. Every run wastes a step, and a slower or less careful model might give up instead.
+Your operations agent exports the sales report every day. The export API's `v1` was retired last month. Every morning the agent does the same thing:
 
-Within one run, the agent learned. Across runs, it learns nothing, because each run starts with an empty context (Lesson 1). The lesson "don't use v1" existed for a few seconds in one conversation and was thrown away.
+1. It calls `v1` and gets `410 Gone`.
+2. It reads the error.
+3. It calls `v2` and succeeds.
 
-People remember experiences: "last time I tried that, it failed". Cognitive scientists call that **episodic memory**, as opposed to general facts (semantic) and skills (procedural). Agents need the same thing, and research systems from Generative Agents to Reflexion have shown how to build it.
+Every run wastes a step. A slower or less careful model might give up instead.
+
+Within one run, the agent learned. Across runs, it learns nothing, because each run starts with an empty context (Lesson 1). The lesson "don't use v1" lived for a few seconds in one conversation and was thrown away.
+
+People remember experiences: "last time I tried that, it failed". Cognitive scientists call this **episodic memory**, as opposed to general facts (semantic) and skills (procedural). Agents need the same thing. Research systems from Generative Agents to Reflexion show how to build it.
 
 ## The Concept
 
@@ -45,7 +51,7 @@ Episodes are the raw material. Over time, the useful ones get distilled into fac
 | `at` | hour 100 |
 | `importance` | 6 (wasted one step on an error) |
 
-The **lesson** is the most useful field. Writing it is called **reflection**: after a run, turn the raw log into an instruction for next time (Shinn et al., Reflexion). Raw logs are long and the model has to work out what they mean; a lesson is one line it can follow.
+The **lesson** is the most useful field. Writing it is called **reflection**: after a run, turn the raw log into an instruction for next time (Shinn et al., Reflexion). A raw log is long, and the model must work out what it means. A lesson is one line it can follow.
 
 ### Retrieval: three scores
 
@@ -57,7 +63,7 @@ Park et al. (Generative Agents) score each memory as a sum of three parts:
 | Recency | `decay ** hours since the episode` | Newer episodes; the world changes |
 | Importance | Assigned when the episode is stored (here 1–10, scaled to 0–1) | Failures and costly runs over routine successes |
 
-The weights are yours to tune. But a plain weighted sum has a trap, and the demo shows it.
+You tune the weights. But a plain weighted sum has a trap, and the demo shows it.
 
 ## Build It
 
@@ -86,27 +92,40 @@ run 2 (Tuesday, hour 124): candidates scored as relevance + recency + importance
      stored lesson (importance 3): The straightforward approach worked; no special handling needed.
 ```
 
-The model is `scripted()`: it defaults to `v1` (as a model trained on older examples might), reads errors, and follows a lesson in its system prompt. Three things to notice:
+The model is `scripted()`. It defaults to `v1` (as a model trained on older examples might), reads errors, and follows a lesson in its system prompt. Three things to notice:
 
-1. **Run 2 takes one step instead of two.** The lesson from Monday was recalled and followed.
-2. **The highest total score is the wrong episode.** "Rotate the database password" is recent and important, and scores 2.01 on Monday, the highest of all. It has nothing to do with exporting reports. A plain top-k by total would put its lesson into the prompt. That's why `recall()` also requires `relevance >= 0.4`: relevance is a **gate**, recency and importance only **rank** what passes it.
-3. **Old memories can mislead.** On Monday, the only relevant episode was the Q2 export from hour 0, when `v1` still worked. Its lesson says "the straightforward approach worked". Old successes can be stale advice; recency is how newer evidence wins.
+1. **Run 2 takes one step instead of two.** Monday's lesson was recalled and followed.
+2. **The highest total score is the wrong episode.** "Rotate the database password" is recent and important. It scores 2.01 on Monday, the highest of all, and has nothing to do with exporting reports. A plain top-k by total would put its lesson into the prompt. That is why `recall()` also requires `relevance >= 0.4`. Relevance is a **gate**. Recency and importance only **rank** what passes it.
+3. **Old memories can mislead.** On Monday, the only relevant episode is the Q2 export from hour 0, when `v1` still worked. Its lesson says "the straightforward approach worked". Old successes can be stale advice. Recency is how newer evidence wins.
 
 ### Step 1: `Episode` and `EpisodicMemory.add()`
 
-An episode is embedded from its task and lesson together, so a query about the task finds it and the lesson's words help too. The clock is a number passed in (`now`, in hours), not `time.time()`, so the tests can be exact about recency.
+An episode is embedded from its task and lesson together. A query about the task finds it, and the lesson's words help too.
+
+The clock is a number passed in (`now`, in hours), not `time.time()`. That lets tests be exact about recency.
 
 ### Step 2: `scores()` and `recall()`
 
-`scores()` returns each episode with its three parts and the weighted total, so you can print and debug retrieval, as the demo does. `recall()` drops episodes under the relevance floor, then keeps the top `k` by total.
+`scores()` returns each episode with its three parts and the weighted total, so you can print and debug retrieval, as the demo does.
+
+`recall()` drops episodes under the relevance floor, then keeps the top `k` by total.
 
 ### Step 3: The run loop
 
-`run()` recalls episodes, renders their lessons into the system prompt under "What you learned on earlier runs", runs a normal tool loop (Phase 3), and calls `finish()`, which reflects and stores a new episode. Every run both reads and writes memory.
+`run()` does four things:
+
+1. Recalls episodes.
+2. Renders their lessons into the system prompt, under "What you learned on earlier runs".
+3. Runs a normal tool loop (Phase 3).
+4. Calls `finish()`, which reflects and stores a new episode.
+
+Every run both reads and writes memory.
 
 ### Step 4: `reflect()`
 
-Here, reflection is a rule over the action log: name the first failing call and what worked, and set importance higher when there were errors. That keeps the demo deterministic. In production, you would ask a model to write the lesson from the log (Exercise 3); then the lesson is only as good as that model's judgement, which is a reason to keep it short and to review what gets stored (Lessons 8 and 11).
+Here, reflection is a rule over the action log. It names the first failing call and what worked, and sets a higher importance when there were errors. That keeps the demo deterministic.
+
+In production, you would ask a model to write the lesson from the log (Exercise 3). Then the lesson is only as good as that model's judgement. That is a reason to keep lessons short and to review what gets stored (Lessons 8 and 11).
 
 ### Step 5: Try it live
 
@@ -116,7 +135,13 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-A real model runs both days with the real tool schema. The schema lists `v1` and `v2` as allowed values, so a model may pick either on Monday. Watch for: does it pick `v1` at all? After a `410`, does it retry with `v2` or give up? On Tuesday, does it follow the lesson in its system prompt? Small models often ignore system-prompt notes; if yours does, try moving the lesson into the user message (Lesson 1's "position matters").
+A real model runs both days with the real tool schema. The schema lists `v1` and `v2` as allowed values, so a model may pick either on Monday. Watch for:
+
+1. Does it pick `v1` at all?
+2. After a `410`, does it retry with `v2`, or give up?
+3. On Tuesday, does it follow the lesson in its system prompt?
+
+Small models often ignore notes in the system prompt. If yours does, try moving the lesson into the user message (Lesson 1: position matters).
 
 ### Run the tests
 
@@ -124,7 +149,18 @@ A real model runs both days with the real tool schema. The schema lists `v1` and
 python3 -m unittest -v test_main
 ```
 
-Ten tests: exponential recency, the weighted sum, newer beating older, importance breaking ties, the relevance gate, the tool, reflection, the second run using the lesson, a forgetful agent repeating the mistake, and rendering.
+There are ten tests:
+
+- exponential recency
+- the weighted sum
+- newer beating older
+- importance breaking ties
+- the relevance gate
+- the tool
+- reflection
+- the second run using the lesson
+- a forgetful agent repeating the mistake
+- rendering
 
 ## Use It
 
@@ -138,13 +174,19 @@ Ten tests: exponential recency, the weighted sum, newer beating older, importanc
 
 ## Ship It
 
-`outputs/skill-episodic-memory.md` is a skill that adds episodic memory to an agent: an episode schema, a reflection step after each run, retrieval with a relevance gate and recency and importance ranking, rendered lessons in the prompt, and a two-run test that proves the second run improves.
+`outputs/skill-episodic-memory.md` is a skill that adds episodic memory to an agent. It covers:
+
+- an episode schema
+- a reflection step after each run
+- retrieval with a relevance gate, ranked by recency and importance
+- rendered lessons in the prompt
+- a two-run test that proves the second run improves
 
 ## Exercises
 
 1. **Easy.** Set `min_relevance=0` and rerun. Which lesson goes into Monday's prompt? Does `scripted()` still behave? Would a real model?
-2. **Medium.** Run the task every day for 20 days. Tuesday onwards, every run stores "the straightforward approach worked" with importance 3. When does the original v1 lesson stop being recalled, and what happens then? Fix it, for example by not storing routine successes, or by merging episodes with the same lesson.
-3. **Medium.** Replace `reflect()` with a model call: give it the task and the action log, and ask for a one-sentence lesson and an importance from 1 to 10. Compare its lessons with the rule-based ones over several runs.
+2. **Medium.** Run the task every day for 20 days. From Tuesday on, every run stores "the straightforward approach worked" with importance 3. When does the original v1 lesson stop being recalled, and what happens then? Fix it, for example by not storing routine successes, or by merging episodes with the same lesson.
+3. **Medium.** Replace `reflect()` with a model call. Give it the task and the action log, and ask for a one-sentence lesson and an importance from 1 to 10. Compare its lessons with the rule-based ones over several runs.
 4. **Hard.** Add an importance boost each time a recalled lesson leads to a successful run, and a penalty when the run fails anyway. Does memory get better over time, or do you get feedback loops?
 
 ## Key Terms

@@ -16,10 +16,12 @@
 
 ## The Problem
 
-Lesson 2's orchestrator fanned out to three workers. Real batches are bigger: summarise 24 documents, check 50 suppliers, review 200 pull requests. The obvious code (start everything, wait for everything) breaks in four ways:
+Lesson 2's orchestrator fanned out to three workers. Real batches are bigger: summarise 24 documents, check 50 suppliers, review 200 pull requests.
+
+The obvious code starts everything and waits for everything. It breaks in four ways:
 
 - **Rate limits.** Your API key allows a fixed number of concurrent requests. Starting 24 at once turns most of them into `429 Too Many Requests`, and naive retries hammer the API further.
-- **Tail latency.** Most model calls take a few seconds; some take thirty. Waiting for all of them means waiting for the worst one, every time.
+- **Tail latency.** Most model calls take a few seconds. Some take thirty. Waiting for all of them means waiting for the worst one, every time.
 - **Partial failure.** One document is corrupt, or one call times out. "Wait for all" turns that into a failed batch.
 - **Fan-in overflow.** 24 summaries of 600 tokens is 14,400 tokens, more than the synthesiser's window here.
 
@@ -36,7 +38,13 @@ Lesson 2's orchestrator fanned out to three workers. Real batches are bigger: su
 | Per-item error isolation | One failure stays one failure | You must report what's missing |
 | Tree reduce | Any number of results fits the window | Extra calls and another level of summarising |
 
-A **hedged request** comes from large-scale web systems (Dean and Barroso, "The Tail at Scale"): if a request hasn't returned by the time most requests have, send the same request again and take whichever answer comes first. Because slowness is usually about the moment (a busy server, a long queue) rather than the request, the duplicate usually returns quickly.
+A **hedged request** comes from large-scale web systems (Dean and Barroso, "The Tail at Scale"):
+
+1. A request hasn't returned by the time most requests have.
+2. Send the same request again.
+3. Take whichever answer comes first.
+
+Slowness is usually about the moment (a busy server, a long queue), not the request. So the duplicate usually returns quickly.
 
 ## Build It
 
@@ -45,7 +53,9 @@ cd code
 python3 main.py
 ```
 
-Worker latencies are simulated (seeded, with a heavy tail like real model APIs) and scheduled with a small discrete-event simulation, so the timings are exact and reproducible. `fan_out()` is the real threaded implementation; the tests run it with short sleeps.
+Worker latencies are simulated: seeded, with a heavy tail like real model APIs. A small discrete-event simulation schedules them, so the timings are exact and reproducible.
+
+`fan_out()` is the real threaded implementation. The tests run it with short sleeps.
 
 ### Step 1: the workload
 
@@ -80,11 +90,17 @@ def schedule(lat, slots, timeout=None, hedge_after=None, backoff_429=2.0, limit=
 
 What to take from it:
 
-- **Going over the limit bought nothing.** 24 workers finished slightly later than 8, and made 98 calls instead of 24, because 74 of them were rejected with 429. Match concurrency to the limit.
+- **Going over the limit bought nothing.** 24 workers finished slightly later than 8, and made 98 calls instead of 24. 74 of them were rejected with 429. Match concurrency to the limit.
 - **The tail dominates.** With 8 workers the batch took 44 seconds, though most documents take under 6. Three slow calls set the finish time.
-- **Three ways to cut the tail.** A 12-second timeout finished in 24 seconds but lost 3 documents. Hedging finished in about the same time with all 24 documents, for 3 extra calls. A quorum answered in 17 seconds using 20 of 24.
+- **Three ways to cut the tail:**
 
-Which is right depends on the task: missing 3 of 24 search results is fine, missing 3 of 24 contract clauses isn't.
+| Tail policy | Time | Documents | Extra cost |
+|-------------|------|-----------|-----------|
+| 12-second timeout | 23.9s | 21/24 (lost 3) | None |
+| Hedge after 8 s | 24.4s | 24/24 | 3 extra calls |
+| Quorum of 80% | 16.7s | 20/24 | Last calls cancelled or ignored |
+
+Which is right depends on the task. Missing 3 of 24 search results is fine. Missing 3 of 24 contract clauses isn't.
 
 ### Step 3: the real fan-out
 
@@ -122,7 +138,12 @@ Fan-in: 24 summaries x 600 tokens into an 8000-token synthesiser
   100 results: tree, 2 levels     9 reduce call(s), final input  4000 tokens
 ```
 
-Up to 13 summaries fit and are concatenated. Beyond that, groups of 13 are summarised first, then the group summaries are combined. Each level is another chance to drop a detail, so keep the number of levels low and tell intermediate reducers what the final answer needs.
+Up to 13 summaries fit and are concatenated. Beyond that:
+
+1. Groups of 13 are summarised first.
+2. The group summaries are then combined.
+
+Each level is another chance to drop a detail. Keep the number of levels low, and tell intermediate reducers what the final answer needs.
 
 ### Run the tests
 
@@ -141,7 +162,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-fan-out-fan-in.md` is a skill for designing a parallel agent batch: concurrency from the rate limit, a tail policy (timeout, hedge or quorum) chosen by how much a missing item costs, per-item error reporting, retry with backoff for 429s, and a fan-in plan that fits the window.
+`outputs/skill-fan-out-fan-in.md` is a skill for designing a parallel agent batch. It covers:
+
+- concurrency from the rate limit
+- a tail policy (timeout, hedge or quorum), chosen by how much a missing item costs
+- per-item error reporting
+- retry with backoff for 429s
+- a fan-in plan that fits the window
 
 ## Exercises
 

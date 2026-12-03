@@ -16,13 +16,21 @@
 
 ## The Problem
 
-Your support agent decides to refund ₹2,400 and email the customer. You want a person to look before the money moves. That person might answer in ten seconds, or tomorrow morning. Meanwhile the process that ran the agent might be redeployed, crash, or be one of fifty workers.
+Picture a support agent. A customer writes in, and the agent decides to refund ₹2,400 and email them. You want a person to look before the money moves.
 
-So "pause for approval" can't mean "block on `input()`". It has to mean: **write everything down, stop, and let any process pick it up later**. The same mechanism also covers crashes: a run that dies after two of its three tool calls should resume with the third, not redo the first two, especially if the first one charged a card.
+That person might answer in ten seconds. They might answer tomorrow morning. In the meantime, the process that ran the agent could be redeployed, crash, or be one of fifty workers behind a load balancer.
+
+So "pause for approval" cannot mean "block on `input()`". It has to mean this: **write everything down, stop, and let any process pick it up later.**
+
+The same mechanism also solves crashes. Say a run dies after two of its three tool calls. It should resume with the third. It must not redo the first two, especially if the first one charged a card.
+
+Approval and crash recovery look like two features. They are one feature with two triggers.
 
 ## The Concept
 
 ### The run is a document
+
+The trick is to keep every piece of run state in one object that you can write to JSON. Here is what that object holds:
 
 | Field | What it holds |
 |-------|---------------|
@@ -33,9 +41,11 @@ So "pause for approval" can't mean "block on `input()`". It has to mean: **write
 | `pending` | Tool calls waiting for a human |
 | `answer` | The final answer, once done |
 
-Nothing about the run lives anywhere else: not in local variables, not in the model client, not in the scripted model. If you can `json.dump` it, you can resume it.
+Nothing about the run lives anywhere else. Not in local variables, not in the model client, not in the scripted model. The test is simple: if you can `json.dump` it, you can resume it.
 
 ### Where a run can stop
+
+A run can stop for four reasons, and each one has its own way back:
 
 | Stop | Status | How it resumes |
 |------|--------|----------------|
@@ -46,9 +56,13 @@ Nothing about the run lives anywhere else: not in local variables, not in the mo
 
 ### Crash-safe tool execution
 
-The loop never asks "where was I?". It looks at the history: if the last assistant message has tool calls with no matching `tool` result, those calls are unfinished. It runs only those, and checkpoints after each one. A crash between two calls loses at most the call that was in flight, and that's exactly the case Lesson 6's idempotency keys are for.
+How does the loop know what has already run? It never asks "where was I?". It reads the history.
+
+If the last assistant message has tool calls with no matching `tool` result, those calls are unfinished. The loop runs only those, and it checkpoints after each one. A crash between two calls loses at most the call that was in flight. That in-flight call is exactly the case that Lesson 6's idempotency keys protect.
 
 ## Build It
+
+Run the demo. It simulates two separate processes with a checkpoint file between them:
 
 ```bash
 cd code
@@ -71,22 +85,26 @@ emails sent:    ['Your refund for A-1001']
 checkpoint:     code/runs/demo.json (9 messages)
 ```
 
-The human edited the refund to 1,200 before approving it, then approved the email as written.
+Look at the refund. The agent asked for 2,400, the human edited it to 1,200 before approving, and 1,200 is what was issued. Then the human approved the email as written.
 
 ### Step 1: `RunState` and `Checkpointer`
 
-`Checkpointer.save` writes to a temporary file in the same directory and then calls `os.replace`, which is atomic on POSIX and Windows: a reader sees either the old checkpoint or the new one, never half of each. A crash mid-write can't corrupt the run.
+`Checkpointer.save` does not write to the checkpoint file directly. It writes to a temporary file in the same directory, then calls `os.replace`. That call is atomic on POSIX and Windows. A reader sees either the old checkpoint or the new one, never half of each.
+
+Why care? Because a crash in the middle of a normal write leaves a corrupt file, and a corrupt checkpoint means a lost run.
 
 ### Step 2: `advance`, a loop you can call again at any time
 
-`advance(state, llm, cp)` loops while the status is `running`:
+`advance(state, llm, cp)` loops while the status is `running`. On each pass it does one of two things:
 
-1. If the latest assistant message has unfinished tool calls, run them one by one, checkpointing after each. A call to a tool marked `needs_approval` sets `waiting_approval`, stores the call in `pending`, saves, and returns.
-2. Otherwise, ask the model for the next move, append it, and save.
+1. **If the latest assistant message has unfinished tool calls,** it runs them one by one and checkpoints after each. A call to a tool marked `needs_approval` sets `waiting_approval`, stores the call in `pending`, saves, and returns.
+2. **Otherwise,** it asks the model for the next move, appends the reply, and saves.
 
-Because `advance` works only from the saved state, calling it on a freshly loaded checkpoint continues exactly where the last process stopped.
+`advance` works only from the saved state. So calling it on a freshly loaded checkpoint continues exactly where the last process stopped. This is the property everything else depends on.
 
 ### Step 3: `resume` with a human decision
+
+When a person looks at a pending call, they have three options:
 
 | Decision | What happens | What the model sees |
 |----------|--------------|---------------------|
@@ -94,11 +112,11 @@ Because `advance` works only from the saved state, calling it on a freshly loade
 | `edit '{"amount": 1200}'` | Arguments are merged, then it runs | The result, plus "(arguments edited by a human)" |
 | `reject "refund only half"` | Nothing runs | `error: a human rejected this call. Reason: refund only half. Do not retry it as-is.` |
 
-A rejection is an observation, like every other failure in this phase. The model can adjust (refund half) instead of the run dying.
+Notice that a rejection is an observation, like every other failure in this phase. The model can adjust (refund half) instead of the run dying.
 
 ### Step 4: Resuming from another process
 
-The CLI runs each command in a fresh process. Nothing is shared but the JSON file:
+The command line proves the point. Each command runs in a fresh process, and nothing is shared except the JSON file:
 
 ```bash
 python3 main.py run "Order A-1001 arrived broken. Refund it and email the customer."
@@ -110,11 +128,11 @@ python3 main.py resume 4199e954 approve
 # run 4199e954: done after 4 model step(s)
 ```
 
-The scripted model makes this work too: `by_position` picks its reply by counting the assistant messages in the history it's given, so it has no memory of its own, just like a real model reading the saved history. A scripted model with an internal iterator would have broken on the first resume.
+The scripted model has to cooperate for this to work. `by_position` picks its reply by counting the assistant messages in the history it receives. It keeps no memory of its own, just like a real model that reads the saved history. A scripted model with an internal iterator would have broken on the first resume, because the new process would start it from the beginning.
 
 ### Step 5: Against a real model
 
-With `AGENT_BASE_URL` set, `run` and `resume` use a real model. Against `llama3.2`:
+With `AGENT_BASE_URL` set, `run` and `resume` use a real model. This is what happened with `llama3.2`:
 
 ```text
 $ python3 main.py run "Order A-1001 arrived broken. Refund it and email the customer."
@@ -122,7 +140,7 @@ run 6c8ea3b4: waiting_approval after 1 model step(s)
   waiting for approval: refund({"amount":"10","order_id":"A-1001"})
 ```
 
-Its very first step made **two calls in parallel**, without looking the order up: a refund of `"10"` (the order was 2,400) and an email to `customer@example.com`, an address it invented. Each gated call paused separately. Rejecting the refund:
+Its very first step made **two calls in parallel**, without looking the order up first. It asked for a refund of `"10"` (the order was 2,400), and an email to `customer@example.com`, an address it invented. Each gated call paused separately. Here is the rejection of the refund:
 
 ```text
 $ python3 main.py resume 6c8ea3b4 reject "Look up the order first and refund the amount the customer paid."
@@ -130,7 +148,7 @@ run 6c8ea3b4: waiting_approval after 1 model step(s)
   waiting for approval: send_email({"body":"The order A-1001 arrived broken, we are processing a refund.", …, "to":"customer@example.com"})
 ```
 
-Rejecting the email too ("That address is made up. Look up the order to find the customer's email."):
+Then the email was rejected too ("That address is made up. Look up the order to find the customer's email."):
 
 ```text
 run 6c8ea3b4: done after 2 model step(s)
@@ -143,12 +161,12 @@ After checking, I found that the customer's email address is [customer@example.c
 I will send this email now.
 ```
 
-It **narrated** looking up the order and finding the email, and called no tool. Nothing happened in the world: no refund, no email. Both gates did their job. But the final answer describes actions that never took place.
+The model **narrated** looking up the order and finding the email, but it called no tool. Nothing happened in the world: no refund, no email. Both gates did their job. Yet the final answer describes actions that never took place.
 
-Two lessons:
+Two lessons come out of this:
 
-1. **Approval gates protect actions, not words.** A model can't move money past a gate, but it can still claim it did. Check final answers against the tool results (Lesson 10's `check` node), or don't show the user an answer from a run that had rejections without review.
-2. **The model couldn't have looked the order up anyway.** As Lesson 11 shows, `llama3.2`'s chat template only lists the tools alongside the last *user* message. After a rejection (a tool result), the model no longer saw `lookup_order`, so it wrote prose. A rejection that asks for a different tool call needs the tools to still be visible.
+1. **Approval gates protect actions, not words.** A model cannot move money past a gate, but it can still claim that it did. Check final answers against the tool results (Lesson 10's `check` node). Or do not show the user an answer from a run that had rejections, unless someone reviews it.
+2. **The model could not have looked the order up anyway.** As Lesson 11 shows, the `llama3.2` chat template only lists the tools next to the last *user* message. After a rejection (a tool result), the model no longer saw `lookup_order`, so it wrote prose. A rejection that asks for a different tool call needs the tools to still be visible.
 
 ### Run the tests
 
@@ -156,7 +174,16 @@ Two lessons:
 python3 -m unittest -v test_main
 ```
 
-Nine tests: pausing before side effects, a full run across reloads, edits, rejections, resuming with nothing pending, a user interrupt, a crash between two tool calls that resumes without re-running the first, atomic checkpoints with no temp files left behind, and the step budget.
+There are nine tests. They cover:
+
+- pausing before side effects
+- a full run across reloads
+- edits and rejections
+- resuming with nothing pending
+- a user interrupt
+- a crash between two tool calls that resumes without re-running the first
+- atomic checkpoints with no temp files left behind
+- the step budget
 
 ## Use It
 
@@ -167,11 +194,11 @@ Nine tests: pausing before side effects, a full run across reloads, edits, rejec
 | Temporal / Inngest | Durable execution: each step's result is persisted; workflows wait on signals for days |
 | Claude Agent SDK | Permission callbacks (`canUseTool`) to approve, deny or modify each tool call |
 
-The common thread: state is persisted outside the process, side effects are gated, and resuming means replaying from the saved state.
+The common thread is the same in all of them. State is saved outside the process, side effects are gated, and resuming means replaying from the saved state.
 
 ## Ship It
 
-`outputs/skill-human-approval.md` is a skill that adds approval gates and resumability to an agent: it marks side-effecting tools, moves all run state into one serialisable object, adds atomic checkpoints, and writes the crash-and-resume tests.
+`outputs/skill-human-approval.md` is a skill that adds approval gates and resumability to an agent. It marks side-effecting tools, moves all run state into one serialisable object, adds atomic checkpoints, and writes the crash-and-resume tests.
 
 ## Exercises
 

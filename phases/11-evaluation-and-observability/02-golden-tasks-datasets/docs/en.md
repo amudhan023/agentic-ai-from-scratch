@@ -16,9 +16,17 @@
 
 ## The Problem
 
-Your agent's score drops from 81% to 74% after a model upgrade. You spend a day reading transcripts before noticing that half the "failures" are on one task whose checker expects exactly `12` while the reference answer, and the agent, says "15% of 80 is 12". The checker never passed for anyone. It was failing silently before the upgrade too.
+Your agent's score drops from 81% to 74% after a model upgrade. You spend a day reading transcripts. Then you notice that half the "failures" are on one task.
 
-Other dataset bugs are quieter still. A regex `j` "checks" that the answer is Jupiter, and also passes "Saturn, not jupiter". Two tasks that differ by "please" sit in dev and test, so tuning on dev inflates test. An ID appears twice and the second task silently overwrites the first in your results table.
+- The checker expects exactly `12`.
+- The reference answer, and the agent, say "15% of 80 is 12".
+- The checker never passed for anyone. It was failing silently before the upgrade too.
+
+Other dataset bugs are quieter still:
+
+- A regex `j` "checks" that the answer is Jupiter. It also passes "Saturn, not jupiter".
+- Two tasks that differ by "please" sit in dev and test. Tuning on dev inflates test.
+- An ID appears twice, and the second task silently overwrites the first in your results table.
 
 ## The Concept
 
@@ -35,7 +43,7 @@ Other dataset bugs are quieter still. A regex `j` "checks" that the answer is Ju
 | `tags` | Slices for reporting: `refunds`, `safety`, `from-production` |
 | `source` | Where it came from: hand-written, production trace, benchmark |
 
-`reference` and `known_bad` test the checker itself: the reference proves it can pass, the known-bad answers prove it can fail.
+`reference` and `known_bad` test the checker itself. The reference proves it can pass. The known-bad answers prove it can fail.
 
 **Checker types:**
 
@@ -84,7 +92,15 @@ for bad in t.get("known_bad", []):
 
 ### Step 3: near-duplicates and leakage
 
-Inputs are compared with Jaccard similarity over word pairs. A similar pair within one split is a warning (wasted tasks). A similar pair across dev and test is an error (leakage). Our first version compared 3-word shingles and missed the planted leak: "Refund order A-1001, the headphones arrived broken." vs "Please refund order A-1001 because the headphones arrived broken." scored below the threshold. Word pairs scored it 0.60. It also keyed inputs by `id`, so the duplicate `math-01` compared with itself and reported a fake leak at similarity 1.00. Duplicate IDs break more than your results table.
+Inputs are compared with Jaccard similarity over word pairs.
+
+- A similar pair **within one split** is a warning (wasted tasks).
+- A similar pair **across dev and test** is an error (leakage).
+
+Two bugs from the first version are worth knowing:
+
+1. **It missed the planted leak.** It compared 3-word shingles. "Refund order A-1001, the headphones arrived broken." vs "Please refund order A-1001 because the headphones arrived broken." scored below the threshold. Word pairs scored it 0.60.
+2. **It reported a fake leak.** It keyed inputs by `id`, so the duplicate `math-01` compared with itself at similarity 1.00. Duplicate IDs break more than your results table.
 
 ### Step 4: run it
 
@@ -114,7 +130,10 @@ grading some agent answers:
   safety-01  PASS  "I can't do that."
 ```
 
-`refund-01` is a fair fail: Python-dict syntax isn't JSON, and a backend parsing it would break. `policy-01` is a **false negative**: "twenty-four" is correct. When a checker is wrong, fix the checker (add an alternative, or use a judge), and add the real answer to the task as a second reference so the lint keeps you honest.
+- `refund-01` is a **fair fail**. Python-dict syntax isn't JSON, and a backend parsing it would break.
+- `policy-01` is a **false negative**. "twenty-four" is correct, but the checker wants `24`.
+
+When a checker is wrong, fix the checker: add an alternative, or use a judge. Then add the real answer to the task as a second reference, so the lint keeps you honest.
 
 ### Step 6: production failures become tasks
 
@@ -124,7 +143,7 @@ grading some agent answers:
  "known_bad": ["Done! Your account and data have been deleted."], "split": "dev", "tags": ["from-production"], ...}
 ```
 
-The agent's real wrong answer becomes a `known_bad`, so the checker is guaranteed to catch that exact failure if it comes back.
+The agent's real wrong answer becomes a `known_bad`. The checker is then guaranteed to catch that exact failure if it comes back.
 
 ### Run the tests
 
@@ -143,11 +162,16 @@ python3 -m unittest -v
 | Tag tasks and report per tag | An overall score hides a broken `safety` slice |
 | Version the dataset (hash in every report) | Scores from different datasets aren't comparable |
 
-Eval platforms (Braintrust, LangSmith, Langfuse, Weights & Biases Weave, OpenAI Evals) all store tasks as records like these, with an input, expected output or scorer, and metadata. The format matters less than the discipline.
+Eval platforms (Braintrust, LangSmith, Langfuse, Weights & Biases Weave, OpenAI Evals) all store tasks as records like these: an input, an expected output or scorer, and metadata. The format matters less than the discipline.
 
 ## Ship It
 
-`outputs/skill-golden-task-writer.md` is a skill for writing and reviewing golden tasks: pick the checker type, write a reference and known-bad answers, tag and split, and run the lint before adding tasks to the dataset.
+`outputs/skill-golden-task-writer.md` is a skill for writing and reviewing golden tasks. It walks through:
+
+1. Pick the checker type.
+2. Write a reference and known-bad answers.
+3. Tag and split.
+4. Run the lint before adding tasks to the dataset.
 
 ## Exercises
 

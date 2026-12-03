@@ -16,14 +16,16 @@
 
 ## The Problem
 
-Your agent works on one provider. Then you need another: for cost, a fallback (Phase 3 · Lesson 6), a local model, or a customer's requirement. The model's *behaviour* is roughly the same, but the JSON isn't:
+Your agent works on one provider. Then you need another. Maybe it's for cost, a fallback (Phase 3 · Lesson 6), a local model, or a customer's requirement.
+
+The model's *behaviour* is roughly the same. The JSON isn't:
 
 - OpenAI sends arguments as a **string** containing JSON. Anthropic and Gemini send an **object**.
-- Anthropic puts tool calls inside `content` blocks, next to text, and wants **all** results back in **one** user message.
-- Gemini's calls may have no id, so results are matched by function name, and the result must be an object.
+- Anthropic puts tool calls inside `content` blocks, next to text. It wants **all** results back in **one** user message.
+- Gemini's calls may have no id, so results are matched by function name. The result must be an object.
 - Gemini has historically rejected some JSON Schema keywords, like `additionalProperties`.
 
-Phase 0 · Lesson 5 spoke the OpenAI and Anthropic formats over raw HTTP. This lesson builds the layer that lets the rest of your agent ignore which one it's talking to.
+Phase 0 · Lesson 5 spoke the OpenAI and Anthropic formats over raw HTTP. This lesson builds the layer that lets the rest of your agent ignore which provider it is talking to.
 
 ## The Concept
 
@@ -68,18 +70,29 @@ python3 main.py
   results: [{"role": "tool", "tool_name": "get_weather", "content": "..."}]
 ```
 
-The same call, `get_weather(city="Pune")`, parsed from four response shapes, and the same result sent back four ways. The recorded responses are minimal versions of each API's documented format.
+The same call, `get_weather(city="Pune")`, is parsed from four response shapes. The same result is sent back four ways. The recorded responses are minimal versions of each API's documented format.
 
 ### Step 1: The adapters
 
-Each provider class has three static methods: `tools`, `parse` and `results`. `parse` also returns `raw_assistant`, the assistant message to append to the history *exactly as the provider sent it*. Rebuilding it from neutral types can lose fields some providers require on the next request (Anthropic expects its `tool_use` blocks back unchanged).
+Each provider class has three static methods: `tools`, `parse` and `results`.
+
+`parse` also returns `raw_assistant`. That is the assistant message to append to the history *exactly as the provider sent it*. Rebuilding it from neutral types can lose fields some providers require on the next request. Anthropic, for one, expects its `tool_use` blocks back unchanged.
 
 ### Step 2: The traps, one by one
 
-- **OpenAI**: `content` is `null` on tool-calling turns, and `arguments` must be `json.loads`-ed. A model can send invalid JSON in that string, so in a real agent this is where Lesson 3's dispatcher and Phase 3 · Lesson 5's repair come in.
-- **Anthropic**: text and `tool_use` blocks share `content`. Results for every call in a turn go in **one** user message; sending them as separate messages breaks the alternation of user and assistant turns.
-- **Gemini**: when a call has no id, the adapter makes one (`get_weather-0`) for internal tracking, and doesn't send it back. `response` must be an object, so string results are wrapped as `{"result": ...}` or `{"error": ...}`. `schema()` strips keywords listed in `UNSUPPORTED` recursively, without changing your original spec. Provider schema support changes, so check the current docs for your model.
-- **Ollama native**: arguments are already an object. In our live run the native API returned call ids (`call_6nwii8ce`); older versions didn't, which is why the adapter generates one if missing.
+- **OpenAI**
+  - `content` is `null` on tool-calling turns.
+  - `arguments` must be `json.loads`-ed. A model can send invalid JSON in that string, so in a real agent this is where Lesson 3's dispatcher and Phase 3 · Lesson 5's repair come in.
+- **Anthropic**
+  - Text and `tool_use` blocks share `content`.
+  - Results for every call in a turn go in **one** user message. Separate messages break the alternation of user and assistant turns.
+- **Gemini**
+  - When a call has no id, the adapter makes one (`get_weather-0`) for internal tracking, and doesn't send it back.
+  - `response` must be an object, so string results are wrapped as `{"result": ...}` or `{"error": ...}`.
+  - `schema()` strips keywords listed in `UNSUPPORTED` recursively, without changing your original spec. Provider schema support changes, so check the current docs for your model.
+- **Ollama native**
+  - Arguments are already an object.
+  - In our live run the native API returned call ids (`call_6nwii8ce`). Older versions didn't, which is why the adapter generates one if it is missing.
 
 ### Step 3: A live round trip, two wire formats
 
@@ -96,7 +109,9 @@ openai  via /v1/chat/completions
   answer: 'The current weather in Pune is sunny with a temperature of 31 degrees Celsius.'
 ```
 
-The same model, through its native API and its OpenAI-compatible API, with a different adapter each time: the same call and the same final answer. `round_trip()` sends the tools on both requests, which matters for llama3.2 (Lesson 1). The OpenAI and Anthropic adapters also work against their real APIs; you'd only change the URL, add authentication headers, and (for Anthropic) add the `anthropic-version` header and `max_tokens` (Phase 0 · Lesson 5).
+This is the same model, through its native API and its OpenAI-compatible API, with a different adapter each time. The call and the final answer are the same.
+
+`round_trip()` sends the tools on both requests, which matters for llama3.2 (Lesson 1). The OpenAI and Anthropic adapters also work against their real APIs. You would only change the URL, add authentication headers, and (for Anthropic) add the `anthropic-version` header and `max_tokens` (Phase 0 · Lesson 5).
 
 ### Run the tests
 
@@ -104,7 +119,18 @@ The same model, through its native API and its OpenAI-compatible API, with a dif
 python3 -m unittest -v test_main
 ```
 
-Ten tests: declaration shapes, Gemini key stripping without changing the original, all four providers parsing to the same call, OpenAI's string arguments and null content, Anthropic's mixed blocks, generated ids, OpenAI's one-message-per-result, Anthropic's single user message with an error flag, Gemini's object responses matched by name, and tool errors becoming results.
+There are ten tests:
+
+- declaration shapes
+- Gemini key stripping without changing the original
+- all four providers parsing to the same call
+- OpenAI's string arguments and null content
+- Anthropic's mixed blocks
+- generated ids
+- OpenAI's one-message-per-result
+- Anthropic's single user message with an error flag
+- Gemini's object responses matched by name
+- tool errors becoming results
 
 ## Use It
 
@@ -120,7 +146,7 @@ Libraries save time. Knowing the three differences tells you what to check when 
 
 ## Ship It
 
-`outputs/skill-provider-tool-adapter.md` is a skill that adds a provider adapter (declare, parse, results) to an agent with neutral tool types, including the per-provider traps and a round-trip test using recorded responses.
+`outputs/skill-provider-tool-adapter.md` is a skill that adds a provider adapter (declare, parse, results) to an agent with neutral tool types. It includes the per-provider traps and a round-trip test using recorded responses.
 
 ## Exercises
 

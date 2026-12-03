@@ -16,11 +16,21 @@
 
 ## The Problem
 
-Each step re-sends the whole conversation. An agent paging through a 600-line log sends about 1,500 tokens at step 2 and over 6,000 by step 6. A long coding task blows through a 32k window in a few dozen steps. Then the provider rejects the call, or the model quietly loses the start of the task.
+Each step re-sends the whole conversation. That adds up fast:
 
-Two naive fixes cause their own failures. Dropping the oldest messages throws away the task, or leaves a `tool` message whose `tool_call_id` matches no call, which APIs reject outright. Summarising with the model on every step doubles the cost, and the summary can invent things.
+- An agent paging through a 600-line log sends about 1,500 tokens at step 2.
+- By step 6 it sends over 6,000.
+- A long coding task blows through a 32k window in a few dozen steps.
+- Then the provider rejects the call, or the model quietly loses the start of the task.
 
-A second, separate problem: the agent learns "tests run with `make test`" in one session and has to find it out again in the next.
+Two naive fixes cause their own failures:
+
+| Naive fix | What goes wrong |
+|-----------|-----------------|
+| Drop the oldest messages | You throw away the task, or leave a `tool` message whose `tool_call_id` matches no call. APIs reject that outright. |
+| Summarise with the model on every step | The cost doubles, and the summary can invent things. |
+
+There's also a second, separate problem. The agent learns "tests run with `make test`" in one session, then has to find it out again in the next.
 
 ## The Concept
 
@@ -31,15 +41,28 @@ A second, separate problem: the agent learns "tests run with `make test`" in one
 | 1. Clip | Old tool results cut to 300 chars, with a note: "call the tool again if you need it" | Free | Detail the model can fetch again |
 | 2. Compact | Every message between the task and the recent window becomes one summary message | Free (extractive) or one model call | The exact wording of old turns |
 
-The system prompt, the task and the last `keep_recent` messages are never touched. Most long tasks need only pass 1, because most of the bulk is tool output.
+Three things are never touched: the system prompt, the task, and the last `keep_recent` messages.
+
+Most long tasks need only pass 1, because most of the bulk is tool output.
 
 ### The cut point
 
-The recent window must **start at an assistant message**. If it started just after an assistant message that made tool calls, the window's first messages would be `tool` results whose call had been compacted away: an invalid history. `_cut` walks backwards until it finds an assistant message. A test checks every `keep_recent` value from 1 to 8 for orphaned tool results.
+The recent window must **start at an assistant message**.
+
+Why: suppose it started just after an assistant message that made tool calls. The window's first messages would be `tool` results whose call had been compacted away. That's an invalid history.
+
+`_cut` walks backwards until it finds an assistant message. A test checks every `keep_recent` value from 1 to 8 for orphaned tool results.
 
 ### Summaries that don't invent
 
-`extractive_summary` builds the summary from the messages themselves: each call with its arguments, the first line of each result, and the model's own notes. It can't make anything up. `llm_summarizer` gives better recall for one extra call. When compaction runs again, an earlier summary is kept line for line, not summarised a second time.
+Two summarisers are available:
+
+| Summariser | How it works | Trade-off |
+|------------|--------------|-----------|
+| `extractive_summary` | Built from the messages themselves: each call with its arguments, the first line of each result, and the model's own notes | Can't make anything up |
+| `llm_summarizer` | One extra model call | Better recall, costs a call |
+
+When compaction runs again, an earlier summary is kept line for line. It isn't summarised a second time.
 
 ### Memory is not context
 
@@ -50,7 +73,11 @@ The recent window must **start at an assistant message**. If it started just aft
 | Read by | Every model call | The agent, on purpose (`recall`) |
 | Risk | Overflow | Poisoning: a stored "instruction" obeyed in every future session |
 
-Each note records its source and date. `Memory.add` refuses text that reads like an instruction to the agent ("ignore previous instructions...", "you must now..."). It's a heuristic, but it blocks the most common way memory gets weaponised (Phase 4, memory poisoning & hygiene). Project instructions are a third channel: `HARNESS.md`, `AGENTS.md` or `CLAUDE.md` from the workspace root, added to the system prompt.
+Each note records its source and date.
+
+`Memory.add` refuses text that reads like an instruction to the agent ("ignore previous instructions...", "you must now..."). It's a heuristic, but it blocks the most common way memory gets weaponised (Phase 4, memory poisoning & hygiene).
+
+Project instructions are a third channel: `HARNESS.md`, `AGENTS.md` or `CLAUDE.md` from the workspace root, added to the system prompt.
 
 ## Build It
 
@@ -60,6 +87,8 @@ python3 main.py
 ```
 
 ### Step 1: the hook
+
+Why: one `before_model` hook is the single place that decides what the model sees. Read it in three parts: leave it alone if it fits, clip if it doesn't, compact if clipping isn't enough.
 
 ```python
 def before_model(self, state, messages):
@@ -77,9 +106,11 @@ def before_model(self, state, messages):
     return out[:head] + [summary] + out[cut:]                # pass 2: compact
 ```
 
-The loop keeps whatever the hook returns, so compaction is permanent for the run. That's deliberate: re-summarising the same history on every step would waste work.
+The loop keeps whatever the hook returns, so compaction is permanent for the run. That's deliberate. Re-summarising the same history on every step would waste work.
 
 ### Step 2: memory as tools
+
+Why: memory is something the agent chooses to use, so it's a pair of tools, not a hidden feature of the loop.
 
 ```python
 mem = Memory(".harness/memory.json")
@@ -87,11 +118,12 @@ for tool in mem.tools():          # remember (side effects), recall (read-only)
     registry.add(tool)
 ```
 
-`remember` de-duplicates (case and whitespace insensitive). `recall` ranks notes by word overlap and shows each note's source and date.
+- `remember` de-duplicates, ignoring case and whitespace.
+- `recall` ranks notes by word overlap and shows each note's source and date.
 
 ### Output
 
-Part 1 runs the same scripted log analysis twice: four pages of a 600-line log, then a search:
+Part 1 runs the same scripted log analysis twice: four pages of a 600-line log, then a search.
 
 ```text
   without  context manager: tokens sent per call [32, 1567, 3105, 4644, 6182, 6264]  peak 6,264
@@ -109,10 +141,19 @@ Part 1 runs the same scripted log analysis twice: four pages of a 600-line log, 
              - read_file({"path": "logs/server.log", "offset": 151, "limit": 150}) -> 151  2026-11-27T10:02:31Z INFO GET /a
 ```
 
-The peak halved. Two things to notice:
+How to read it:
+
+1. **Without the manager, the peak is 6,264 tokens.** Every call re-sends everything, so the numbers only go up.
+2. **With it, the peak is 3,203.** That's about half.
+3. **Steps 1 to 3 are identical.** The history fits the budget, so the hook does nothing.
+4. **From step 4, clipping runs first.** Step 4 goes from 4,644 to 3,228 tokens.
+5. **Then compaction runs.** It folds two messages into a summary and reaches 3,162.
+6. **The summary is plain.** It lists what the agent noted and called, with the first line of each result.
+
+Two things to notice:
 
 - **It still went slightly over the 3,000 budget.** The recent window is never cut, and here the window holds a whole 150-line page. If the budget must be hard, lower `keep_recent` or clip results as they arrive (exercise 2).
-- **The summary lost the ERROR lines.** It keeps only the first line of each result. The scripted model then searched for `ERROR`, which is the recovery the clip note suggests. A real model has to know to do that, and a better summariser or a smaller page size helps.
+- **The summary lost the ERROR lines.** It keeps only the first line of each result. The scripted model then searched for `ERROR`, which is the recovery the clip note suggests. A real model has to know to do that. A better summariser or a smaller page size helps.
 
 Part 2 shares one memory file between two sessions:
 
@@ -124,6 +165,14 @@ Part 2 shares one memory file between two sessions:
 
   memory file: 1 note(s); the injected instruction was never stored
 ```
+
+How to read it:
+
+1. **Session 1 stores a fact.** Note #1 says how to run the tests.
+2. **Session 1 then tries to store an instruction, and is refused.** The guard caught it.
+3. **Session 2 starts fresh and recalls note #1.** It shows the source (`agent`) and the date.
+4. **The agent answers from memory.** It didn't have to rediscover the command.
+5. **The file holds one note.** The injected instruction was never stored.
 
 ### Run the tests
 
@@ -142,7 +191,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-context-budget.md` is a skill for diagnosing context problems in an agent: it reads a trace or transcript, finds where the tokens go, and recommends clipping, compaction, paging or delegation, in that order.
+`outputs/skill-context-budget.md` is a skill for diagnosing context problems in an agent. It reads a trace or transcript, finds where the tokens go, and recommends clipping, compaction, paging or delegation, in that order.
 
 ## Exercises
 

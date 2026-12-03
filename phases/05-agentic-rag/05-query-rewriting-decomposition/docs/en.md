@@ -16,11 +16,20 @@
 
 ## The Problem
 
-Lesson 1 sent the user's question straight to the retriever. Users don't write search queries. They write "hey so my kettle smashed when it fell off the counter, will you replace it for free?" The handbook says "The warranty does not cover damage from dropping the appliance." The two share one useful word.
+Lesson 1 sent the user's question straight to the retriever. But users don't write search queries. They write:
 
-Some questions can't be answered with one search at all. "Who stands in for the payments escalation contact?" needs two facts: who the escalation contact is (Dana Okafor, in the on-call doc), and who Dana's deputy is (Luis Ferreira, in the teams doc). The second search needs a name that only the first search can provide.
+> "hey so my kettle smashed when it fell off the counter, will you replace it for free?"
 
-Better embeddings (Phase 4 · Lesson 4) and hybrid search (Lesson 3) help with the first problem. Nothing at the retrieval layer solves the second. You need a step before retrieval where a model rewrites, expands or plans the searches.
+The handbook says: "The warranty does not cover damage from dropping the appliance." The two texts share one useful word.
+
+Some questions can't be answered with one search at all. Take "Who stands in for the payments escalation contact?" It needs two facts:
+
+1. Who the escalation contact is. That is Dana Okafor, in the on-call doc.
+2. Who Dana's deputy is. That is Luis Ferreira, in the teams doc.
+
+The second search needs a name that only the first search can provide.
+
+Better embeddings (Phase 4 · Lesson 4) and hybrid search (Lesson 3) help with the first problem. Nothing at the retrieval layer solves the second. You need a step *before* retrieval where a model rewrites, expands or plans the searches.
 
 ## The Concept
 
@@ -33,11 +42,16 @@ Better embeddings (Phase 4 · Lesson 4) and hybrid search (Lesson 3) help with t
 | **HyDE** | A hypothetical answer passage | Search with the passage, not the question | Answers that look unlike questions (Gao et al., 2022) |
 | **Decompose** | A list of steps, later ones with an `{answer}` slot | One search per step, in order | Multi-hop questions |
 
-Every one of them costs at least one extra model call before retrieval, and adds latency the user waits for.
+Every one of them costs at least one extra model call before retrieval. That is latency the user waits for.
 
 ### HyDE, the counter-intuitive one
 
-A question and its answer are often far apart in embedding space: "how long does the fast option take?" versus "Express delivery takes 1 business day". A made-up answer ("Express delivery takes one business day and costs extra") is close to the real one, even if its details are wrong. You search with the guess, then answer from what you actually retrieved, never from the guess.
+A question and its answer are often far apart in embedding space:
+
+- Question: "how long does the fast option take?"
+- Answer: "Express delivery takes 1 business day"
+
+A made-up answer ("Express delivery takes one business day and costs extra") sits close to the real one, even if its details are wrong. So you search with the guess, then answer from what you actually retrieved. Never answer from the guess.
 
 ### Decomposition is sequential
 
@@ -46,7 +60,7 @@ A question and its answer are often far apart in embedding space: "how long does
 | 1 | Who is the escalation contact for the payments team? | "The escalation contact for the payments team is Dana Okafor." | Dana Okafor |
 | 2 | Who is the deputy of **{answer}**? → of Dana Okafor | "...the deputy of Dana Okafor is Luis Ferreira." | Luis Ferreira |
 
-Step 2 can't be written until step 1 is answered. This is the simplest form of the "retrieve, read, decide what to retrieve next" loop that Lesson 6 turns into an agent.
+Step 2 can't be written until step 1 is answered. This is the simplest form of the "retrieve, read, decide what to retrieve next" loop. Lesson 6 turns that loop into an agent.
 
 ## Build It
 
@@ -72,27 +86,40 @@ decomposing: Who stands in for the payments escalation contact?
 
 "found" means the sentence that answers the question was in the top 2. Retrieval is Lesson 1's hashed embedder over sentence chunks (Lesson 2).
 
-A note on what produced the table. Offline, each strategy's model output is a **hand-written stand-in** in `STAND_INS`: one plausible rewrite, set of variants, hypothetical answer and decomposition for each question. They are there so you can see the mechanics deterministically; they are not recorded model outputs. Different wording would move individual cells. With `--live`, a real model writes them.
+**Read this before you trust the table.** Offline, each strategy's model output is a hand-written stand-in in `STAND_INS`. For each question there is one plausible rewrite, one set of variants, one hypothetical answer and one decomposition. They let you see the mechanics deterministically. They are not recorded model outputs, and different wording would move individual cells. With `--live`, a real model writes them.
 
 What holds regardless of the exact wording:
 
 - **Plain** finds none of the three.
-- **Rewrite** and **HyDE** fix the chatty question by replacing "smashed", "fell off the counter" with the words the policy uses.
-- **Multi-query** misses the chatty question. One variant ("kettle accidental damage warranty") ranked the right sentence first. But three of the four searches returned the generic "All kettles and toasters carry a two-year warranty", and two returned "Orders over 50 euros ship free", so after fusion those two outvote the one good hit. Fusion rewards agreement, and here the searches agreed on the wrong thing.
-- **Decompose** is the only strategy built for the multi-hop case. Rewrite and HyDE also find it here, because their wording happened to include "deputy" and "payments", the words of the second hop. In a larger corpus with several deputies, only the step that substitutes "Dana Okafor" is reliable.
-- **Decompose** does nothing for single-hop questions: there is one step, and it's a mild rewrite.
+- **Rewrite** and **HyDE** fix the chatty question. They replace "smashed" and "fell off the counter" with the words the policy uses.
+- **Multi-query** misses the chatty question. One variant ("kettle accidental damage warranty") ranked the right sentence first. But three of the four searches returned the generic "All kettles and toasters carry a two-year warranty", and two returned "Orders over 50 euros ship free". After fusion, those two outvote the one good hit. Fusion rewards agreement, and here the searches agreed on the wrong thing.
+- **Decompose** is the only strategy built for the multi-hop case. Rewrite and HyDE also find it here, but only because their wording happened to include "deputy" and "payments", the words of the second hop. In a larger corpus with several deputies, only the step that substitutes "Dana Okafor" is reliable.
+- **Decompose** does nothing for single-hop questions. There is one step, and it is a mild rewrite.
 
 ### Step 1: `ask()` and the stand-ins
 
-Every strategy calls `ask(llm, kind, question)` with an instruction per kind. `offline_llm()` looks up the stand-in; `live_llm()` sends the instruction to `AGENT_MODEL`. Swapping one for the other is the only difference between the two modes.
+Every strategy calls `ask(llm, kind, question)` with an instruction per kind.
+
+- `offline_llm()` looks up the stand-in.
+- `live_llm()` sends the instruction to `AGENT_MODEL`.
+
+Swapping one for the other is the only difference between the two modes.
 
 ### Step 2: `rewrite()`, `multi_query()`, `hyde()`
 
-Each is three lines. `multi_query()` always includes the original question among its searches, then fuses with RRF and keeps the top 2. `hyde()` embeds the hypothetical answer and nothing else.
+Each is about three lines.
+
+- `multi_query()` always includes the original question among its searches, then fuses with RRF and keeps the top 2.
+- `hyde()` embeds the hypothetical answer and nothing else.
 
 ### Step 3: `decompose()`
 
-Runs the steps in order. After each search, it takes the first person's name in the top chunk as that step's answer, and substitutes it for `{answer}` in the next step. A real system asks the model to answer each step from its chunks (Exercise 3); a name regex keeps the offline run deterministic.
+It runs the steps in order. After each search:
+
+1. It takes the first person's name in the top chunk as that step's answer.
+2. It substitutes that name for `{answer}` in the next step.
+
+A real system asks the model to answer each step from its chunks (Exercise 3). The name regex keeps the offline run deterministic.
 
 ### Step 4: With a real model
 
@@ -102,7 +129,10 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The model now writes every rewrite, variant list, hypothetical answer and step list. Look at what it wrote, not just the table. Does the decomposition use `{answer}` as instructed? Does HyDE invent details (a price, a day count)? Those details are harmless for retrieval and dangerous if they leak into the final answer.
+The model now writes every rewrite, variant list, hypothetical answer and step list. Read what it wrote, not just the table. Two things to check:
+
+1. Does the decomposition use `{answer}` as instructed?
+2. Does HyDE invent details, like a price or a day count? Those details are harmless for retrieval. They are dangerous if they leak into the final answer.
 
 ### Run the tests
 
@@ -110,7 +140,14 @@ The model now writes every rewrite, variant list, hypothetical answer and step l
 python3 -m unittest -v test_main
 ```
 
-Six tests: the fallback, a stand-in for every strategy and question, fusion deduplication, answer substitution in decomposition, plain search finding nothing, and the scoreboard.
+There are six tests:
+
+- the fallback
+- a stand-in for every strategy and question
+- fusion deduplication
+- answer substitution in decomposition
+- plain search finding nothing
+- the scoreboard
 
 ## Use It
 
@@ -123,7 +160,13 @@ Six tests: the fallback, a stand-in for every strategy and question, fusion dedu
 
 ## Ship It
 
-`outputs/skill-query-transformation.md` is a skill that adds query transformation before retrieval: classify the question, choose rewrite, multi-query, HyDE or decomposition, keep the original query in the mix, cap the extra calls, and measure each strategy per question type.
+`outputs/skill-query-transformation.md` is a skill that adds query transformation before retrieval. It tells you to:
+
+1. Classify the question.
+2. Choose rewrite, multi-query, HyDE or decomposition.
+3. Keep the original query in the mix.
+4. Cap the extra calls.
+5. Measure each strategy per question type.
 
 ## Exercises
 

@@ -16,9 +16,24 @@
 
 ## The Problem
 
-Lessons 2 and 3 dealt with chat: short user turns and short replies. Agent runs are different. A debugging agent reads a config file (40 lines), runs a job (60 lines of log), reads ten source files (45 lines each), greps five packages. After 20 steps the history is about 14,600 tokens, most of it file contents the agent looked at once.
+Lessons 2 and 3 dealt with chat: short user turns and short replies. Agent runs are different.
 
-The run isn't finished. Its next model call needs three facts from early on: the database listens on port **5433**, the crash is at **dates.py:88**, and the code parses dates with **'%d/%m/%Y'** while the data is ISO format. Everything else in those 14,600 tokens is noise now.
+A debugging agent does this:
+
+1. Reads a config file (40 lines).
+2. Runs a job (60 lines of log).
+3. Reads ten source files (45 lines each).
+4. Greps five packages.
+
+After 20 steps the history is about 14,600 tokens, most of it file contents the agent looked at once.
+
+The run isn't finished. Its next model call needs three facts from early on:
+
+- the database listens on port **5433**
+- the crash is at **dates.py:88**
+- the code parses dates with **'%d/%m/%Y'**, while the data is ISO format
+
+Everything else in those 14,600 tokens is noise now.
 
 Claude Code, Codex and other coding agents hit this constantly, and all of them compact. Done badly, compaction gives you an agent that fits in its window and has forgotten what it was doing.
 
@@ -31,7 +46,9 @@ Claude Code, Codex and other coding agents hit this constantly, and all of them 
 | **Clear old tool results** | Replaces the content of old tool results with a stub: `[cleared: read_file({"path": "config.yaml"}) returned 2652 characters. Call the tool again if you need it.]` | 0 | Every call (what was done), the newest results |
 | **Handoff note** | Replaces everything between the task and the last few steps with one note: goal, actions, notes, open items | 1 | Whatever the note writer chose to write down |
 
-Clearing keeps the *shape* of the run: the model sees it read `config.yaml` and can read it again. Anthropic's API offers this as server-side context editing. A handoff note keeps the *meaning* of the run, if the writer was good. This is what Claude Code's `/compact` does.
+Clearing keeps the *shape* of the run. The model sees it read `config.yaml` and can read it again. Anthropic's API offers this as server-side context editing.
+
+A handoff note keeps the *meaning* of the run, if the writer was good. This is what Claude Code's `/compact` does.
 
 ### What must survive any compaction
 
@@ -72,23 +89,33 @@ Every strategy fits, and every result is a valid request. Recall is what separat
 
 - **Clearing** cut 77% of the tokens and all three needed facts. The run would have to re-read the files, or guess.
 - **The handoff note** kept the failing line and the bad format, because the agent wrote them down with `note()` at step 3. It lost the port. The port was in `config.yaml`, nobody noted it, and the offline note writer only copies the first line of each result (`db:`).
-- **Automatic, cheap first:** at 70% of the window the loop clears old results, the history fits, and it stops there. Rule-following, efficient, and it has forgotten everything that matters. That is the most realistic failure in this lesson.
+- **Automatic, cheap first:** at 70% of the window the loop clears old results, the history fits, and it stops there. It followed the rules, it was efficient, and it forgot everything that matters. This is the most realistic failure in the lesson.
 
 ### Step 1: `recorded_run()`
 
-A fixed 20-step run with realistic sizes, so every strategy is compared on the same input. `NEEDED` lists the three facts and `recall()` checks whether each is still anywhere in the context.
+A fixed 20-step run with realistic sizes, so every strategy is compared on the same input. `NEEDED` lists the three facts. `recall()` checks whether each one is still anywhere in the context.
 
 ### Step 2: `clear_tool_results()`
 
-Finds every tool result except the newest `keep_last`, and replaces long ones with a stub naming the call and the size. The calls stay, so the history stays valid and the model knows it can repeat the call. It returns new message dicts and never mutates the run (a test checks): your trace should keep the original.
+It finds every tool result except the newest `keep_last`, and replaces long ones with a stub naming the call and the size. The calls stay, so the history stays valid and the model knows it can repeat the call.
+
+It returns new message dicts and never changes the original run (a test checks this). Your trace should keep the original.
 
 ### Step 3: `compact()`
 
-Splits the history into units, keeps the first two (system and task), passes the middle to a summarizer, inserts the note as one user message, and keeps the last `keep_units` units verbatim. Because it works on units, the result is always valid.
+1. Split the history into units.
+2. Keep the first two units (system and task).
+3. Pass the middle to a summarizer.
+4. Insert the note as one user message.
+5. Keep the last `keep_units` units verbatim.
+
+Because it works on units, the result is always valid.
 
 ### Step 4: The note writers
 
-`offline_note()` is deterministic: goal, one line per action with the first line of its result, and every `note()`. It reads only what is in the messages it gets, like a model would. `llm_note()` asks a real model, with instructions to copy every specific value exactly:
+`offline_note()` is deterministic. It writes the goal, one line per action with the first line of its result, and every `note()`. It reads only what is in the messages it gets, like a model would.
+
+`llm_note()` asks a real model, with instructions to copy every specific value exactly:
 
 ```bash
 export AGENT_BASE_URL=http://localhost:11434/v1
@@ -96,11 +123,21 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The live note writer sees the full results in "handoff note" and "clear_first=False", so it can find the port in the config file. Does it? Look at the "clear, then note" row as well: no writer can recover what clearing removed. Then read the note itself, looking for values copied wrongly (`5432` instead of `5433` is an easy slip, since 5432 is the PostgreSQL default and the config file mentions both).
+In the "handoff note" row and in `clear_first=False`, the live writer sees the full results, so it can find the port in the config file. Does it?
+
+Look at the "clear, then note" row too. No writer can recover what clearing removed.
+
+Then read the note itself and look for values copied wrongly. `5432` instead of `5433` is an easy slip: 5432 is the PostgreSQL default, and the config file mentions both.
 
 ### Step 5: `auto_compact()`
 
-What a loop runs before each model call. Under the threshold, nothing happens. Over it, with `clear_first=True`, it clears and only writes a note if still too big; with `clear_first=False`, it writes a note straight away. Production agents often do both in the right order: write the note from the full history, *then* clear results that are already covered by the note.
+This is what a loop runs before each model call:
+
+- Under the threshold: nothing happens.
+- Over it, with `clear_first=True`: it clears, and writes a note only if the history is still too big.
+- Over it, with `clear_first=False`: it writes a note straight away.
+
+Production agents often do both, in the right order. Write the note from the full history, *then* clear results that the note already covers.
 
 ### Run the tests
 
@@ -108,7 +145,14 @@ What a loop runs before each model call. Under the threshold, nothing happens. O
 python3 -m unittest -v test_main
 ```
 
-Twelve tests: the recorded run, validity, clearing (what is kept, no mutation, short results untouched, total loss of needed facts), compaction (shape, validity, what the note keeps and loses, nothing to compact), the live note prompt, and automatic compaction in both orders.
+There are twelve tests:
+
+- the recorded run
+- validity
+- clearing: what is kept, no mutation, short results untouched, total loss of needed facts
+- compaction: shape, validity, what the note keeps and loses, nothing to compact
+- the live note prompt
+- automatic compaction in both orders
 
 ## Use It
 
@@ -124,7 +168,13 @@ The best results come from agents that write things down as they go: notes, a pr
 
 ## Ship It
 
-`outputs/skill-context-compaction.md` is a skill that adds compaction to an agent loop: a threshold, a handoff-note prompt that copies values exactly, clearing only after the note is written, unit-safe splitting, and a recall test with planted facts.
+`outputs/skill-context-compaction.md` is a skill that adds compaction to an agent loop. It covers:
+
+- a threshold
+- a handoff-note prompt that copies values exactly
+- clearing only after the note is written
+- unit-safe splitting
+- a recall test with planted facts
 
 ## Exercises
 

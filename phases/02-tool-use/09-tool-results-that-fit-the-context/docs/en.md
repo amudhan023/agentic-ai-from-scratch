@@ -16,9 +16,11 @@
 
 ## The Problem
 
-The easy way to write a search tool is to return what the database returns: every match, every field, pretty-printed. For 40 kettles in this lesson's catalogue that's 33,000 characters, about 9,200 real tokens, re-sent on every later step of the run (Phase 3 · Lesson 11). And it doesn't even help: asked for the cheapest in-stock kettle, llama3.2 read that wall of JSON and named the wrong one.
+The easy way to write a search tool is to return what the database returns: every match, every field, pretty-printed.
 
-The model has to *find* the answer in whatever you return. Every irrelevant field, every row it has to compare, is another chance to get it wrong.
+For the 40 kettles in this lesson's catalogue, that is 33,000 characters. It is about 9,200 real tokens, and it is re-sent on every later step of the run (Phase 3 · Lesson 11). It doesn't even help. Asked for the cheapest in-stock kettle, llama3.2 read that wall of JSON and named the wrong one.
+
+The model has to *find* the answer in whatever you return. Every irrelevant field, and every row it has to compare, is another chance to get it wrong.
 
 ## The Concept
 
@@ -33,10 +35,10 @@ The model has to *find* the answer in whatever you return. Every irrelevant fiel
 | filtered | The tool applies `in_stock`, `max_price`, `sort` first | The tool filters, the model picks |
 | top | Only the count and the first row after filtering and sorting | The tool answers; the model reports |
 
-### Rules
+### Four rules
 
 1. **Return a total** with any partial result, so "how many" questions don't count the visible rows.
-2. **Push filtering, sorting and counting into the tool.** Code does them exactly; small models don't (Phase 1 · Lesson 10).
+2. **Push filtering, sorting and counting into the tool.** Code does them exactly. Small models don't (Phase 1 · Lesson 10).
 3. **Keep the units.** If you drop `currency`, the model will make one up.
 4. **Say what's missing**: "showing 10 of 40; next_cursor 10".
 
@@ -58,15 +60,15 @@ top           167 chars  ~    41 tokens (estimate)
 
 ### Step 1: A catalogue with realistic bulk
 
-200 products in five categories, each with a long description, specs, and three reviews: the kind of record a real product API returns. Seeded, so the right answers are fixed.
+The catalogue has 200 products in five categories. Each has a long description, specs, and three reviews. That is the kind of record a real product API returns. It is seeded, so the right answers are fixed.
 
 ### Step 2: `search`
 
-One function with optional `fields`, `limit`/`cursor`, `in_stock`, `max_price` and `sort`. It always returns `total`, the number of matches before paging, and a `next_cursor` when there's more.
+`search` is one function with optional `fields`, `limit`/`cursor`, `in_stock`, `max_price` and `sort`. It always returns `total`, the number of matches before paging. It adds a `next_cursor` when there's more.
 
 ### Step 3: `shaped`
 
-Builds each of the six shapes from the same `search`. `as_table` writes a header line saying how many rows are shown, then one line per row.
+`shaped` builds each of the six shapes from the same `search`. `as_table` writes a header line saying how many rows are shown, then one line per row.
 
 ### Step 4: Measure tokens and answers
 
@@ -74,7 +76,7 @@ Builds each of the six shapes from the same `search`. `as_table` writes a header
 python3 main.py --live
 ```
 
-Each question is asked with the tool call already made and one shape of the result as the tool message (temperature 0, `num_ctx` 16384 so nothing is cut off). Real prompt token counts come from Ollama:
+Each question is asked with the tool call already made, and one shape of the result as the tool message. The settings are temperature 0 and `num_ctx` 16384, so nothing is cut off. Real prompt token counts come from Ollama:
 
 ```text
 raw       correct 1/4   mean prompt tokens   9183
@@ -85,14 +87,20 @@ filtered  correct 2/4   mean prompt tokens    281
 top       correct 4/4   mean prompt tokens    151
 ```
 
-**The smallest shape was the only one that got everything right**, with 60 times fewer tokens than raw.
+**The smallest shape was the only one that got everything right.** It used 60 times fewer tokens than raw.
 
 ### Step 5: Read the answers, not just the scores
 
-1. **Counting needs a total.** "How many mugs?" passed with every shape, because every shape includes `total: 40`. "How many teapots under 1000?" failed with raw, fields and page ("There are 40 teapots that cost under 1000 rupees") and with the table ("There are 10", the number of visible rows). It passed only when the tool did the filtering and returned the count: 7.
-2. **The model misread short, sorted tables.** With the filtered, cheapest-first table, it answered "Everyday kettle 25… P-1025, priced at $584.73": that's row 4, and row 1 was P-1165 at 271.97. For the most expensive pan, it picked row 3. Fewer tokens didn't make it read accurately. Only `top`, with a single row to report, got both right.
+1. **Counting needs a total.**
+   - "How many mugs?" passed with every shape, because every shape includes `total: 40`.
+   - "How many teapots under 1000?" failed with raw, fields and page ("There are 40 teapots that cost under 1000 rupees"). It also failed with the table ("There are 10", the number of visible rows).
+   - It passed only when the tool did the filtering and returned the count: 7.
+2. **The model misread short, sorted tables.**
+   - With the filtered, cheapest-first table, it answered "Everyday kettle 25… P-1025, priced at $584.73". That is row 4. Row 1 was P-1165 at 271.97.
+   - For the most expensive pan, it picked row 3.
+   - Fewer tokens didn't make it read accurately. Only `top`, with a single row to report, got both right.
 3. **Two passes were luck.** "Most expensive pan" passed with the unsorted page and table, because the most expensive pan happened to be among the first 10 rows. Check *why* something passed.
-4. **Dropped units get invented.** Our `FIELDS` left out `currency`, and the answers said "$3998" for prices in rupees. Field selection is a design decision: keep units, dates and anything else needed to read a value correctly.
+4. **Dropped units get invented.** Our `FIELDS` left out `currency`, and the answers said "$3998" for prices in rupees. Field selection is a design decision. Keep units, dates and anything else needed to read a value correctly.
 
 ### Run the tests
 
@@ -100,7 +108,15 @@ top       correct 4/4   mean prompt tokens    151
 python3 -m unittest -v test_main
 ```
 
-Seven tests: fields, pages and cursors; filters and sort; totals counting matches rather than the page; shapes shrinking; the table format; the `top` shape answering every question; and the dropped `currency` field.
+There are seven tests:
+
+- fields, pages and cursors
+- filters and sort
+- totals counting matches rather than the page
+- shapes shrinking
+- the table format
+- the `top` shape answering every question
+- the dropped `currency` field
 
 ## Use It
 
@@ -114,7 +130,7 @@ Seven tests: fields, pages and cursors; filters and sort; totals counting matche
 
 ## Ship It
 
-`outputs/skill-tool-result-shaping.md` is a skill that measures an agent's tool results in real tokens, then reshapes them: field selection that keeps units, totals and cursors, filters and sorts in the tool, compact formats, and answer-shaped results for common questions.
+`outputs/skill-tool-result-shaping.md` is a skill that measures an agent's tool results in real tokens, then reshapes them. It selects fields while keeping units, adds totals and cursors, moves filters and sorts into the tool, uses compact formats, and returns answer-shaped results for common questions.
 
 ## Exercises
 

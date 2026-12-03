@@ -49,9 +49,29 @@ None of these are about what a tool computes. They're about the server as a prot
 | Snapshot diff | Breaking changes to the tool contract | Milliseconds |
 | Evals with a real model | Whether models use the tools well (Phase 11) | Minutes, costs money |
 
-**Fuzzing for MCP** isn't random bytes. It's mostly-valid arguments built from each tool's `inputSchema`, with a share of what models really get wrong: strings for numbers, missing or extra fields, very long or empty strings, values outside an enum, nulls. A seed makes every failure reproducible.
+### Fuzzing for MCP
 
-**Breaking changes** to a tool are changes that make yesterday's valid call invalid or different: removing a tool or parameter, making a parameter required, narrowing a type or enum. Adding an optional parameter or a new tool is safe. Changing a description is safe for the protocol but can change model behaviour, so it deserves a review.
+This isn't random bytes. It's mostly-valid arguments built from each tool's `inputSchema`, plus a share of what models really get wrong:
+
+- strings for numbers
+- missing or extra fields
+- very long or empty strings
+- values outside an enum
+- nulls
+
+A seed makes every failure reproducible.
+
+### Breaking changes
+
+A breaking change makes yesterday's valid call invalid or different.
+
+| Change | Verdict |
+|--------|---------|
+| Removing a tool or parameter | Breaking |
+| Making a parameter required | Breaking |
+| Narrowing a type or enum | Breaking |
+| Adding an optional parameter or a new tool | Safe |
+| Changing a description | Safe for the protocol, but can change model behaviour, so review it |
 
 ## Build It
 
@@ -60,11 +80,15 @@ cd code
 python3 main.py
 ```
 
-Two bundled servers: `good` and `buggy`. The buggy one has eleven common bugs, each marked `# bug:` in the code. To test your own server: `python3 main.py -- python3 path/to/server.py`.
+Two bundled servers: `good` and `buggy`. The buggy one has eleven common bugs, each marked `# bug:` in the code. To test your own server:
+
+```bash
+python3 main.py -- python3 path/to/server.py
+```
 
 ### Step 1: drive the process like a host
 
-`Proc` spawns the command, reads stdout on a thread, and sorts each line into parsed messages or junk. When stdout closes it posts an end-of-stream marker, so a crashed server is noticed at once instead of after a timeout.
+`Proc` spawns the command and reads stdout on a thread. It sorts each line into parsed messages or junk. When stdout closes it posts an end-of-stream marker, so a crashed server is noticed at once instead of after a timeout.
 
 ### Step 2: protocol checks
 
@@ -89,7 +113,7 @@ def fuzz_value(spec, rng):
         return rng.choice(["", "Ana", "名前", "a\nb", "'; DROP TABLE x;--", "x" * rng.randint(1, 60)])
 ```
 
-The harness sends 40 calls and requires every reply to be a well-formed result (`content` list, boolean `isError`). If the server dies, it's counted and restarted so the remaining checks still mean something.
+The harness sends 40 calls and requires every reply to be a well-formed result (`content` list, boolean `isError`). If the server dies, the harness counts it and restarts it, so the remaining checks still mean something.
 
 ### Step 4: the report
 
@@ -137,7 +161,11 @@ buggy server: 6/18 checks pass
   FAIL  exits within 2s when stdin closes
 ```
 
-Read the failures as a to-do list. The banner and the shutdown hang are one-line fixes. "No reply within 1s" for malformed JSON means a client would wait for its timeout on every bad line. Nine of forty fuzzed calls killed the process: in a host, each one takes the server's tools away until it restarts (Lesson 9).
+Read the failures as a to-do list:
+
+- **The banner and the shutdown hang** are one-line fixes.
+- **"No reply within 1s" for malformed JSON** means a client would wait for its timeout on every bad line.
+- **Nine of forty fuzzed calls killed the process.** In a host, each one takes the server's tools away until it restarts (Lesson 9).
 
 ### Step 5: snapshot diff
 
@@ -153,7 +181,8 @@ Snapshot diff between releases
   review   greet: description changed (models may behave differently)
 ```
 
-A BREAKING line should fail the build unless the release is meant to break things, in which case it needs a new tool name or a deprecation period. The "review" line is a reminder that a description is a prompt: "Always use French unless told otherwise" will change what models do, even though no schema changed.
+- A BREAKING line should fail the build. The exception is a release that is meant to break things. Then it needs a new tool name or a deprecation period.
+- The "review" line is a reminder that a description is a prompt. "Always use French unless told otherwise" will change what models do, even though no schema changed.
 
 ### Run the tests
 
@@ -173,7 +202,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-mcp-server-testing.md` is a skill for testing an MCP server before release: a conformance checklist, seeded schema-guided fuzzing, hygiene checks (stdout, shutdown, latency), a tool-list snapshot with breaking-change rules, and where each layer runs in CI.
+`outputs/skill-mcp-server-testing.md` is a skill for testing an MCP server before release. It covers:
+
+- a conformance checklist
+- seeded schema-guided fuzzing
+- hygiene checks (stdout, shutdown, latency)
+- a tool-list snapshot with breaking-change rules
+- where each layer runs in CI
 
 ## Exercises
 

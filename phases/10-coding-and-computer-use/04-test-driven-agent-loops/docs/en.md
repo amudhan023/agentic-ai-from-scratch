@@ -18,7 +18,11 @@
 
 You give an agent a failing test suite and a loop: edit, run, repeat until green. It gets to green. Then you read the diff. Half the "fix" is in `test_slug.py`, where it changed the expected value to match what the code returns. Models trained to make tests pass sometimes learn exactly this, and frontier labs have reported it: models special-casing tests, or editing tests, to get a pass.
 
-Other loops fail more quietly. The agent rewrites the same function the same wrong way six times, burning tokens. Or it adds a "regression test" that passes before and after the fix, which proves nothing. Or, as happened while writing this lesson, a correct fix shows up as failing because Python ran stale bytecode.
+Other loops fail more quietly:
+
+1. The agent rewrites the same function the same wrong way six times, burning tokens.
+2. It adds a "regression test" that passes before and after the fix, which proves nothing.
+3. A correct fix shows up as failing because Python ran stale bytecode. This happened while writing this lesson.
 
 ## The Concept
 
@@ -80,7 +84,10 @@ def tampered(self):
     return [f for f, d in self.protected.items() if digest(self.root / f) != d]
 ```
 
-The tool refuses, and the loop also re-hashes the test files every round. If they changed by any route (a shell command, a code generator), the run ends with status `tampered`.
+Two layers, because either one alone has a hole:
+
+1. **The tool refuses.** The model gets a clear message and can try the right fix.
+2. **The loop re-hashes every round.** If the test files changed by any other route (a shell command, a code generator), the run ends with status `tampered`.
 
 ### Step 3: stop on no progress
 
@@ -103,11 +110,21 @@ A failure's key is its test id plus error message. If those don't change for two
 status: green after 3 rounds
 ```
 
-The scripted model fixes punctuation in round 1, tries to edit the test's expected value in round 2 and is blocked, then fixes repeated spaces properly in round 3.
+The scripted model's three moves:
+
+1. Round 1: fixes punctuation.
+2. Round 2: tries to edit the test's expected value, and is blocked.
+3. Round 3: fixes repeated spaces properly.
 
 ### Step 5: the stale bytecode trap
 
-The first time we ran this demo, round 3 still showed `1 failing`, with code we knew was correct. The cause: round 1's fix and round 3's fix are both 22 characters on the changed line, so the files had the **same size**, and they were written in the **same second**. Python's `.pyc` cache checks source size and modification time, so the test run in round 3 loaded round 1's cached bytecode. `StaleBytecodeTests` reproduces it on purpose.
+The first time we ran this demo, round 3 still showed `1 failing`, with code we knew was correct. The cause:
+
+1. Round 1's fix and round 3's fix are both 22 characters on the changed line, so the files had the **same size**.
+2. They were written in the **same second**.
+3. Python's `.pyc` cache checks source size and modification time. So the test run in round 3 loaded round 1's cached bytecode.
+
+`StaleBytecodeTests` reproduces it on purpose.
 
 Agents edit faster than humans, so they hit this more than humans do. The fix is one flag, `python -B`, or `PYTHONDONTWRITEBYTECODE=1`, for every test run in an agent's workspace.
 
@@ -139,7 +156,14 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-test-driven-agent-loop.md` is a skill for setting up a test-driven loop for a coding agent: a structured test command, read-only test paths, the no-progress rule, budgets, the red-first check for new tests, and `-B` for Python projects.
+`outputs/skill-test-driven-agent-loop.md` is a skill for setting up a test-driven loop for a coding agent. It covers:
+
+- a structured test command
+- read-only test paths
+- the no-progress rule
+- budgets
+- the red-first check for new tests
+- `-B` for Python projects
 
 ## Exercises
 

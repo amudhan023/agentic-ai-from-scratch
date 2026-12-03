@@ -16,7 +16,9 @@
 
 ## The Problem
 
-Phase 3 made sure tool failures never crash the loop: they become observations. But an observation can be useless. Compare what the model receives when an order lookup fails:
+Phase 3 made sure tool failures never crash the loop. They become observations. But an observation can still be useless. Here is what the model receives when an order lookup fails, written three ways.
+
+The first is a traceback:
 
 ```text
 Traceback (most recent call last):
@@ -29,16 +31,20 @@ Traceback (most recent call last):
 main.NotFound: no order with id '1001'
 ```
 
+The second is terse:
+
 ```text
 error: not found
 ```
+
+The third is structured:
 
 ```json
 {"error": "not_found", "tool": "lookup_order", "message": "no order with id '1001'", "retryable": false,
  "hint": "Order ids look like 'A-1001' (letter A, dash, 4 digits).", "did_you_mean": {"order_id": "A-1001"}}
 ```
 
-The first is written for a Python developer, the second for nobody. The third is written for the model. But does the model actually use it?
+The first is written for a Python developer. The second is written for nobody. The third is written for the model. But does the model actually use it? This lesson measures that.
 
 ## The Concept
 
@@ -48,7 +54,7 @@ The first is written for a Python developer, the second for nobody. The third is
 |------|---------|------------------------|
 | Kind | `not_found`, `invalid_input`, `rate_limited` | Different kinds need different fixes |
 | Message | `no order with id '1001'` | What happened, with the bad value quoted |
-| Retryable | `true` only for transient errors | Tells it whether sending the same call again can help |
+| Retryable | `true` only for transient errors | Whether sending the same call again can help |
 | Hint / did_you_mean | "ids look like A-1001" / `{"order_id": "A-1001"}` | What to send instead |
 
 ### Four styles in this lesson
@@ -70,15 +76,22 @@ python3 main.py --live 3     # does llama3.2's next call recover?
 
 ### Step 1: Typed errors
 
-`ToolError` carries a `kind`, `retryable`, a `hint` and `details`. `NotFound`, `InvalidInput` and `RateLimited` set their kind and retryability once, so individual tools just raise the right class with a message.
+`ToolError` carries a `kind`, `retryable`, a `hint` and `details`. `NotFound`, `InvalidInput` and `RateLimited` set their kind and retryability once. So a tool only has to raise the right class with a message.
 
 ### Step 2: Tools that know the fix
 
-Each tool fails realistically, and several can compute the correct value: `lookup_order` finds the order whose digits match `1001`; `get_weather` knows Bombay is now Mumbai; `convert` maps "EURO" to "EUR"; `book_room` resolves "this Friday" to `2026-11-27` using `resolve_weekday`. That value goes into `details["did_you_mean"]`, and only the `exact` style shows it.
+Each tool fails realistically, and several can compute the correct value:
+
+- `lookup_order` finds the order whose digits match `1001`.
+- `get_weather` knows Bombay is now Mumbai.
+- `convert` maps "EURO" to "EUR".
+- `book_room` resolves "this Friday" to `2026-11-27` using `resolve_weekday`.
+
+That value goes into `details["did_you_mean"]`. Only the `exact` style shows it.
 
 ### Step 3: Measure the next call
 
-Each scenario starts from a conversation where the model's first call has already failed (so every run fails the same way), followed by a "Continue" user turn that keeps llama3.2's tools visible (Phase 3 · Lesson 4). Then one question: is the model's next call a correct fix?
+Each scenario starts from a conversation where the model's first call has already failed. So every run fails the same way. A "Continue" user turn follows, which keeps llama3.2's tools visible (Phase 3 · Lesson 4). Then one question: is the model's next call a correct fix?
 
 ```text
 scenario             traceback       terse        rule       exact
@@ -90,21 +103,25 @@ rate limited               3/3         3/3         3/3         3/3
 total                     6/15        6/15        6/15        9/15
 ```
 
-An earlier run, before the rule/exact split, had a single "actionable" style that put the replacement city in its hint ("'Bombay' is now called 'Mumbai'"). It scored the same 9/15, with the same 3/3 on the renamed city.
+An earlier run had a single "actionable" style, before the rule/exact split. It put the replacement city in its hint ("'Bombay' is now called 'Mumbai'"). It scored the same 9/15, with the same 3/3 on the renamed city.
 
 ### Step 4: What the model actually did
 
-Looking at the calls behind the table:
+Here is what the calls behind the table show.
 
 1. **The default reaction to any error was to send the same call again.** After "wrong id format", every style got `lookup_order({"order_id": "1001"})` again. After "vague date", every style got `book_room({"date": "this Friday"})` again.
-2. **That's why "rate limited" scored 3/3 everywhere.** Retrying the same call *is* the fix there, so even a traceback "worked". Don't read a pass as proof the model understood.
-3. **"bad currency code" scored 3/3 everywhere because the model already knew the answer.** It sent `EUR` without needing the hint.
-4. **The exact value helped once: the renamed city.** With `did_you_mean: {"city": "Mumbai"}` the model switched to Mumbai 3/3. The general rule alone never got it there.
-5. **The exact value didn't help for the order id or the date**, even though `A-1001` and `2026-11-27` were right there in the error. The model kept the user's own wording. We don't have a confident explanation for why the city was different; what matters is the measurement.
+2. **That's why "rate limited" scored 3/3 everywhere.** Retrying the same call *is* the fix there, so even a traceback "worked". Don't read a pass as proof that the model understood.
+3. **"Bad currency code" scored 3/3 everywhere because the model already knew the answer.** It sent `EUR` without needing the hint.
+4. **The exact value helped once: the renamed city.** With `did_you_mean: {"city": "Mumbai"}`, the model switched to Mumbai 3/3. The general rule alone never got it there.
+5. **The exact value didn't help for the order id or the date**, even though `A-1001` and `2026-11-27` were right there in the error. The model kept the user's own wording. We have no confident explanation for why the city was different. What matters is the measurement.
 
 ### Step 5: What to do with that
 
-Write errors in the `exact` style: it never scored worse, and it's the only style that ever beat the others. But for llama3.2, better messages fixed one case in five. When a tool can work out the right value unambiguously, consider having the tool *accept* it: `book_room("this Friday")` could resolve the date itself and say so in its result ("booked 2026-11-27, this Friday"). That's tool design, and it's Lesson 6. Strong hosted models do use hints far more reliably; measure yours.
+Write errors in the `exact` style. It never scored worse, and it is the only style that ever beat the others.
+
+But for llama3.2, better messages fixed only one case in five. When a tool can work out the right value without ambiguity, consider letting the tool *accept* it. For example, `book_room("this Friday")` could resolve the date itself and say so in its result ("booked 2026-11-27, this Friday"). That is tool design, and Lesson 6 covers it.
+
+Strong hosted models use hints far more reliably. Measure yours.
 
 ### Run the tests
 
@@ -112,7 +129,17 @@ Write errors in the `exact` style: it never scored worse, and it's the only styl
 python3 -m unittest -v test_main
 ```
 
-Ten tests: the traceback and terse styles, rule versus exact output, the retryable flag, every scenario failing first, computed suggestions, weekday resolution, rate limit then success, the recovery checks (including the live repeated calls), and the conversation shape.
+There are ten tests:
+
+- the traceback and terse styles
+- rule versus exact output
+- the retryable flag
+- every scenario failing first
+- computed suggestions
+- weekday resolution
+- rate limit, then success
+- the recovery checks (including the live repeated calls)
+- the conversation shape
 
 ## Use It
 
@@ -123,11 +150,11 @@ Ten tests: the traceback and terse styles, rule versus exact output, the retryab
 | OpenAI Agents SDK | `failure_error_function` controls the text the model gets when a tool raises |
 | LangChain / LangGraph | `ToolException`, `handle_tool_error` to turn exceptions into messages |
 
-Most frameworks let you control the error *text*. Use that: a structured, specific message, never a raw traceback (which also leaks file paths and internals).
+Most frameworks let you control the error *text*. Use that. Send a structured, specific message, never a raw traceback. A traceback also leaks file paths and internals.
 
 ## Ship It
 
-`outputs/skill-tool-error-messages.md` is a skill that rewrites a project's tool errors into typed, model-facing observations with a kind, a retryable flag, a hint and a computed `did_you_mean`, and measures recovery on the real model.
+`outputs/skill-tool-error-messages.md` is a skill that rewrites a project's tool errors into typed, model-facing observations. Each one has a kind, a retryable flag, a hint and a computed `did_you_mean`. The skill also measures recovery on the real model.
 
 ## Exercises
 

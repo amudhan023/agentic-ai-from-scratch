@@ -16,9 +16,15 @@
 
 ## The Problem
 
-Lesson 6 got the shape right with schema mode. But your code doesn't want a dict. It wants a `Receipt` with `Item`s whose `qty` is an `int`, and it wants the receipt to make sense: quantities at least 1, prices not negative, and a total that matches the items.
+Lesson 6 got the shape right with schema mode. But your code doesn't want a dict. It wants a `Receipt` with `Item`s whose `qty` is an `int`. And it wants the receipt to make sense: quantities of at least 1, no negative prices, and a total that matches the items.
 
-Some of that a schema can say (types, minimums, enums, date formats). Some it can't: "total = Σ qty × unit_price" relates fields to each other. And when the model gets something wrong, throwing the reply away wastes the call. A specific error message ("`$.date` must match YYYY-MM-DD, got '03.11.2026'") usually lets the model fix it in one more try.
+A schema can say some of that: types, minimums, enums, date formats. It can't say "total = Σ qty × unit_price", because that relates fields to each other.
+
+There is also the cost of failure. If the model gets one field wrong, throwing the whole reply away wastes the call. A specific error message usually lets the model fix it in one more try:
+
+```text
+$.date must match YYYY-MM-DD, got '03.11.2026'
+```
 
 ## The Concept
 
@@ -30,11 +36,13 @@ Some of that a schema can say (types, minimums, enums, date formats). Some it ca
 | Types | Data that doesn't fit your program's classes | `from_dict` into dataclasses |
 | Meaning | Values that are each fine but don't fit together | Plain Python rules |
 
+Run them in this order. The meaning rules can then assume the shape and types are right.
+
 ### Errors with paths
 
-`$.items[1].qty: expected integer, got string` tells both you and the model exactly where the problem is. In nested data, an error without a path is nearly useless.
+`$.items[1].qty: expected integer, got string` tells you and the model exactly where the problem is. In nested data, an error without a path is nearly useless.
 
-### Repair loop
+### The repair loop
 
 | Attempt | What the model sees |
 |---------|---------------------|
@@ -42,6 +50,8 @@ Some of that a schema can say (types, minimums, enums, date formats). Some it ca
 | 2 | Its reply, then "Your JSON has these problems: … Reply with corrected JSON only." |
 | 3 | The same, with the new errors |
 | Give up | Return no result, plus every attempt's errors, for logging or human review |
+
+The loop is bounded on purpose. Three attempts is enough for most fixable errors, and it caps the cost.
 
 ## Build It
 
@@ -58,23 +68,42 @@ attempt 3: valid
 result: Receipt(store='Blue Bottle Coffee', currency='USD', items=[Item(name='Latte', qty=1, unit_price=5.5), Item(name='Croissant', qty=2, unit_price=3.75)], total=13.0, date='2026-11-03')
 ```
 
-A scripted model makes one mistake at each layer. Attempt 1 fails the schema (currency `$`, quantity as a string). Attempt 2 passes the schema but fails the rule: it wrote the croissants' line price (7.50) as the unit price. Attempt 3 is valid at every layer.
+A scripted model makes one mistake at each layer:
+
+1. **Attempt 1 fails the schema.** The currency is `$`, and a quantity is a string.
+2. **Attempt 2 passes the schema but fails the rule.** The model wrote the croissants' line price (7.50) as the unit price.
+3. **Attempt 3 is valid at every layer.**
 
 ### Step 1: `validate` with paths
 
-A recursive validator for `type` (including type lists), `enum`, `minLength`, `pattern`, `minimum`/`maximum`, `minItems`, `items`, `required` and `additionalProperties`. Each recursive call extends the path. `is_type` makes `True` a boolean only, never an integer, and makes any integer acceptable as a number.
+This is a recursive validator. It supports:
+
+- `type` (including type lists)
+- `enum`, `minLength`, `pattern`
+- `minimum` / `maximum`, `minItems`
+- `items`, `required`, `additionalProperties`
+
+Each recursive call extends the path. `is_type` treats `True` as a boolean only, never as an integer. It accepts any integer where a number is expected.
 
 ### Step 2: `from_dict` into dataclasses
 
-It reads the dataclass's type hints and converts field by field: nested dataclasses, `list[Item]`, `Literal["INR", "USD", "EUR"]`, `Optional[str]` (missing or `null` becomes `None`), and `int` widened to `float` where a `float` is declared. Wrong types raise `TypeError` with the same path format. This is what Pydantic does, in about 40 lines.
+It reads the dataclass's type hints and converts field by field:
+
+- nested dataclasses
+- `list[Item]`
+- `Literal["INR", "USD", "EUR"]`
+- `Optional[str]` (a missing field or `null` becomes `None`)
+- `int` widened to `float` where a `float` is declared
+
+Wrong types raise `TypeError` with the same path format. This is what Pydantic does, in about 40 lines.
 
 ### Step 3: `check_rules`
 
-The cross-field rule (the total matches the items, within a cent) and anything else that's business logic. These run only once the data has the right shape and types, so the rules can use `r.items[0].qty` safely.
+This holds the cross-field rule (the total matches the items, within a cent) and any other business logic. These rules run only once the data has the right shape and types, so they can safely use `r.items[0].qty`.
 
 ### Step 4: `parse_receipt`, the loop
 
-Each attempt runs all three layers. If anything fails, the reply and the full error list go back to the model as the next user message. After three failures it returns `None` with every attempt's errors.
+Each attempt runs all three layers. If anything fails, the reply and the full error list go back to the model as the next user message. After three failures, the function returns `None` with every attempt's errors.
 
 ### Step 5: A real model
 
@@ -91,14 +120,16 @@ first-attempt errors:
     1  $.type: not allowed
 ```
 
-(An earlier run of the same command: 10/15 first try, 15/15 within three, 14/15 correct.)
+An earlier run of the same command gave 10/15 on the first try, 15/15 within three, and 14/15 correct.
 
-1. **The repair loop turned 9/15 into 15/15.** Every first-try failure was fixed by feeding the specific error back, at an average cost of 1.4 calls per receipt.
-2. **Most failures were dates copied as written.** The German receipt's `03.11.2026` and the American `11/04/2026` were passed through instead of converted to `2026-11-03` and `2026-11-04`. The error message, which quotes the pattern and the bad value, was enough to fix them.
+What to take from it:
+
+1. **The repair loop turned 9/15 into 15/15.** Every first-try failure was fixed by feeding the specific error back. The cost was 1.4 calls per receipt on average.
+2. **Most failures were dates copied as written.** The German receipt's `03.11.2026` and the American `11/04/2026` were passed through. They should have become `2026-11-03` and `2026-11-04`. The error message quotes both the pattern and the bad value, and that was enough to fix them.
 3. **One reply copied the schema's own `"type"` key** into the data. `additionalProperties: false` caught it.
-4. **All rules passed, and it was still wrong.** "Bäckerei Münler": the model mangled "Müller" while copying it. Every check passed, because no check knew the right name. Validation catches inconsistency, not every error. Only the gold answer (or a human) caught this one.
+4. **All the rules passed, and the result was still wrong.** The shop is "Bäckerei Münler", but the receipt says "Müller". The model mangled the name while copying it. No check knew the right name, so nothing failed. Validation catches inconsistency, not every error. Only the gold answer (or a human) caught this one.
 
-Note that every receipt's total matched its items on the first try here, so the sum rule never fired in the live run. It did in the scripted demo, and it's cheap insurance: with prices like "0.15 each" × 12, it's an easy rule to break.
+One more note. In the live run, every total matched its items on the first try, so the sum rule never fired. It did fire in the scripted demo. Keep it anyway: with prices like 0.15 each × 12, it is an easy rule to break.
 
 ### Run the tests
 
@@ -106,7 +137,19 @@ Note that every receipt's total matched its items on the first try here, so the 
 python3 -m unittest -v test_main
 ```
 
-Eleven tests: a valid receipt, errors with paths, types including bool/int/float edge cases, `minItems`, nested dataclass conversion, conversion errors with paths, int-to-float widening, the sum rule, the repair loop feeding errors back, giving up after three attempts, and the live "Münler" receipt passing every check while failing the gold comparison.
+There are eleven tests:
+
+- a valid receipt
+- errors with paths
+- types, including bool/int/float edge cases
+- `minItems`
+- nested dataclass conversion
+- conversion errors with paths
+- int-to-float widening
+- the sum rule
+- the repair loop feeding errors back
+- giving up after three attempts
+- the live "Münler" receipt passing every check while failing the gold comparison
 
 ## Use It
 
@@ -119,7 +162,7 @@ Eleven tests: a valid receipt, errors with paths, types including bool/int/float
 
 ## Ship It
 
-`outputs/skill-validate-and-repair.md` is a skill that adds the three validation layers and a bounded repair loop to any code that turns model output into data, with path-qualified error messages and metrics for first-try versus repaired success.
+`outputs/skill-validate-and-repair.md` is a skill that adds the three validation layers and a bounded repair loop to any code that turns model output into data. It gives path-qualified error messages, and it reports first-try versus repaired success.
 
 ## Exercises
 

@@ -16,9 +16,22 @@
 
 ## The Problem
 
-Everything in this phase so far has been agents you wrote, in one process, sharing your code and your model. Real organisations don't look like that. The travel team has a booking agent; the finance team has an expense agent; a partner company offers a logistics agent. Your agent wants to delegate to them, but it can't import their code, doesn't know which model they use, and shouldn't see their prompts or internal data.
+Everything in this phase so far used agents you wrote, in one process, sharing your code and your model. Real organisations don't look like that:
 
-You could wrap each one as an MCP tool, and for a simple request and response that works. But an agent isn't a function. A booking can take minutes, needs to ask a follow-up question ("what's your budget?"), produces documents rather than one return value, and might be cancelled halfway. That needs a protocol built around tasks and conversations between peers: A2A.
+- The travel team has a booking agent.
+- The finance team has an expense agent.
+- A partner company offers a logistics agent.
+
+Your agent wants to delegate to them. But it can't import their code, doesn't know which model they use, and shouldn't see their prompts or internal data.
+
+You could wrap each one as an MCP tool. For a simple request and response, that works. But an agent isn't a function:
+
+- A booking can take minutes.
+- It may need to ask a follow-up ("what's your budget?").
+- It produces documents, not one return value.
+- It might be cancelled halfway.
+
+That needs a protocol built around tasks and conversations between peers. That protocol is A2A.
 
 ## The Concept
 
@@ -31,6 +44,8 @@ You could wrap each one as an MCP tool, and for a simple request and response th
    │ ◄──── {task: state COMPLETED, artifacts: [text part, data part]}
 ```
 
+### MCP versus A2A
+
 | | MCP | A2A |
 |---|---|---|
 | Connects | An agent (host) to tools, resources and prompts | An agent to another agent |
@@ -39,9 +54,9 @@ You could wrap each one as an MCP tool, and for a simple request and response th
 | Multi-turn | `input_required` round trips (Phase 7 · Lesson 8) | `TASK_STATE_INPUT_REQUIRED` and follow-up messages on the same task |
 | Discovery | `server/discover`, `tools/list` | The Agent Card |
 
-They compose: a remote A2A agent probably uses MCP servers internally, and your host might expose "delegate to the hotel agent" to its model as a tool.
+They compose. A remote A2A agent probably uses MCP servers internally. Your host might expose "delegate to the hotel agent" to its model as a tool.
 
-**Core objects in v1.0.**
+### Core objects in v1.0
 
 | Object | Fields that matter |
 |--------|-------------------|
@@ -51,9 +66,20 @@ They compose: a remote A2A agent probably uses MCP servers internally, and your 
 | Task | `id`, `contextId`, `status{state, message, timestamp}`, `artifacts`, `history` |
 | Artifact | `artifactId`, `name`, `parts`: the task's output |
 
-**Task states.** `TASK_STATE_SUBMITTED` and `TASK_STATE_WORKING` while running. `TASK_STATE_INPUT_REQUIRED` and `TASK_STATE_AUTH_REQUIRED` mean the task is paused, waiting for the client. `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED` and `TASK_STATE_REJECTED` are terminal: no more messages.
+### Task states
 
-**Versions.** v1.0 (March 2026) renamed methods to `SendMessage`-style names, made enum values `SCREAMING_SNAKE_CASE`, and dropped the `kind` field from parts. Older v0.3 code uses `message/send`, `"completed"` and `{"kind": "text"}`. A card can list interfaces for both versions while clients migrate. Requests carry an `A2A-Version` header.
+| Group | States | Meaning |
+|-------|--------|---------|
+| Running | `TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING` | The agent is on it |
+| Paused | `TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_AUTH_REQUIRED` | Waiting for the client |
+| Terminal | `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_REJECTED` | Done. No more messages |
+
+### Versions
+
+- v1.0 (March 2026) renamed methods to `SendMessage`-style names, made enum values `SCREAMING_SNAKE_CASE`, and dropped the `kind` field from parts.
+- Older v0.3 code uses `message/send`, `"completed"` and `{"kind": "text"}`.
+- A card can list interfaces for both versions while clients migrate.
+- Requests carry an `A2A-Version` header.
 
 ## Build It
 
@@ -80,7 +106,10 @@ Both agents run on localhost. The remote hotel agent is scripted, standing in fo
    skills: [('book-hotel', ['travel', 'hotel', 'booking'])]
 ```
 
-The client picks the interface whose binding and version it speaks, and uses the skills' descriptions, tags and examples the way a host uses tool descriptions: to decide whether this agent fits the job.
+The client does two things with the card:
+
+1. It picks the interface whose binding and version it speaks.
+2. It reads the skills' descriptions, tags and examples the way a host reads tool descriptions, to decide whether this agent fits the job.
 
 ### Step 2: a multi-turn task
 
@@ -100,18 +129,27 @@ task = client.call("SendMessage", {"message": reply})["task"]
    artifact 'booking': {"hotel": "Casa Azul", "city": "Lisbon", "nightly_eur": 128, "nights": 2, "confirmation": "HB-C23CCF"}
 ```
 
-The answer went back as a `data` part, structured JSON rather than prose, so the remote agent doesn't have to parse "about a hundred and fifty". The artifact has both: a text part for a person, a data part for code.
+Two things to notice:
+
+- The answer went back as a `data` part: structured JSON, not prose. The remote agent doesn't have to parse "about a hundred and fifty".
+- The artifact has both kinds of part: a text part for a person, a data part for code.
 
 ### Step 3: long tasks, three ways
 
-By default `SendMessage` waits until the task finishes or pauses. With `configuration.returnImmediately`, it returns at once and the client polls:
+| Style | How | When |
+|-------|-----|------|
+| Wait | `SendMessage` blocks until the task finishes or pauses (the default) | Short tasks |
+| Poll | `configuration.returnImmediately`, then `GetTask` | Medium tasks |
+| Stream | `SendStreamingMessage`, if the card says `streaming: true` | You want progress as it happens |
+
+Polling:
 
 ```text
 3. returnImmediately, then poll GetTask
    states seen: TASK_STATE_WORKING -> TASK_STATE_COMPLETED; result: Booked Alfama Rooms, 96 EUR/night, 2 nights.
 ```
 
-Or the client streams, if the card says `streaming: true`:
+Streaming:
 
 ```text
 4. SendStreamingMessage: events as they happen
@@ -120,7 +158,9 @@ Or the client streams, if the card says `streaming: true`:
    statusUpdate: TASK_STATE_COMPLETED
 ```
 
-Each SSE event's `result` holds one of `task`, `message`, `statusUpdate` or `artifactUpdate`. For tasks that take hours, A2A also defines push notifications to a client webhook, which this server doesn't offer (`pushNotifications: false`).
+Each SSE event's `result` holds one of `task`, `message`, `statusUpdate` or `artifactUpdate`.
+
+For tasks that take hours, A2A also defines push notifications to a client webhook. This server doesn't offer them (`pushNotifications: false`).
 
 ### Step 4: cancel and errors
 
@@ -135,7 +175,10 @@ Each SSE event's `result` holds one of `task`, `message`, `statusUpdate` or `art
    a request outside its skills       -> TASK_STATE_REJECTED - I can only book hotels in cities I know: Lisbon
 ```
 
-Errors carry a `google.rpc.ErrorInfo` entry in `data` with a machine-readable `reason`. Check your SDK's error table for the exact codes; the reason strings are the stable part. Note the last row: "I can't do that" isn't a protocol error. The request was fine, and the agent declined the task.
+Two notes on errors:
+
+- Errors carry a `google.rpc.ErrorInfo` entry in `data` with a machine-readable `reason`. Check your SDK's error table for the exact codes. The reason strings are the stable part.
+- The last row is not a protocol error. The request was fine, and the agent declined the task.
 
 ### Run the tests
 
@@ -152,11 +195,24 @@ python3 -m unittest -v
 | A2A Inspector / TCK | Inspect a live agent; check conformance |
 | Agent Card signing | JWS signatures on cards, so clients can verify who published them |
 
-Security carries over from Phase 7: authenticate both directions (`securitySchemes` on the card), treat artifacts and status messages as untrusted input (Phase 7 · Lesson 11), and give delegated tasks only the data they need.
+Security carries over from Phase 7:
+
+- Authenticate both directions (`securitySchemes` on the card).
+- Treat artifacts and status messages as untrusted input (Phase 7 · Lesson 11).
+- Give delegated tasks only the data they need.
 
 ## Ship It
 
-`outputs/skill-a2a-integration.md` is a skill for exposing or calling an agent over A2A: writing an honest card, choosing input and output modes, task state transitions, multi-turn input, polling vs streaming vs push, cancellation, errors, versions, and the security review.
+`outputs/skill-a2a-integration.md` is a skill for exposing or calling an agent over A2A. It covers:
+
+- writing an honest card
+- choosing input and output modes
+- task state transitions
+- multi-turn input
+- polling vs streaming vs push
+- cancellation and errors
+- versions
+- the security review
 
 ## Exercises
 

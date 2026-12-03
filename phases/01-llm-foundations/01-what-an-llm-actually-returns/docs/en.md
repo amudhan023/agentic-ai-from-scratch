@@ -16,18 +16,26 @@
 
 ## The Problem
 
-Most tutorials do `response.choices[0].message.content` and move on. That one line throws away the facts your agent needs:
+Most tutorials do this and move on:
+
+```python
+response.choices[0].message.content
+```
+
+That one line throws away four facts your agent needs:
 
 - **Did it finish?** A reply cut off by `max_tokens` can end mid-sentence or, worse, mid-JSON. The text alone often looks fine.
-- **Did it want a tool?** When the stop reason is `tool_calls`, `content` is often empty or `null`, and the real answer is elsewhere.
+- **Did it want a tool?** When the stop reason is `tool_calls`, `content` is often empty or `null`. The real answer is somewhere else.
 - **What did it cost?** Token counts come back on every call. If you ignore them, you can't budget (Phase 3 · Lesson 11).
 - **How sure was it?** Log-probabilities show when the model was choosing between "Canberra" and "Sydney".
 
-And every provider spells these differently: `finish_reason: "length"` versus `stop_reason: "max_tokens"` versus `done_reason: "length"`.
+It gets worse, because every provider spells these fields differently. The same idea appears as `finish_reason: "length"`, `stop_reason: "max_tokens"` and `done_reason: "length"`.
 
 ## The Concept
 
 ### The fields that matter
+
+Here is where each fact lives in each API:
 
 | Meaning | OpenAI-compatible | Anthropic | Ollama native |
 |---------|-------------------|-----------|---------------|
@@ -41,16 +49,24 @@ And every provider spells these differently: `finish_reason: "length"` versus `s
 
 ### Stop reasons, normalised
 
+Your agent should only ever see four stop reasons. Map every provider's words onto these:
+
 | Normalised | Means | What the agent should do |
 |------------|-------|--------------------------|
 | `stop` | Finished naturally (`stop`, `end_turn`, `stop_sequence`) | Use the reply |
 | `length` | Hit the token limit (`length`, `max_tokens`) | Treat as incomplete: continue, or retry with more room |
 | `tool_calls` | Wants tools (`tool_calls`, `tool_use`) | Run them (Phase 2) |
-| `content_filter` | Blocked by a safety filter | Don't retry blindly; surface it |
+| `content_filter` | Blocked by a safety filter | Don't retry blindly. Surface it |
 
 ### Log-probabilities
 
-At every position the model produces a probability distribution over its whole vocabulary, then picks one token. `logprob` is the natural log of the chosen token's probability; `exp(logprob)` turns it back into a probability. `top_logprobs` lists the runners-up. They tell you where the model hesitated, which is useful for spotting guesses. They are **not** a measure of truth: a model can be 100% sure of a wrong answer.
+At every position, the model produces a probability for every token in its vocabulary. Then it picks one. Here is how to read the numbers:
+
+- `logprob` is the natural log of the chosen token's probability.
+- `exp(logprob)` turns it back into a normal probability.
+- `top_logprobs` lists the runners-up.
+
+They show where the model hesitated, which helps you spot guesses. But they are **not** a measure of truth. A model can be 100% sure of a wrong answer.
 
 ## Build It
 
@@ -75,13 +91,28 @@ ollama native /api/chat
 
 ### Step 1: One shape for all providers
 
-`Completion` holds text, a normalised stop reason, input and output tokens, tool calls, per-token probabilities, the model name and (when available) seconds. `truncated` is a property: `stop_reason == "length"`.
+`Completion` holds these fields:
+
+- the text
+- a normalised stop reason
+- input and output tokens
+- tool calls
+- per-token probabilities
+- the model name
+- seconds, when available
+
+`truncated` is a property: `stop_reason == "length"`.
 
 ### Step 2: Three parsers and a detector
 
-`from_openai`, `from_anthropic` and `from_ollama` each read one shape. `STOP_MAP` translates every provider's stop-reason vocabulary. `parse()` picks the parser from the response's keys (`choices`, `type: "message"`, or `message` + `done`) and refuses shapes it doesn't recognise rather than guessing.
+`from_openai`, `from_anthropic` and `from_ollama` each read one shape. `STOP_MAP` translates every provider's stop-reason words.
 
-Two details that bite people: OpenAI-style `content` is `null` when the model only calls tools, so the parser uses `or ""`; and Anthropic splits text and tool calls into separate content blocks, which the parser joins and collects.
+`parse()` picks the parser from the response's keys: `choices`, or `type: "message"`, or `message` plus `done`. If it sees a shape it doesn't know, it refuses. It does not guess.
+
+Two details trip people up:
+
+1. OpenAI-style `content` is `null` when the model only calls tools. So the parser uses `or ""`.
+2. Anthropic splits text and tool calls into separate content blocks. The parser joins the text and collects the tool calls.
 
 ### Step 3: Confidence from logprobs
 
@@ -113,12 +144,12 @@ cut off by max_tokens=4
 
 Four things to notice:
 
-1. **The only real decision was the first token.** "The" at 88.9% versus "Can" (starting "Canberra…") at 10.7%. After that the model was effectively certain. "Sydney", the classic wrong answer, got 0.007%.
-2. **8 output tokens, 7 visible.** The usage count includes the end-of-turn token, which you pay for and never see.
-3. **The truncated reply is a valid-looking phrase.** "The capital of Australia" contains no error marker. Only `stop_reason=length` tells you it's incomplete. For JSON, a cut-off reply is invalid JSON; for prose, it's silently wrong.
+1. **The only real decision was the first token.** "The" got 88.9%. "Can" (the start of "Canberra…") got 10.7%. After that, the model was effectively certain. "Sydney", the classic wrong answer, got 0.007%.
+2. **8 output tokens, but only 7 visible.** The usage count includes the end-of-turn token. You pay for it and never see it.
+3. **The truncated reply looks valid.** "The capital of Australia" has no error marker. Only `stop_reason=length` tells you it is incomplete. For JSON, a cut-off reply is invalid JSON. For prose, it is silently wrong.
 4. **38 input tokens for a 12-word question.** The chat template (Lesson 4) adds headers and a system preamble around your message.
 
-An earlier run of the same request, also at temperature 0, gave "The" 89.1%. Even "deterministic" settings wobble slightly on real hardware; Lesson 3 measures it.
+An earlier run of the same request, also at temperature 0, gave "The" 89.1%. So even "deterministic" settings wobble a little on real hardware. Lesson 3 measures it.
 
 ### Run the tests
 
@@ -126,27 +157,44 @@ An earlier run of the same request, also at temperature 0, gave "The" 89.1%. Eve
 python3 -m unittest -v test_main
 ```
 
-Nine tests: each provider's shape, stop-reason normalisation, unknown stop reasons passing through, `null` content with tool calls, refusing unknown shapes, logprobs to probabilities, and small-percentage formatting.
+There are nine tests:
+
+- each provider's shape
+- stop-reason normalisation
+- unknown stop reasons passing through
+- `null` content with tool calls
+- refusing unknown shapes
+- logprobs to probabilities
+- small-percentage formatting
 
 ## Use It
+
+Libraries already do some of this normalisation for you:
 
 | Library | Normalised response |
 |---------|---------------------|
 | LiteLLM | Returns OpenAI-shaped responses for 100+ providers, mapping stop reasons and usage |
 | LangChain | `AIMessage` with `response_metadata` (stop reason, usage) and `usage_metadata` |
 | Vercel AI SDK | `finishReason` and `usage` normalised across providers |
-| OpenAI / Anthropic SDKs | Typed response objects; `stop_reason` / `finish_reason` as enums |
+| OpenAI / Anthropic SDKs | Typed response objects. `stop_reason` / `finish_reason` as enums |
 
-Whatever you use, find where it keeps the stop reason and the usage, and check both on every call.
+Whatever you use, find where it keeps the stop reason and the usage. Then check both on every call.
 
 ## Ship It
 
-`outputs/skill-response-inspector.md` is a skill that audits code calling LLM APIs for ignored stop reasons, unchecked truncation, `null` content with tool calls, and discarded usage, and adds a normalised response type.
+`outputs/skill-response-inspector.md` is a skill that audits code which calls LLM APIs. It looks for:
+
+- ignored stop reasons
+- unchecked truncation
+- `null` content with tool calls
+- discarded usage
+
+Then it adds a normalised response type.
 
 ## Exercises
 
 1. **Easy.** Add a `cost` property to `Completion` using a price table (Lesson 8).
-2. **Medium.** When `truncated` is true, automatically send a follow-up ("Continue exactly where you stopped") and join the parts. Test it on `max_tokens=4`.
+2. **Medium.** When `truncated` is true, automatically send a follow-up ("Continue exactly where you stopped") and join the parts. Test it with `max_tokens=4`.
 3. **Medium.** Find a question where llama3.2's first token is below 60% probability. Does the answer change across runs at temperature 0.8?
 4. **Hard.** Parse a streamed response (Phase 0 · Lesson 6) into the same `Completion`, including the final usage chunk.
 
@@ -155,7 +203,7 @@ Whatever you use, find where it keeps the stop reason and the usage, and check b
 | Term | What people say | What it actually means |
 |------|-----------------|------------------------|
 | Stop reason | "finish_reason" | Why generation ended: natural stop, token limit, tool call, or filter |
-| Truncation | "It got cut off" | Generation hit `max_tokens`; the text is incomplete even if it looks whole |
+| Truncation | "It got cut off" | Generation hit `max_tokens`. The text is incomplete even if it looks whole |
 | Usage | "Token count" | Input and output tokens the provider billed for this call |
 | Logprob | "Confidence" | Log of the probability the model gave the token it chose |
 | Top logprobs | "Alternatives" | The most likely tokens at a position, with their logprobs |

@@ -16,11 +16,22 @@
 
 ## The Problem
 
-An agent writes `parse_duration("1h30m")`. Unit tests say it fails on minutes, on spaces, and on invalid input. The obvious loop is "show it the error and retry". It fixes minutes. The next run fails on invalid input; it fixes that, and forgets minutes, because the prompt now only mentions invalid input. Two steps forward, one back.
+An agent writes `parse_duration("1h30m")`. The unit tests say it fails on minutes, on spaces, and on invalid input.
 
-Reflexion (Shinn et al., 2023) gives the agent a memory of its own lessons within a task: after each failed attempt it writes a short reflection ("I didn't handle minutes"), and every later attempt sees all of them. On coding benchmarks the paper reported large gains over single attempts, with unit tests as the evaluator.
+The obvious loop is "show it the error and retry". Here is what happens:
 
-Two conditions make it work. The verdict comes from outside the model (tests, a checker, the environment), as Lesson 5 showed. And the lessons persist across attempts.
+1. The retry fixes minutes.
+2. The next run fails on invalid input. The agent fixes that.
+3. It forgets minutes, because the prompt now only mentions invalid input.
+
+That is two steps forward and one back.
+
+Reflexion (Shinn et al., 2023) gives the agent a memory of its own lessons within a task. After each failed attempt, it writes a short reflection ("I didn't handle minutes"). Every later attempt sees all of them. On coding benchmarks, the paper reported large gains over single attempts, with unit tests as the evaluator.
+
+Two conditions make it work:
+
+1. The verdict comes from outside the model (tests, a checker, the environment), as Lesson 5 showed.
+2. The lessons persist across attempts.
 
 ## The Concept
 
@@ -40,11 +51,19 @@ Two conditions make it work. The verdict comes from outside the model (tests, a 
 |----------|-------------------|---------------|
 | **Once** | The spec | One score |
 | **Retry** | The spec + the newest lesson | Climbs, then oscillates as old fixes are forgotten |
-| **Reflexion** | The spec + every lesson | Climbs monotonically, if the lessons are right |
+| **Reflexion** | The spec + every lesson | Climbs steadily, if the lessons are right |
 
 ### Running generated code
 
-Generated code is untrusted. `evaluate()` writes it to a temporary directory, runs a test harness in a new interpreter with `-I` (isolated mode: no user site-packages, no current directory on the path), and kills it after 5 seconds. A crash or an infinite loop becomes a test result, not a crash of your agent. This is the minimum; Phase 10 covers real sandboxes (containers, no network, resource limits).
+Generated code is untrusted. So `evaluate()` does this:
+
+1. Writes the code to a temporary directory.
+2. Runs a test harness in a new interpreter with `-I`. Isolated mode means no user site-packages and no current directory on the path.
+3. Kills the process after 5 seconds.
+
+A crash or an infinite loop becomes a test result. It does not crash your agent.
+
+This is the minimum. Phase 10 covers real sandboxes: containers, no network, resource limits.
 
 ### Reflexion versus episodic memory
 
@@ -72,20 +91,31 @@ reflexion tests passed per attempt: 2/7 -> 5/7 -> 6/7 -> 7/7   solved=True
           reflection: Test 'space between parts' failed (raised ValueError, expected 5400); next time handle spaces.
 ```
 
-The offline coder is a stand-in: `write_code()` generates a parser that handles exactly the cases it has been told about in its lessons (minutes, spaces, validation). The offline reflection names one thing, the first failing test, as real reflections usually do. Every candidate really runs against the tests in a separate interpreter.
+The offline coder is a stand-in. `write_code()` generates a parser that handles exactly the cases named in its lessons (minutes, spaces, validation). The offline reflection names one thing, the first failing test, as real reflections usually do. Every candidate really runs against the tests, in a separate interpreter.
 
-- **Once:** handles seconds and hours, 2/7.
-- **Retry:** learns minutes (5/7), then learns validation and forgets minutes (4/7), then relearns minutes and forgets validation (5/7). It never sees both lessons at once.
-- **Reflexion:** each attempt keeps every earlier lesson: 2, 5, 6, 7. Three reflections, solved on attempt 4.
-- Look at the third reflection: "raised ValueError, expected 5400". Adding validation made `"1h 30m"` invalid, because the space made the reconstruction check fail. The fix for one test exposed the next. Accumulated lessons handle that; a single latest lesson can't.
+What the output shows:
+
+- **Once:** it handles seconds and hours, so 2/7.
+- **Retry:** it learns minutes (5/7). Then it learns validation and forgets minutes (4/7). Then it relearns minutes and forgets validation (5/7). It never sees both lessons at once.
+- **Reflexion:** each attempt keeps every earlier lesson, so the scores go 2, 5, 6, 7. Three reflections, solved on attempt 4.
+- **The third reflection is worth a look:** "raised ValueError, expected 5400".
+  - Adding validation made `"1h 30m"` invalid, because the space made the reconstruction check fail.
+  - So the fix for one test exposed the next.
+  - Accumulated lessons handle that. A single latest lesson can't.
 
 ### Step 1: `evaluate()`
 
-Temp directory, candidate file, harness file, `subprocess.run([sys.executable, "-I", ...], timeout=5)`. The harness returns a JSON verdict per test: pass, wrong value, wrong exception. The tests check the evaluator itself on an infinite loop, a syntax error and a wrong exception type.
+It uses a temp directory, a candidate file and a harness file. Then it runs `subprocess.run([sys.executable, "-I", ...], timeout=5)`.
+
+The harness returns a JSON verdict per test: pass, wrong value, or wrong exception. The tests check the evaluator itself on three bad candidates: an infinite loop, a syntax error and a wrong exception type.
 
 ### Step 2: `run()`
 
-The same loop for all three strategies; only what the next attempt sees differs. `reflexion` appends every lesson; `retry` keeps only the newest; `once` stops after one attempt.
+All three strategies use the same loop. Only what the next attempt sees differs:
+
+- `reflexion` appends every lesson.
+- `retry` keeps only the newest.
+- `once` stops after one attempt.
 
 ### Step 3: With a real model
 
@@ -95,7 +125,11 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The model writes the code and the reflections. Its code runs in the same isolated harness. Read the reflections it writes: are they specific ("strip spaces before matching") or vague ("be more careful")? Vague reflections are the most common reason Reflexion doesn't help. A capable model may solve it on the first attempt, which is a fine result too; try a harder spec (Exercise 3).
+The model writes the code and the reflections. Its code runs in the same isolated harness.
+
+Read the reflections it writes. Are they specific ("strip spaces before matching") or vague ("be more careful")? Vague reflections are the most common reason Reflexion doesn't help.
+
+A capable model may solve the task on the first attempt. That is a fine result too. Try a harder spec (Exercise 3).
 
 ### Run the tests
 
@@ -103,7 +137,15 @@ The model writes the code and the reflections. Its code runs in the same isolate
 python3 -m unittest -v test_main
 ```
 
-Nine tests: a full solution passing, a timeout, a syntax error, a wrong exception type, features from lessons, one-thing reflections, and each strategy's exact trajectory.
+There are nine tests:
+
+- a full solution passing
+- a timeout
+- a syntax error
+- a wrong exception type
+- features from lessons
+- one-thing reflections
+- each strategy's exact trajectory
 
 ## Use It
 
@@ -116,7 +158,14 @@ Nine tests: a full solution passing, a timeout, a syntax error, a wrong exceptio
 
 ## Ship It
 
-`outputs/skill-reflexion-loop.md` is a skill that adds a Reflexion loop to an agent with a checkable task: an external evaluator, safe execution of generated code, one specific reflection per failure, accumulated lessons in every retry, an attempt cap, and a trajectory log.
+`outputs/skill-reflexion-loop.md` is a skill that adds a Reflexion loop to an agent with a checkable task. It covers:
+
+- an external evaluator
+- safe execution of generated code
+- one specific reflection per failure
+- accumulated lessons in every retry
+- an attempt cap
+- a trajectory log
 
 ## Exercises
 

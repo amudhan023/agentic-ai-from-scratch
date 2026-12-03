@@ -16,15 +16,21 @@
 
 ## The Problem
 
-Your agent passes its tests on Monday and fails the same test on Tuesday, with no code change. Or your eval scores 7/10, then 5/10, then 8/10. Some of that is the model being uncertain. Some of it is the settings you chose. And some of it is the serving stack, even at temperature 0.
+Your agent passes its tests on Monday. On Tuesday it fails the same test, and you changed no code. Or your eval scores 7/10, then 5/10, then 8/10.
 
-You can't debug an agent if you don't know which knob produced which variation.
+There are three possible causes:
+
+1. The model was uncertain, and chance decided.
+2. You chose settings that allow variety.
+3. The serving stack added tiny differences, even at temperature 0.
+
+You can't debug an agent until you know which knob produced which variation. This lesson separates the three.
 
 ## The Concept
 
 ### From scores to a token
 
-At each position the model outputs a score (a logit) for every token in its vocabulary. Then:
+At each position, the model outputs a score (a *logit*) for every token in its vocabulary. Your settings turn those scores into one chosen token. Here is the pipeline, in order:
 
 | Step | Operation | Effect |
 |------|-----------|--------|
@@ -34,9 +40,11 @@ At each position the model outputs a score (a logit) for every token in its voca
 | Top-p | Keep the smallest top set whose probabilities reach *p* | Cuts the tail adaptively: small when the model is sure |
 | Sample | Draw one token at random by probability | A seed makes the draw repeatable |
 
-Temperature 0 is the limit case: always take the top token ("greedy decoding").
+Temperature 0 is the limit case: always take the top token. This is called "greedy decoding".
 
 ### Settings for agents
+
+A simple rule: if there is one right answer, remove the randomness. If you want options, add it.
 
 | Task | Settings | Why |
 |------|----------|-----|
@@ -73,19 +81,30 @@ same seed, same sequence: True
 
 ![The sampling pipeline (logits, divide by temperature, softmax, top-k or top-p, sample) and the probability of each candidate token at temperature 0, 0.5, 1.0, 1.5 and with top_p 0.9, plus how many of 1,000 samples did not start with Canberra](assets/sampling.svg)
 
-The scores are made up, but the shape is typical: one strong answer and a tail of plausible wrong ones. At temperature 1.0, about one sample in five doesn't start with the right token. At 1.5, more than a third. Top-p 0.9 cut the tail down to Canberra and Sydney, which removed Melbourne but left the most tempting wrong answer.
+The scores are made up, but the shape is typical: one strong answer and a tail of plausible wrong ones. Here is what the output shows:
+
+- At temperature 1.0, about one sample in five doesn't start with the right token.
+- At 1.5, more than a third don't.
+- Top-p 0.9 cut the tail down to Canberra and Sydney. That removed Melbourne but kept the most tempting wrong answer.
+
+So top-p trims noise. It does not guarantee correctness.
 
 ### Step 1: `softmax` with temperature
 
-Scores are divided by the temperature, then the maximum is subtracted before `exp`, so huge scores don't overflow (`test_large_scores_do_not_overflow`). Temperature ≤ 0 returns all probability on the top token. `entropy` reports the uncertainty in bits: 0 is certain.
+Scores are divided by the temperature. Then the maximum is subtracted before `exp`, so huge scores don't overflow (`test_large_scores_do_not_overflow`).
+
+Temperature ≤ 0 puts all probability on the top token. `entropy` reports the uncertainty in bits, where 0 means certain.
 
 ### Step 2: `top_k` and `top_p`
 
-Both sort by probability, keep a prefix, and renormalise. Top-k keeps a fixed number. Top-p keeps adding tokens until their total reaches *p*, so when the model is confident, the nucleus is tiny: at T=1, `top_p(0.5)` keeps only Canberra.
+Both sort by probability, keep a prefix, and renormalise.
+
+- Top-k keeps a fixed number of tokens.
+- Top-p keeps adding tokens until their total reaches *p*. When the model is confident, the nucleus is tiny. At T=1, `top_p(0.5)` keeps only Canberra.
 
 ### Step 3: `sample` with a seed
 
-`sample` walks the cumulative distribution with one random number. With a seeded `random.Random`, the same seed gives the same sequence of draws, which is what a provider's `seed` parameter does too.
+`sample` walks the cumulative distribution with one random number. With a seeded `random.Random`, the same seed gives the same sequence of draws. A provider's `seed` parameter works the same way.
 
 ### Step 4: A real model, ten times each
 
@@ -93,7 +112,7 @@ Both sort by probability, keep a prefix, and renormalise. Top-k keeps a fixed nu
 python3 main.py --live
 ```
 
-The same prompt ("Write a one-line tagline for a coffee shop run by robots."), 10 times per setting, with llama3.2:
+Same prompt each time ("Write a one-line tagline for a coffee shop run by robots."), 10 times per setting, with llama3.2:
 
 ```text
 temperature 0              distinct  1/10   most common x10: '"Brewed with precision, served with efficiency."'
@@ -104,22 +123,29 @@ temperature 1.5, top_p 0.5 distinct  7/10   most common x2: '"Brewed to perfecti
 first-token probability at temperature 0, 10 identical requests: min 88.8210%  max 89.0976%  distinct values 2
 ```
 
-1. **Temperature 0 gave the same text 10/10 times**, and temperature 0.8 gave 9 different taglines.
-2. **A seed made temperature 0.8 repeatable**: 10/10 identical, and a different tagline from the temperature-0 one. Seeds are how you get variety *and* reproducibility, for example in evals.
+Four things to notice:
+
+1. **Temperature 0 gave the same text 10/10 times**, while temperature 0.8 gave 9 different taglines.
+2. **A seed made temperature 0.8 repeatable**: 10/10 identical, and a different tagline from the temperature-0 one. Seeds give you variety *and* reproducibility, for example in evals.
 3. **Top-p reined in temperature 1.5**: 7 distinct out of 10, all still sensible taglines.
 4. **Temperature 0 is not bit-for-bit deterministic.** The first token's probability came back as two different values across identical requests.
 
 ### Step 5: Why identical requests differ
 
-We tested the obvious suspect, Ollama's prompt cache, by alternating with an unrelated prompt:
+The obvious suspect is Ollama's prompt cache. To test it, the script alternates the request with an unrelated prompt:
 
 ```text
 ['after other prompt: 89.0976%', 'repeat: 88.8210%', 'after other prompt: 89.0976%', 'repeat: 88.8210%', ...]
 ```
 
-Exactly two values, perfectly predictable. A request whose prompt is computed from scratch gets 89.0976%. An identical repeat that reuses the cached prompt gets 88.8210%. Both computations are correct; they add up floating-point numbers in a different order, and floating-point addition isn't exactly associative. Hosted APIs have more sources of the same effect: batching your request with other users' changes the arithmetic too.
+There are exactly two values, and they are perfectly predictable:
 
-Here the top token was far ahead, so the *choice* never changed. When two tokens are nearly tied, a shift this small can flip the choice, and the rest of the output with it. That's why "temperature 0" agents still need evals with several runs.
+- A prompt computed from scratch gets 89.0976%.
+- An identical repeat that reuses the cached prompt gets 88.8210%.
+
+Both are correct. They add up floating-point numbers in a different order, and floating-point addition isn't exactly associative. Hosted APIs have more sources of the same effect. For example, batching your request with other users' requests changes the arithmetic too.
+
+Here the top token was far ahead, so the *choice* never changed. When two tokens are nearly tied, a shift this small can flip the choice, and the rest of the output with it. That is why "temperature 0" agents still need evals with several runs.
 
 ### Run the tests
 
@@ -127,9 +153,21 @@ Here the top token was far ahead, so the *choice* never changed. When two tokens
 python3 -m unittest -v test_main
 ```
 
-Nine tests: softmax sums and ordering, greedy at temperature 0, entropy rising with temperature, overflow safety, top-k, the top-p nucleus, seeds, sampled frequencies matching probabilities, and rounding at the end of the distribution.
+There are nine tests:
+
+- softmax sums and ordering
+- greedy at temperature 0
+- entropy rising with temperature
+- overflow safety
+- top-k
+- the top-p nucleus
+- seeds
+- sampled frequencies matching probabilities
+- rounding at the end of the distribution
 
 ## Use It
+
+Every provider exposes some of these knobs, with small differences:
 
 | API | Knobs |
 |-----|-------|
@@ -140,7 +178,14 @@ Nine tests: softmax sums and ordering, greedy at temperature 0, entropy rising w
 
 ## Ship It
 
-`outputs/skill-sampling-settings.md` is a skill that reviews an agent's sampling settings per call type (tool calls, extraction, prose, brainstorming), sets seeds where reproducibility matters, and designs evals that account for run-to-run variation.
+`outputs/skill-sampling-settings.md` is a skill that reviews an agent's sampling settings per call type:
+
+- tool calls
+- extraction
+- prose
+- brainstorming
+
+It sets seeds where reproducibility matters, and designs evals that account for run-to-run variation.
 
 ## Exercises
 

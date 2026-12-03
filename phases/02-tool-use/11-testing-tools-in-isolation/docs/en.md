@@ -16,9 +16,11 @@
 
 ## The Problem
 
-Tools get tested the way the rest of the agent does: by running the agent and seeing whether it works. That's slow, costs tokens, varies between runs (Phase 1 · Lesson 3), and when it fails you don't know whether the tool, the description, or the model was at fault.
+Tools usually get tested the way the rest of the agent does: by running the agent and seeing whether it works. That is slow and it costs tokens. It also varies between runs (Phase 1 · Lesson 3). When it fails, you don't know whether the tool, the description, or the model was at fault.
 
-Most tool bugs need no model to find. A model *will* eventually send `"m300"` or `"-5 "` or an empty string. A rates API *will* return a 500 or `{rate: oops}`. If the tool crashes with a `ValueError`, the loop survives (Phase 3), but the model gets a useless observation (Lesson 5). Test those cases directly, in milliseconds, on every commit.
+Most tool bugs need no model to find. A model *will* eventually send `"m300"` or `"-5 "` or an empty string. A rates API *will* return a 500 or `{rate: oops}`.
+
+If the tool crashes with a `ValueError`, the loop survives (Phase 3), but the model gets a useless observation (Lesson 5). Test those cases directly, in milliseconds, on every commit.
 
 ## The Concept
 
@@ -32,11 +34,16 @@ Most tool bugs need no model to find. A model *will* eventually send `"m300"` or
 | Fake backend | Does it turn every upstream failure into a typed error? | No |
 | Selection eval | Given real requests, does the model choose this tool, with correct arguments? | **Yes** |
 
-The first four go in your normal test suite (Phase 0 · Lesson 8). The fifth is an eval: run it when descriptions, schemas or the model change.
+The first four go in your normal test suite (Phase 0 · Lesson 8). The fifth is an eval. Run it when descriptions, schemas or the model change.
 
 ### The fuzzing rule
 
-For any input, a tool must do one of two things: return a valid result, or raise a typed `ToolError` with a message for the model. Any other exception is a bug.
+For any input, a tool must do one of two things:
+
+1. Return a valid result.
+2. Raise a typed `ToolError` with a message for the model.
+
+Any other exception is a bug.
 
 ## Build It
 
@@ -63,19 +70,42 @@ fake rates service:
 
 ### Step 1: Two versions of one tool
 
-`parse_duration_naive` handles the happy path (`1h30m`, `45m`, `90s`) and falls back to `int(text)` for everything else. `parse_duration` reads more units (`45 min`, `2 hours`, `1.5h`), rejects anything it can't read completely, caps durations at 30 days, and raises `InvalidInput` with a hint every time it refuses.
+- `parse_duration_naive` handles the happy path (`1h30m`, `45m`, `90s`). It falls back to `int(text)` for everything else.
+- `parse_duration` reads more units (`45 min`, `2 hours`, `1.5h`) and rejects anything it can't read completely. It caps durations at 30 days. Every time it refuses, it raises `InvalidInput` with a hint.
 
 ### Step 2: Contract checks
 
-`contract_problems` inspects a function without calling it: is the first docstring line long enough to tell a model when to use the tool, does every parameter have a type hint, and is every parameter described? The naive tool fails the last one. These checks catch the problems that become vague schemas (Lessons 2 and 6).
+`contract_problems` inspects a function without calling it. It asks three things:
+
+- Is the first docstring line long enough to tell a model when to use the tool?
+- Does every parameter have a type hint?
+- Is every parameter described?
+
+The naive tool fails the last one. These checks catch the problems that become vague schemas (Lessons 2 and 6).
 
 ### Step 3: Seeded fuzzing
 
-`random_inputs` mixes plausible fragments (`1h`, `45 min`, `-5`, `ninety`, `12:30`, `999999999h`, an Arabic-Indic digit) with random printable characters, using a fixed seed so failures reproduce. `fuzz` applies the rule above. In 500 inputs, the naive tool crashed 261 times (`int("m300")`) and returned 42 impossible results: negative durations, because `int("-5 ")` happily parses. The fixed tool: none, across five different seeds in the tests.
+`random_inputs` mixes plausible fragments with random printable characters. The fragments include `1h`, `45 min`, `-5`, `ninety`, `12:30`, `999999999h` and an Arabic-Indic digit. The seed is fixed, so failures reproduce. `fuzz` applies the rule above.
+
+In 500 inputs, the naive tool:
+
+- crashed 261 times (`int("m300")`)
+- returned 42 impossible results: negative durations, because `int("-5 ")` happily parses
+
+The fixed tool had no failures, across five different seeds in the tests.
 
 ### Step 4: A fake backend
 
-`FakeRates` is a real `ThreadingHTTPServer` on a random local port. It returns scripted responses per currency code: a good rate, a 404, a 500, malformed JSON, a negative rate, and a 2-second delay. `get_rate` maps each one to `InvalidInput` (the caller's fault) or `Upstream` (the service's fault), which is exactly the retryable/not-retryable split from Lesson 5 and Phase 3 · Lesson 6. The tests even point it at a closed port.
+`FakeRates` is a real `ThreadingHTTPServer` on a random local port. It returns scripted responses per currency code:
+
+- a good rate
+- a 404
+- a 500
+- malformed JSON
+- a negative rate
+- a 2-second delay
+
+`get_rate` maps each one to `InvalidInput` (the caller's fault) or `Upstream` (the service's fault). That is exactly the retryable / not-retryable split from Lesson 5 and Phase 3 · Lesson 6. The tests even point it at a closed port.
 
 ### Step 5: Selection eval, the part that needs a model
 
@@ -94,9 +124,15 @@ ARG   What is 2 hours in seconds?              -> parse_duration({"text": "2h30m
 right tool 10/10, right tool and argument 7/10
 ```
 
-The model chose the right tool every time. All three argument failures were on `parse_duration`: the value wrapped in a JSON object, the schema's own text copied in (Lesson 7 saw this habit too), and "2 hours" changed to `"2h30m"`.
+The model chose the right tool every time. All three argument failures were on `parse_duration`:
 
-**The first version of this eval reported 10/10 for arguments.** It checked whether the expected text appeared somewhere in the arguments: `"2"` is in `"2h30m"`, and `"1h30m"` is inside `{"value": "1h30m"}`. The fix was to judge each argument with the real tool: `seconds_is(7200)` runs `parse_duration` on the model's value and checks the result. A test that only matches text will pass arguments the tool can't use.
+1. The value was wrapped in a JSON object.
+2. The schema's own text was copied in (Lesson 7 saw this habit too).
+3. "2 hours" was changed to `"2h30m"`.
+
+**The first version of this eval reported 10/10 for arguments.** It checked whether the expected text appeared somewhere in the arguments. But `"2"` is in `"2h30m"`, and `"1h30m"` is inside `{"value": "1h30m"}`.
+
+The fix was to judge each argument with the real tool. `seconds_is(7200)` runs `parse_duration` on the model's value and checks the result. A test that only matches text will pass arguments the tool can't use.
 
 ### Run the tests
 
@@ -104,7 +140,17 @@ The model chose the right tool every time. All three argument failures were on `
 python3 -m unittest -v test_main
 ```
 
-Thirteen tests, all without a model: examples and typed refusals, contracts for both tools, serialisation, reproducible fuzz inputs, fuzzing finding the naive bugs and passing the fixed tool on five seeds, the fake backend's success and every failure mode, a timeout, an unreachable service, and argument checks that reject the live "2h30m".
+There are thirteen tests, all without a model:
+
+- examples and typed refusals
+- contracts for both tools
+- serialisation
+- reproducible fuzz inputs
+- fuzzing finding the naive bugs, and passing the fixed tool on five seeds
+- the fake backend's success and every failure mode
+- a timeout
+- an unreachable service
+- argument checks that reject the live "2h30m"
 
 ## Use It
 
@@ -118,7 +164,7 @@ Thirteen tests, all without a model: examples and typed refusals, contracts for 
 
 ## Ship It
 
-`outputs/skill-tool-test-suite.md` is a skill that writes a complete test suite for an agent's tools (examples, contract checks, seeded fuzzing under the "valid result or typed error" rule, a local fake backend for every upstream failure) plus a selection eval that judges arguments with the real tool.
+`outputs/skill-tool-test-suite.md` is a skill that writes a complete test suite for an agent's tools. It covers examples, contract checks, seeded fuzzing under the "valid result or typed error" rule, and a local fake backend for every upstream failure. It adds a selection eval that judges arguments with the real tool.
 
 ## Exercises
 

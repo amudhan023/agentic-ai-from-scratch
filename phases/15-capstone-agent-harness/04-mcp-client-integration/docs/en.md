@@ -16,15 +16,22 @@
 
 ## The Problem
 
-In 15.01 the bare loop crashed with `KeyError: 'get_ticket'`: its tools were a dict in the source code. Real work needs tools you didn't write: your issue tracker, your database, a browser. MCP is the standard way to plug those in. Phase 7 built a server and a client by hand. Now the harness needs to be an MCP **host**, running several servers next to its own tools.
+In 15.01 the bare loop crashed with `KeyError: 'get_ticket'`. Its tools were a dict in the source code.
 
-Hosting raises questions the protocol leaves to you. What happens to the run when a server hangs? What does a server inherit from your shell? If it says its tool is read-only, do you believe it? And when two servers both have a `search` tool, which one does the model get?
+Real work needs tools you didn't write: your issue tracker, your database, a browser. MCP is the standard way to plug those in. Phase 7 built a server and a client by hand. Now the harness has to be an MCP **host**: it runs several servers next to its own tools.
+
+Hosting raises questions the protocol leaves to you:
+
+1. What happens to the run when a server hangs?
+2. What does a server inherit from your shell?
+3. If a server says its tool is read-only, do you believe it?
+4. When two servers both have a `search` tool, which one does the model get?
 
 ## The Concept
 
 ### The wire
 
-One JSON object per line, on the server's stdin and stdout. The real exchange from `main.py`:
+The transport is simple: one JSON object per line, on the server's stdin and stdout. This is the real exchange from `main.py`:
 
 ```text
 -> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {...}}}
@@ -33,9 +40,21 @@ One JSON object per line, on the server's stdin and stdout. The real exchange fr
 -> {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
 ```
 
-The third line is a notification: it has no `id` and gets no reply. The client skips anything on stdout that isn't JSON, or whose `id` isn't the one it's waiting for. Servers log to stderr; the client keeps the last 20 lines for error messages.
+How to read it:
+
+1. **The client sends `initialize`** and says which protocol version it speaks.
+2. **The server answers** with its version, its capabilities and its name.
+3. **The client sends `notifications/initialized`.** This is a notification: it has no `id` and gets no reply.
+4. **The client asks for `tools/list`.**
+
+Two details keep the client robust:
+
+- It skips anything on stdout that isn't JSON, or whose `id` isn't the one it's waiting for.
+- Servers log to stderr. The client keeps the last 20 lines for error messages.
 
 ### Tool adapter
+
+Each MCP tool becomes a harness `Tool`:
 
 | MCP | Harness `Tool` |
 |-----|----------------|
@@ -46,7 +65,7 @@ The third line is a notification: it has no `id` and gets no reply. The client s
 | `content[]` | Text parts joined; images and other types become `[image content omitted]` |
 | `isError` | `ToolResult.error` |
 
-The namespace answers the two-`search`-tools question. It also lets permission rules (15.06) target a whole server: `mcp__notes__*`.
+The namespace answers the two-`search`-tools question. It also lets permission rules (15.06) target a whole server, such as `mcp__notes__*`.
 
 ### Trust boundaries
 
@@ -67,15 +86,23 @@ python3 main.py
 
 ### Step 1: process and pump
 
+Why: reading from a pipe can block forever. A reader thread plus a queue gives you a timeout that behaves the same on every OS. `select` on pipes doesn't.
+
 ```python
 self.proc = subprocess.Popen([cfg.command, *cfg.args], env=scrubbed_env, cwd=cfg.cwd,
                              stdin=PIPE, stdout=PIPE, stderr=PIPE, text=True, bufsize=1)
 threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines), daemon=True).start()
 ```
 
-A reader thread puts each stdout line on a queue, and `None` at EOF. Requests then wait on `queue.get(timeout=...)`. That gives timeouts that work the same on every OS, which `select` on pipes doesn't.
+How it works:
+
+1. The server starts with a scrubbed environment, not yours.
+2. A reader thread puts each stdout line on a queue. At EOF it puts `None`.
+3. Requests wait on `queue.get(timeout=...)`.
 
 ### Step 2: request and response
+
+Why: every call must match its reply by `id`, and must give up after a timeout.
 
 ```python
 def request(self, method, params=None):
@@ -93,9 +120,11 @@ def request(self, method, params=None):
         return msg["result"]
 ```
 
-Skipping mismatched ids matters after a timeout: the slow reply arrives later, with the old id, and must not be taken as the answer to the next request.
+Skipping mismatched ids matters after a timeout. The slow reply arrives later, with the old id. It must not be taken as the answer to the next request.
 
 ### Step 3: adapt and register
+
+Why: once MCP tools are in the registry, they get the same validation, hooks and permissions as built-in tools. No special cases.
 
 ```python
 clients, tools, problems = connect_all(load_servers(config, workspace))
@@ -125,7 +154,23 @@ PART 3: failure modes
   crash:       probe: server exited during tools/call (probe: crashing on purpose)
 ```
 
-`PROBE_MODE` is there because the config granted it. `LC_CTYPE` and `__CF_USER_TEXT_ENCODING` are added by macOS and Python at process start, not by the harness. `AGENT_API_KEY` was set in the parent process and didn't get through.
+How to read Part 2:
+
+1. **One server is broken on purpose.** The harness prints a warning and keeps going.
+2. **The registry holds both kinds of tool.** Five built-ins plus three `mcp__notes__*` tools.
+3. **The agent uses both.** It lists notes (MCP), reads a file (built-in), and adds a note (MCP).
+
+How to read Part 3:
+
+1. **A slow server times out cleanly.** The error says `no reply to tools/call within 1s`.
+2. **The environment is scrubbed.** The server sees only a short list of variables.
+3. **`AGENT_API_KEY` didn't get through.** It was set in the parent process, and the server can't see it.
+4. **A crash is reported, not fatal.** The error includes the server's last stderr line.
+
+About the environment list:
+
+- `PROBE_MODE` is there because the config granted it.
+- `LC_CTYPE` and `__CF_USER_TEXT_ENCODING` are added by macOS and Python at process start, not by the harness.
 
 ### Run the tests
 
@@ -133,7 +178,7 @@ PART 3: failure modes
 python3 -m unittest -v
 ```
 
-The tests start real server subprocesses: no mocks of the protocol.
+The tests start real server subprocesses. There are no mocks of the protocol.
 
 ## Use It
 

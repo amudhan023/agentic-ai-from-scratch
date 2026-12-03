@@ -16,13 +16,20 @@
 
 ## The Problem
 
-A refund agent ships as a chat box. Support staff use it 200 times a day. Every time, they type "refund order 1042, damaged, 39.90", and when they forget a detail the agent asks for it. Finance sends a spreadsheet of 50 refunds and pastes them in one at a time. New tickets sit in a queue until someone opens the chat and asks the agent about each one.
+A refund agent ships as a chat box. Four things then happen:
+
+1. Support staff use it 200 times a day. Every time, they type "refund order 1042, damaged, 39.90". When they forget a detail, the agent asks for it.
+2. Finance sends a spreadsheet of 50 refunds. Someone pastes them in one at a time.
+3. New tickets sit in a queue until someone opens the chat and asks the agent about each one.
+4. Someone explores an odd case, and chat works well.
 
 The agent is fine. The interface is wrong for three of those four jobs.
 
 ## The Concept
 
 ### Match the surface to the job
+
+A surface is one way people (or other systems) reach the agent. Pick by the shape of the job.
 
 | Job | Best surface | Why |
 |-----|--------------|-----|
@@ -34,6 +41,8 @@ The agent is fine. The interface is wrong for three of those four jobs.
 
 ### One contract
 
+Every surface talks to the same core through the same typed contract. The input is a schema. The output is a `Decision`.
+
 ```python
 SCHEMA = {"order_id": {"type": "string", "pattern": "^\\d{3,6}$"},
           "reason":   {"type": "string", "enum": ["damaged", "late", "wrong_item", "changed_mind"]},
@@ -42,7 +51,14 @@ SCHEMA = {"order_id": {"type": "string", "pattern": "^\\d{3,6}$"},
 def core(req: dict) -> Decision        # decision, amount, reply_draft, needs_human
 ```
 
-The schema does four jobs: it generates the form, validates the batch, tells the chat surface what to ask for, and documents the agent. The `Decision` type means every surface renders the same result. It's the same idea as Phase 1's structured output, applied to the agent as a whole.
+The schema does four jobs:
+
+1. It generates the form.
+2. It validates each batch row.
+3. It tells the chat surface what to ask for.
+4. It documents the agent.
+
+The `Decision` type means every surface renders the same result. It's the same idea as Phase 1's structured output, applied to the agent as a whole.
 
 ## Build It
 
@@ -51,9 +67,11 @@ cd code
 python3 main.py
 ```
 
-The core's decision logic is a rule-based stand-in for a model call, so the comparison is about the surfaces, not the model.
+The core's decision logic is a rule-based stand-in for a model call. So the comparison is about the surfaces, not the model.
 
 ### Output
+
+Surface 1: chat. The agent has to collect facts from free text.
 
 ```text
 1. CHAT: free text, the agent has to ask
@@ -65,7 +83,11 @@ The core's decision logic is a rule-based stand-in for a model call, so the comp
   user:  it was 39.90 eur
   agent: We've refunded 39.90 EUR for order 1042. Sorry about that.
   -> approve 39.90 EUR after 3 user turns, 2 clarifying questions
+```
 
+Surface 2: a form generated from the same schema.
+
+```text
 2. FORM: generated from the same schema
 
   Order number *         [____________]
@@ -76,13 +98,21 @@ The core's decision logic is a rule-based stand-in for a model call, so the comp
   submitted with amount 'forty': ['Amount (EUR) must be a number']
   submitted correctly: {'decision': 'approve', 'amount': 39.9, 'reply_draft': "We've refunded 39.90 EUR for order 1042. Sorry about that.", 'needs_human': False}
   -> 1 submission, 0 clarifying questions; errors caught before the agent ran
+```
 
+Surface 3: a ticket arrives, the agent drafts, a person reviews.
+
+```text
 3. EVENT: a new ticket arrives; the agent drafts, a person reviews
 
   T-88: suggested partial  -> edited   sent: Sorry for the delay! We've refunded 15.00 EUR.
   T-89: suggested escalate -> accepted sent: We're reviewing your refund for order 2211 and will reply within a day.
   T-90: suggested approve  -> accepted sent: We've refunded 25.00 EUR for order 2212. Sorry about that.
+```
 
+Surface 4: a CSV from finance.
+
+```text
 4. BATCH: a CSV from the finance team
 
   row 1: 1050  approve   12.00 EUR
@@ -92,12 +122,12 @@ The core's decision logic is a rule-based stand-in for a model call, so the comp
   row 5: 1054  error     Amount (EUR) must be between 0.01 and 500
 ```
 
-Reading it:
+How to read it:
 
-- **Chat** took three turns to collect three facts.
-- **The form** took one, and caught "forty" before any model call.
-- **The event surface** turned a queue into review work. The person changed one draft and accepted two. The accept/edit/reject rate is the metric that tells you how good the drafts are.
-- **The batch** finished every good row and reported every bad one, instead of stopping at row 3.
+1. **Chat took three turns** to collect three facts, and the agent asked two questions.
+2. **The form took one submission.** It caught "forty" before any model call.
+3. **The event surface turned a queue into review work.** The person changed one draft and accepted two. The accept, edit and reject rate is the metric that tells you how good the drafts are.
+4. **The batch finished every good row** and reported every bad one, instead of stopping at row 3.
 
 ### Run the tests
 

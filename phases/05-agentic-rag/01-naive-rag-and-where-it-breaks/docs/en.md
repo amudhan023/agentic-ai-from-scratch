@@ -16,9 +16,17 @@
 
 ## The Problem
 
-A model doesn't know your company's refund policy, your on-call rota, or last month's travel rules. Retrieval-augmented generation fixes that: find the relevant text, put it in the prompt, and let the model answer from it (Lewis et al., 2020). It is the most common way to connect an agent to private knowledge.
+A model doesn't know your company's refund policy, your on-call rota, or last month's travel rules. Retrieval-augmented generation (RAG) fixes that in three moves:
 
-The basic version takes an afternoon, and it demos well. You ask "how many days of leave do I get?", it finds the leave policy, and it answers correctly with a citation. Then real users ask real questions, and it starts giving confident answers from last year's policy, half a name, or a document about something else entirely.
+1. Find the relevant text.
+2. Put it in the prompt.
+3. Let the model answer from it (Lewis et al., 2020).
+
+It is the most common way to connect an agent to private knowledge.
+
+The basic version takes an afternoon, and it demos well. You ask "how many days of leave do I get?", it finds the leave policy, and it answers correctly with a citation.
+
+Then real users ask real questions. It starts giving confident answers from last year's policy, half a name, or a document about something else entirely.
 
 The fix is not "a better model". Each failure has a specific cause, and you can't fix a cause you haven't seen. So this lesson builds the naive pipeline and breaks it on purpose.
 
@@ -38,10 +46,10 @@ The fix is not "a better model". Each failure has a specific cause, and you can'
 
 | Kind | Symptom | Where to look |
 |------|---------|---------------|
-| **Retrieval failure** | The right text never reached the model | `retrieved` list: the right document is missing |
+| **Retrieval failure** | The right text never reached the model | The `retrieved` list: the right document is missing |
 | **Reading failure** | The right text was there, the answer is still wrong | The prompt: conflicting, cut or noisy context |
 
-Always log what was retrieved. Without it, every wrong answer looks like "the model got it wrong", and you'll tune the prompt when the problem is the chunker.
+Always log what was retrieved. Without it, every wrong answer looks like "the model got it wrong". Then you tune the prompt when the problem is the chunker.
 
 ### The map of Phase 5
 
@@ -99,29 +107,44 @@ python3 main.py
 
 ![The five naive RAG steps with the failure each can cause, grouped into retrieval failures and reading failures, and the result of the six test questions: one correct](assets/naive-rag.svg)
 
-The offline reader is `extractive_reader()`: it returns the context sentence sharing the most words with the question. It is a crude stand-in for a model, but it has the property that matters: like a naive pipeline, it always answers from whatever it was given. Read each failure:
+The offline reader is `extractive_reader()`. It returns the context sentence that shares the most words with the question. It is a crude stand-in for a model, but it has the property that matters: like a naive pipeline, it always answers from whatever it was given.
+
+Read each failure:
 
 - **Outdated doc.** Both refund policies were retrieved. The 2024 one, marked "superseded", ranked first and won. Retrieval was fine; the context contradicted itself.
-- **Split across chunks.** The right chunk was retrieved, and it ends with "Luis Fe". The rest of the name is in the next chunk, which wasn't.
+- **Split across chunks.** The right chunk was retrieved, and it ends with "Luis Fe". The rest of the name is in the next chunk, which wasn't retrieved.
 - **Multi-hop.** The answer needs two facts: the escalation contact is Dana (on-call doc), and Dana's deputy is Luis (teams doc). The question looks like the on-call doc, so both slots went to it.
 - **Vocabulary mismatch.** "fast option" and "arrive" share nothing with "Express delivery takes 1 business day". The shipping doc wasn't even in the top 2.
 - **Not in the corpus.** There is no student discount. Top-k always returns k chunks, so the reader got two irrelevant ones and answered "On-call."
 
 ### Step 1: `chunk()` and `build_index()`
 
-Fixed 120-character windows, ids like `teams.md#0`. Fast, deterministic, and blind to sentences and names. Lesson 2 replaces it.
+`chunk()` cuts fixed 120-character windows and gives them ids like `teams.md#0`. It is fast and deterministic, and blind to sentences and names. Lesson 2 replaces it.
 
 ### Step 2: `retrieve()`
 
-Embeds the question, scores every chunk by dot product (the vectors are normalised), and returns the top `k` with their scores. Chunk vectors are computed once and cached on the chunk.
+It does three things:
+
+1. Embeds the question.
+2. Scores every chunk by dot product (the vectors are normalised).
+3. Returns the top `k` with their scores.
+
+Chunk vectors are computed once and cached on the chunk.
 
 ### Step 3: `prompt()`
 
-Every chunk is labelled with its id, and the model is told to answer only from the context and cite ids. Citations are what make the failures above debuggable: you can see which chunk an answer came from.
+Every chunk is labelled with its id. The model is told to answer only from the context and to cite ids.
+
+Citations are what make the failures above debuggable: you can see which chunk an answer came from.
 
 ### Step 4: `run_case()`
 
-Checks two things separately: whether the right document was in the top-k (**retrieval**), and whether the answer contains the expected string (**answer**). The outdated and split cases have retrieval `True` and answer `False`, so they are reading failures. Multi-hop and vocabulary are retrieval failures.
+It checks two things separately:
+
+1. Was the right document in the top-k? (**retrieval**)
+2. Does the answer contain the expected string? (**answer**)
+
+The outdated and split cases have retrieval `True` and answer `False`, so they are reading failures. Multi-hop and vocabulary are retrieval failures.
 
 ### Step 5: Run it with real models
 
@@ -132,7 +155,9 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-A neural embedding model may fix the vocabulary case (Phase 4 · Lesson 4). A real model may notice "superseded" and prefer the 2026 policy, or say it doesn't know the student discount. Predict each case before you run it, and look at `retrieved` before you look at the answer.
+A neural embedding model may fix the vocabulary case (Phase 4 · Lesson 4). A real model may notice "superseded" and prefer the 2026 policy, or say it doesn't know the student discount.
+
+Predict each case before you run it. Look at `retrieved` before you look at the answer.
 
 ### Run the tests
 
@@ -140,7 +165,14 @@ A neural embedding model may fix the vocabulary case (Phase 4 · Lesson 4). A re
 python3 -m unittest -v test_main
 ```
 
-Ten tests: fixed-size chunking, chunk ids, retrieval order, the prompt, the reader's citation, and one test per failure that pins down *why* it fails.
+There are ten tests:
+
+- fixed-size chunking
+- chunk ids
+- retrieval order
+- the prompt
+- the reader's citation
+- one test per failure, each pinning down *why* it fails
 
 ## Use It
 
@@ -151,11 +183,16 @@ Ten tests: fixed-size chunking, chunk ids, retrieval order, the prompt, the read
 | OpenAI | File search tool over a vector store |
 | Anthropic | Contextual Retrieval write-up; Citations in the Messages API |
 
-All of them are this pipeline with better defaults. The failures in this lesson still happen with them; only the frequency changes.
+All of them are this pipeline with better defaults. The failures in this lesson still happen with them. Only the frequency changes.
 
 ## Ship It
 
-`outputs/skill-rag-failure-triage.md` is a skill that triages a misbehaving RAG system: log retrieval, classify each bad answer as a retrieval or reading failure, assign it to one of the five failure types, and point to the fix.
+`outputs/skill-rag-failure-triage.md` is a skill that triages a misbehaving RAG system. It tells you to:
+
+1. Log retrieval.
+2. Classify each bad answer as a retrieval or reading failure.
+3. Assign it to one of the five failure types.
+4. Point to the fix.
 
 ## Exercises
 

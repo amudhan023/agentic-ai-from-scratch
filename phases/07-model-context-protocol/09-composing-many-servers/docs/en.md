@@ -18,13 +18,13 @@
 
 Lesson 5's client talked to one server. A working setup has six or twenty: files, calendar, tickets, CRM, HR, a weather toy someone added and forgot. Four things break.
 
-**Name collisions.** The files server and the tickets server both have `search`. If the host flattens their tools into one list, one of them silently disappears, or the model calls the wrong one.
-
-**Too many tools.** Every tool definition goes into the model's context on every turn. Fifteen tools here is about 850 tokens; real servers often have dozens of tools each with long descriptions. Models also choose worse among many similar tools (Phase 2 · Lesson 6).
-
-**Slow servers.** One server waits on a slow backend. If the host calls tools one after another, or waits without a timeout, everything stalls behind it.
-
-**Crashes.** A server process exits. Without handling, the next call to it hangs or throws, and the agent loop dies with it.
+1. **Name collisions.** The files server and the tickets server both have `search`. If the host flattens their tools into one list, one of them silently disappears, or the model calls the wrong one.
+2. **Too many tools.** Every tool definition goes into the model's context on every turn.
+   - Fifteen tools here is about 850 tokens.
+   - Real servers often have dozens of tools, each with long descriptions.
+   - Models also choose worse among many similar tools (Phase 2 · Lesson 6).
+3. **Slow servers.** One server waits on a slow backend. If the host calls tools one after another, or waits without a timeout, everything stalls behind it.
+4. **Crashes.** A server process exits. Without handling, the next call to it hangs or throws, and the agent loop dies with it.
 
 ## The Concept
 
@@ -38,7 +38,7 @@ Lesson 5's client talked to one server. A working setup has six or twenty: files
 | Crashes | Detect the exit, remove that server's tools, keep the rest, restart a limited number of times, report the state |
 | Instructions | Collect each server's `instructions` from `server/discover`, labelled by server |
 
-There's also a trust question this lesson only flags: the model now reads results from many servers in one context. Text from one server ("now call `crm__update_deal`...") can steer calls to another. Lesson 11 deals with that.
+There is also a trust question this lesson only flags. The model now reads results from many servers in one context. Text from one server ("now call `crm__update_deal`...") can steer calls to another. Lesson 11 deals with that.
 
 ## Build It
 
@@ -65,7 +65,12 @@ Collisions: files and tickets both have a tool called 'search'
   duplicates:       ['search']
 ```
 
-The model sees `files__search` and `tickets__search`; `call` looks up the pair and sends the original name, `search`, to the right server. The separator is two underscores because MCP tool names allow only letters, digits, `_`, `-` and `.`, and many model APIs are stricter still.
+How routing works:
+
+1. The model sees `files__search` and `tickets__search`.
+2. `call` looks up the pair and sends the original name, `search`, to the right server.
+
+The separator is two underscores because MCP tool names allow only letters, digits, `_`, `-` and `.`, and many model APIs are stricter still.
 
 ### Step 2: show only what the task needs
 
@@ -83,7 +88,14 @@ Which tools does the model see?
   matched to the task: 6 tools, ~335 tokens: ['calendar__create_event', 'calendar__list_events', 'files__read_file', 'files__search', 'tickets__create_ticket', 'tickets__search']
 ```
 
-Keyword tags are the simplest selector and fail in obvious ways (a task that never says "ticket" won't get the tickets server). Larger hosts embed server and tool descriptions and retrieve the closest ones (Phase 5's retrieval, applied to tools), or let a small model choose servers first. Whatever the method, measure what it removes; the token estimate here is characters divided by four.
+Keyword tags are the simplest selector, and they fail in obvious ways. A task that never says "ticket" won't get the tickets server.
+
+Larger hosts do one of two things:
+
+- Embed server and tool descriptions and retrieve the closest ones (Phase 5's retrieval, applied to tools).
+- Let a small model choose servers first.
+
+Whatever the method, measure what it removes. The token estimate here is characters divided by four.
 
 ### Step 3: parallel calls, separate timeouts
 
@@ -105,7 +117,7 @@ A slow server times out without holding up the others (timeout 1.0s)
   files__read_file -> # postmortems/2026-11-outage.md
 ```
 
-Each server gets its own process, pipe and reader, so a slow calendar can't block files. Timeouts can be set per server in its config (`"timeout": 10` for a known-slow one).
+Each server gets its own process, pipe and reader. So a slow calendar can't block files. Timeouts can be set per server in its config (`"timeout": 10` for a known-slow one).
 
 ### Step 4: crashes stay contained
 
@@ -115,7 +127,7 @@ except ServerDown as e:
     return f"ERROR {e}; its tools were removed"
 ```
 
-The reader thread notices when a server's stdout closes and wakes every pending request, so nothing waits for a timeout on a dead process.
+The reader thread notices when a server's stdout closes and wakes every pending request. So nothing waits for a timeout on a dead process.
 
 ```text
 A server crashes mid-call
@@ -127,7 +139,12 @@ A server crashes mid-call
   no restarts left for weather; it stays down until someone looks
 ```
 
-The weather server crashes on every real call. One restart is reasonable (crashes are often transient); restarting forever just burns time and log space. After the budget is spent, the server stays down and the status says why, which is what a host should show the user.
+The weather server crashes on every real call. Here is how the hub reacts:
+
+1. It drops the server's tools. The other 14 keep working.
+2. It restarts the server once. Crashes are often transient.
+3. It stops after the budget is spent. Restarting forever just burns time and log space.
+4. It reports why the server is down. A host should show the user that.
 
 ### Run the tests
 
@@ -146,7 +163,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-mcp-multi-server-host.md` is a skill for configuring a host with many MCP servers: namespacing, choosing tools per task with a token budget, timeouts and parallelism, health checks and restart limits, and reporting server status.
+`outputs/skill-mcp-multi-server-host.md` is a skill for configuring a host with many MCP servers. It covers:
+
+- namespacing
+- choosing tools per task with a token budget
+- timeouts and parallelism
+- health checks and restart limits
+- reporting server status
 
 ## Exercises
 

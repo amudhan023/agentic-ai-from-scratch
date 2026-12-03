@@ -16,11 +16,19 @@
 
 ## The Problem
 
-An agent with a 1,500-token system prompt and 2,000 tokens of tool schemas sends both on every step. At step 8 the history adds a few thousand more. Most of each prompt is identical to the one before it, yet if nothing is reused you pay for it all, and wait for it all to be processed, eight times.
+Take an agent with a 1,500-token system prompt and 2,000 tokens of tool schemas. It sends both on every step. By step 8 the history adds a few thousand more tokens.
 
-Hosted providers offer **prompt caching**: if the start of a prompt matches one they've recently processed, they reuse that work, bill those tokens at a discount, and start answering sooner. The catch is the word *start*. One changing value near the top, like `Current time: 10:03:41` in the system prompt, makes every prompt new from that point on.
+Most of each prompt is identical to the one before it. If nothing is reused, you pay for all of it, and wait for all of it to be processed, eight times.
 
-Then there's waiting. The model asks for three independent lookups in one turn, and the loop runs them one after another.
+Hosted providers offer **prompt caching** to fix this. If the start of your prompt matches one they processed recently, they reuse that work. They bill those tokens at a discount, and they start answering sooner.
+
+The catch is the word *start*. One changing value near the top makes every prompt new from that point on. A line like this in the system prompt is enough:
+
+```text
+Current time: 10:03:41
+```
+
+There is a second source of waiting too. The model asks for three independent lookups in one turn, and the loop runs them one after another.
 
 ## The Concept
 
@@ -37,9 +45,11 @@ Providers implement and price this differently, so check yours. The pattern is c
 | Lifetime | Minutes, refreshed on use | Forever (the demo is short) |
 | Explicit or automatic | Some providers cache automatically; some need you to mark cache breakpoints | Automatic |
 
-The simulator's numbers are illustrative units. They show the *relative* effect of layout, not any provider's prices.
+The simulator's numbers are illustrative units. They show the *relative* effect of layout, not any provider's real prices.
 
 ### Layout rules
+
+The rule of thumb: stable things first, changing things last.
 
 | Do | Don't |
 |----|-------|
@@ -49,6 +59,8 @@ The simulator's numbers are illustrative units. They show the *relative* effect 
 | Compact rarely, in big steps | Re-summarise a little on every step: each one moves the cache boundary |
 
 ### Latency
+
+Caching is one lever among several. Here is what each one saves.
 
 | Lever | Saves |
 |-------|-------|
@@ -67,6 +79,8 @@ python3 main.py
 
 ### Step 1: a provider that caches prefixes
 
+The simulator walks the prompt block by block and finds the longest prefix it has seen before.
+
 ```python
 for n in range(1, toks // BLOCK + 1):               # longest seen prefix, block by block
     if hash(prompt[: n * chars_per_block]) in self.seen:
@@ -74,6 +88,8 @@ for n in range(1, toks // BLOCK + 1):               # longest seen prefix, block
     else:
         break
 ```
+
+The `break` is the whole story. The first block that differs ends the match, and everything after it is a miss.
 
 ### Step 2: three layouts of one prompt
 
@@ -83,7 +99,7 @@ for n in range(1, toks // BLOCK + 1):               # longest seen prefix, block
 "stable prefix":       [SYSTEM, tools_sorted, history, now]
 ```
 
-Each layout contains exactly the same text. Only the order differs.
+Each layout contains exactly the same text. Only the order differs. That makes the comparison fair.
 
 ### Output
 
@@ -98,7 +114,12 @@ PART 1: one 8-step agent run, three prompt layouts (simulated provider, illustra
   editing one early tool result at step 7 (e.g. redaction or compaction): cached 1,792 of 2,934 tokens; everything after the edit is a miss
 ```
 
-Same tokens, same agent, about a third of the cost and half the waiting, from moving one line. The unstable tool order still gets 37% because some shuffles happen to repeat an earlier order. In a real plugin system the order can change on every deploy, or on every call.
+Same tokens, same agent. Moving one line gives about a third of the cost and half the waiting.
+
+- **Timestamp first:** 0% hit rate. The first line changes every call, so nothing ever matches.
+- **Unstable tool order:** 37%. It isn't zero only because some shuffles happen to repeat an earlier order. In a real plugin system the order can change on every deploy, or on every call.
+- **Stable prefix:** 82%. Only the history growth and the timestamp at the end are new.
+- **The edit at step 7** shows the same effect from the other side. Changing one early tool result leaves only the 1,792 tokens before it cached.
 
 ```text
 PART 2: three independent tool calls the model asked for in one turn (real time)
@@ -108,7 +129,9 @@ PART 2: three independent tool calls the model asked for in one turn (real time)
   read-only result cache: first call 0.45s, repeat within TTL 0.01ms
 ```
 
-Only cache results of read-only tools, and give the cache a TTL. Caching `refund` would be a bug.
+Part 2 is measured in real time, not simulated. Running independent calls in parallel costs the time of the slowest one instead of the sum.
+
+A rule for the result cache: only cache results of read-only tools, and give the cache a TTL. Caching `refund` would be a bug.
 
 ### Run the tests
 
@@ -118,6 +141,8 @@ python3 -m unittest -v
 
 ## Use It
 
+Here is what to look up in each provider's docs.
+
 | Provider feature | What to check in their docs |
 |------------------|-----------------------------|
 | Anthropic prompt caching | Explicit `cache_control` breakpoints, minimum length, cache lifetime, read and write pricing |
@@ -125,7 +150,10 @@ python3 -m unittest -v
 | Google Gemini context caching | Implicit and explicit caching, storage pricing |
 | Self-hosted (vLLM) | Automatic prefix caching on the server |
 
-Whatever the provider, read the cached-token count from the usage field of each response, and track the hit rate per agent as a metric. A sudden drop means someone changed the prompt layout.
+Whatever the provider, do two things:
+
+1. Read the cached-token count from the usage field of each response.
+2. Track the hit rate per agent as a metric. A sudden drop means someone changed the prompt layout.
 
 ## Ship It
 

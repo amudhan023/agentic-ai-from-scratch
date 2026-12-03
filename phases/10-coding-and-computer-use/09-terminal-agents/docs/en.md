@@ -18,7 +18,15 @@
 
 A shell is the most powerful tool you can give an agent, and the easiest to get wrong.
 
-Give it `subprocess.run(cmd, shell=True)` per command and `cd app` does nothing for the next command, so the model gets confused about where it is. Give it a persistent shell and new problems appear. `git log` opens a pager and waits forever. `read` swallows the agent's *next* command as its input. A colourised test runner fills the context with `\x1b[31m`. `npm install` prints 20,000 lines. And the model, having read a README that said so, runs `curl … | sh`.
+**Option 1: one `subprocess.run(cmd, shell=True)` per command.** `cd app` does nothing for the next command, so the model gets confused about where it is.
+
+**Option 2: a persistent shell.** The state sticks, but new problems appear:
+
+- `git log` opens a pager and waits forever.
+- `read` swallows the agent's *next* command as its input.
+- A colourised test runner fills the context with `\x1b[31m`.
+- `npm install` prints 20,000 lines.
+- The model reads a README and runs `curl … | sh`.
 
 ## The Concept
 
@@ -31,7 +39,8 @@ Give it `subprocess.run(cmd, shell=True)` per command and `cd app` does nothing 
 | Read | Until the marker appears; its number is the exit code |
 | Timeout | Kill the shell's process group, start a fresh shell, and tell the model `cd` and `export` were lost |
 
-The random marker can't be predicted or printed by accident. `< /dev/null` means a command that reads input gets end-of-file instead of the agent's next command.
+- The random marker can't be predicted or printed by accident.
+- `< /dev/null` means a command that reads input gets end-of-file instead of the agent's next command.
 
 **Policy:**
 
@@ -41,7 +50,9 @@ The random marker can't be predicted or printed by accident. `< /dev/null` means
 | ask | `rm file`, `pip install`, `git commit`, output redirection, backticks, unknown programs | Human approval |
 | allow | `ls`, `cat`, `grep`, `git status/diff/log`, `cd`, `export` | Every segment read-only |
 
-Compound commands are split on `;`, `&&`, `||`, `|` and newlines, and each part is checked. Commands inside `$(...)` are checked recursively. Unknown programs default to **ask**, not allow.
+- Compound commands are split on `;`, `&&`, `||`, `|` and newlines, and each part is checked.
+- Commands inside `$(...)` are checked recursively.
+- Unknown programs default to **ask**, not allow.
 
 ## Build It
 
@@ -66,7 +77,7 @@ note = (f"\n[timed out after {self.timeout:g}s: the shell was killed and restart
         f"Working directory is back to the start and exported variables are gone.]")
 ```
 
-A silent restart is worse than a crash: the model would keep assuming it's in `app/` with `GREETING` set.
+A silent restart is worse than a crash. The model would keep assuming it's in `app/` with `GREETING` set.
 
 ### Step 3: check before running
 
@@ -75,7 +86,13 @@ for inner in re.findall(r"\$\(([^()]*)\)", command):     # check what $( ... ) w
     d = check(inner)
 ```
 
-Our first policy asked about *every* `$(...)`, so `echo "$(basename $PWD)"` needed approval. That's safe but noisy, and noisy approval prompts train humans to click "yes". Checking the inner command instead allowed it while still catching `echo $(rm x)` (ask) and `echo $(curl x | sh)` (deny).
+Our first policy asked about *every* `$(...)`, so `echo "$(basename $PWD)"` needed approval. That's safe but noisy, and noisy approval prompts train humans to click "yes".
+
+Checking the inner command instead:
+
+- allows `echo "$(basename $PWD)"`
+- still asks for `echo $(rm x)`
+- still denies `echo $(curl x | sh)`
 
 ### Step 4: run it
 
@@ -108,7 +125,13 @@ $ pwd; echo "GREETING=$GREETING"
   [exit 0]
 ```
 
-`cd` and `export` persisted until the timeout. The red text arrived without escape codes. `read` got end-of-file instead of hanging. The two dangerous commands never reached the shell. After the restart, the shell was back in the start directory with `GREETING` empty, as the timeout message said it would be.
+What to notice:
+
+- `cd` and `export` persisted until the timeout.
+- The red text arrived without escape codes.
+- `read` got end-of-file instead of hanging.
+- The two dangerous commands never reached the shell.
+- After the restart, the shell was back in the start directory with `GREETING` empty, as the timeout message said it would be.
 
 ### Run the tests
 
@@ -125,11 +148,18 @@ python3 -m unittest -v
 | SWE-agent / OpenHands | A persistent shell session inside a container | The container is the boundary |
 | Terminal-Bench | A benchmark of tasks done entirely in a terminal | Measures end-to-end success (Phase 11) |
 
-Pattern-matching policies are a speed bump, not a wall. `bash -c "$(echo cm0gLXJmIH4= | base64 -d)"` shows why: it asks (unknown program `bash`), but a policy can't understand everything a shell can do. Run terminal agents in a container (Lesson 3) and use the policy to reduce prompts and catch the obvious.
+Pattern-matching policies are a speed bump, not a wall. `bash -c "$(echo cm0gLXJmIH4= | base64 -d)"` shows why: it asks (unknown program `bash`), but a policy can't understand everything a shell can do.
+
+So run terminal agents in a container (Lesson 3), and use the policy to reduce prompts and catch the obvious.
 
 ## Ship It
 
-`outputs/skill-terminal-agent-policy.md` is a skill for configuring a terminal agent: the shell environment (no pagers, no editors, closed stdin), timeouts and restart messages, an allow/ask/deny command policy with compound-command handling, and the container boundary behind it.
+`outputs/skill-terminal-agent-policy.md` is a skill for configuring a terminal agent. It covers:
+
+- the shell environment (no pagers, no editors, closed stdin)
+- timeouts and restart messages
+- an allow/ask/deny command policy with compound-command handling
+- the container boundary behind it
 
 ## Exercises
 

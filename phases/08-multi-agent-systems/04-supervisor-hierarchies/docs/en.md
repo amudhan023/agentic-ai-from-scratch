@@ -16,9 +16,16 @@
 
 ## The Problem
 
-Lesson 2's orchestrator handled three workers. Scale the project: research, engineering and operations, three specialists each. One supervisor now plans for nine workers and reads nine reports before it writes anything. At a few hundred to a thousand tokens per report, plus its own plan and instructions, its context is mostly other agents' output, and the important line in report seven competes with everything else.
+Lesson 2's orchestrator handled three workers. Now scale the project up: research, engineering and operations, with three specialists each.
 
-Budgets and failures get worse too. A flat supervisor holds one budget for everything: when the test suite needs reruns, nobody but the top can decide whether to spend more. When the deploy keeps failing, the worker either retries forever or gives up quietly. Human organisations solved this with teams and leads. Agent systems borrow the shape for the same reasons, and inherit its costs.
+One supervisor now plans for nine workers and reads nine reports before it writes anything. At a few hundred to a thousand tokens per report, plus its own plan and instructions, its context is mostly other agents' output. The important line in report seven competes with everything else.
+
+Budgets and failures get worse too:
+
+- A flat supervisor holds one budget for everything. When the test suite needs reruns, nobody but the top can decide whether to spend more.
+- When the deploy keeps failing, the worker either retries forever or gives up quietly.
+
+Human organisations solved this with teams and leads. Agent systems borrow the shape for the same reasons, and inherit its costs.
 
 ## The Concept
 
@@ -33,9 +40,27 @@ Budgets and failures get worse too. A flat supervisor holds one budget for every
 | Budgets | One pool | Allocated per team, with a reserve at the top |
 | Failures | Handled where they happen, or lost | Escalated to the lowest level that can decide |
 
-**Depth is latency.** Workers in parallel cost one call of wall-clock time, but levels don't run in parallel with each other: top plans, then leads plan, then workers work, then leads summarise, then the top writes. Each level adds two sequential calls.
+### Depth is latency
 
-**Escalation rule.** Each level handles what it can decide within its budget and authority, and passes up what it can't: a request for more budget, a failure it can't route around, a conflict between teams. Each escalation carries a short summary, not the full transcript.
+Workers in parallel cost one call of wall-clock time. Levels don't run in parallel with each other:
+
+1. The top plans.
+2. The leads plan.
+3. The workers work.
+4. The leads summarise.
+5. The top writes.
+
+Each level adds two sequential calls.
+
+### The escalation rule
+
+Each level handles what it can decide within its budget and authority. It passes up what it can't:
+
+- a request for more budget
+- a failure it can't route around
+- a conflict between teams
+
+Each escalation carries a short summary, not the full transcript.
 
 ## Build It
 
@@ -46,7 +71,7 @@ python3 main.py
 
 Routing uses Lesson 1's word-overlap stand-in for a model choosing among descriptions. Worker results are scripted. Latency is arithmetic with an assumed 2 seconds per model call, not a measurement.
 
-### Step 1: flat vs two levels
+### Step 1: flat versus two levels
 
 ```python
 def two_level(subtasks):
@@ -66,9 +91,13 @@ Routing 12 subtasks to 9 workers
   team leads' contexts: {'research': 3700, 'engineering': 3400, 'operations': 2200}
 ```
 
-Both designs routed every subtask correctly: nine well-described workers aren't too many to choose between. Lesson 1 showed that the routing benefit appears when descriptions overlap and the count grows. What changed here is the context: the top supervisor reads 1,118 tokens instead of 9,451, and no lead reads more than 3,700. The price is six more calls and two more sequential steps.
+How to read the table:
 
-### Step 2: budgets down
+- Both designs routed every subtask correctly. Nine well-described workers aren't too many to choose between. Lesson 1 showed that the routing benefit appears when descriptions overlap and the count grows.
+- What changed is the context. The top supervisor reads 1,118 tokens instead of 9,451, and no lead reads more than 3,700.
+- The price is six more calls and two more sequential steps.
+
+### Step 2: budgets flow down
 
 ```python
 plan = {"research": 10, "engineering": 17, "operations": total - reserve - 27}
@@ -80,9 +109,9 @@ if lead.spent + cost > lead.budget:
         lead.budget += need
 ```
 
-The top splits 45 calls across teams and keeps 6 back. A lead that would exceed its allocation asks the top, which grants from the reserve or decides to cut scope.
+The top splits 45 calls across teams and keeps 6 back. A lead that would exceed its allocation asks the top. The top either grants from the reserve or decides to cut scope.
 
-### Step 3: problems up
+### Step 3: problems escalate up
 
 ```text
 Budgets flow down, problems escalate up
@@ -102,9 +131,14 @@ Budgets flow down, problems escalate up
   top: spent 36 of 45 calls; unused reserve 3
 ```
 
-The tester's flaky suite needed reruns; the reserve covered it. The deployer failed twice; the operations lead retried once (its authority), then escalated with one sentence. Holding a release is a decision for the top, which sees the whole project.
+Two things happened:
 
-### Step 4: without slack
+- The tester's flaky suite needed reruns, and the reserve covered it.
+- The deployer failed twice. The operations lead retried once (its authority), then escalated with one sentence.
+
+Holding a release is a decision for the top, which sees the whole project.
+
+### Step 4: the same run without slack
 
 ```text
 The same run without a reserve
@@ -120,7 +154,9 @@ The same run without a reserve
   top: spent 27 of 45 calls; unused reserve 0
 ```
 
-Same total budget, worse outcome: the tests never ran, while 12 operations calls sat unused because they were allocated up front. Allocating everything at the start is the classic mistake. Keep a reserve, or let leads return unused budget so the top can move it.
+Same total budget, worse outcome. The tests never ran, while 12 operations calls sat unused because they were allocated up front.
+
+Allocating everything at the start is the classic mistake. Keep a reserve, or let leads return unused budget so the top can move it.
 
 ### Run the tests
 
@@ -141,7 +177,13 @@ Most production systems stay at one or two levels. Each extra level adds latency
 
 ## Ship It
 
-`outputs/skill-agent-hierarchy-design.md` is a skill for deciding whether and how to add levels: grouping workers into teams, what leads summarise upward, budget allocation with a reserve, escalation rules per level, and measuring top-level context, calls and critical-path latency.
+`outputs/skill-agent-hierarchy-design.md` is a skill for deciding whether and how to add levels. It covers:
+
+- grouping workers into teams
+- what leads summarise upward
+- budget allocation with a reserve
+- escalation rules per level
+- measuring top-level context, calls and critical-path latency
 
 ## Exercises
 

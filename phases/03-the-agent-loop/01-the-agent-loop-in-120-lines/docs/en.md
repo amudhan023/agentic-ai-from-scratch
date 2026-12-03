@@ -16,45 +16,57 @@
 
 ## The Problem
 
-Ask a model "How tall is Mount Everest in feet?" and you get a confident sentence back. Maybe it's right, maybe the conversion is off by a few hundred feet. The model can't look anything up or check its own arithmetic. It can only produce text.
+Let's start with a small question: "How tall is Mount Everest in feet?"
 
-Tool calling (Phase 2) gave the model a way to *ask* for an action. But one tool call is not an agent. Real tasks take several steps: look something up, compute with the result, notice the answer looks wrong, try again. Something has to run the requested tool, hand the result back, and give the model another turn, and keep doing that until the job is done or the budget runs out.
+If you ask a plain language model, you get a confident sentence back. It might be right. It might also be off by a few hundred feet, because the model has to do the metre-to-feet conversion in its head. It cannot look anything up, and it cannot check its own arithmetic. All it can do is produce text.
 
-That something is the agent loop. It's about 40 lines of logic, and every agent product you've used (coding agents, research agents, browser agents) runs a version of it.
+In Phase 2 you fixed part of this. Tool calling lets the model *ask* for an action, for example "please run the calculator with this expression." But one tool call is still not an agent. Real tasks need several steps. Look something up. Compute with the result. Notice the answer looks strange. Try again.
+
+So something has to sit between the model and the tools. It runs the tool the model asked for, hands the result back, and gives the model another turn. It repeats this until the job is done or the budget runs out.
+
+That "something" is the agent loop. The core logic is about 40 lines, and every agent product you have used runs a version of it. Coding agents, research agents and browser agents all do.
 
 ## The Concept
 
+Here is the whole idea in one picture. Read it from the model at the top, down through your code, and back up again.
+
 ![The agent loop: the model thinks, a decision on whether it asked for tools, your code acts and observes, results are appended to a message buffer that only grows, and a step budget stops runaway loops](assets/agent-loop.svg)
 
-### Think → act → observe
+### Think, act, observe
 
-Each turn of the loop does three things:
+Every turn of the loop has three moves. Two of them are done by your code, not by the model, and that surprises many people the first time.
 
 | Move | Who does it | What happens |
 |------|-------------|--------------|
-| **Think** | the model | Reads the whole message history and either answers or requests tool calls |
-| **Act** | your code | Looks up each requested tool by name and runs it with the model's arguments |
-| **Observe** | your code | Appends each result to the history as a `tool` message, tied to its call id |
+| **Think** | the model | Reads the whole message history. Then it either answers, or asks for one or more tools. |
+| **Act** | your code | Finds each requested tool by name and runs it with the arguments the model gave. |
+| **Observe** | your code | Adds each result to the history as a `tool` message, linked to the request by its call id. |
 
-Then the loop goes back to **think**. The model now sees its own earlier reasoning plus real results, so the next decision is grounded in fact, not memory.
+After "observe", the loop goes back to "think". Now the model can see its own earlier reasoning *and* real results. Its next decision is based on facts, not on memory.
 
-This is the ReAct pattern (Yao et al., 2022): interleave reasoning with actions so each step can react to what the last one revealed.
+This pattern has a name: **ReAct** (Yao et al., 2022). The idea is to mix reasoning and actions, so each step can react to what the last step revealed.
 
 ### The five parts every loop needs
 
-1. **A message buffer that only grows.** System, user, assistant, tool, assistant, tool… The history *is* the agent's working memory.
-2. **A tool registry.** Name → function, plus a JSON schema per tool so the model knows what it can call.
-3. **A stop condition.** The common one is "the model replied without requesting any tools". That reply is the final answer.
-4. **A step budget.** Without `max_steps`, a confused model can loop forever and burn your token budget.
-5. **An observation formatter.** Tool output, *including errors*, must become a string. A crash ends the run; an error string gives the model a chance to fix its call.
+When you build one, you will find that every working loop has the same five parts. Here they are, with the reason each one exists:
+
+1. **A message buffer that only grows.** The order is system, user, assistant, tool, assistant, tool, and so on. This history *is* the agent's working memory. The model has no other memory between turns.
+2. **A tool registry.** This maps a name to a function. It also holds a JSON schema for each tool, so the model knows what it is allowed to call.
+3. **A stop condition.** The most common one is "the model answered without asking for any tool." That answer is the final answer.
+4. **A step budget.** Without a `max_steps` limit, a confused model can loop forever and burn through your tokens.
+5. **An observation formatter.** Tool output must become a string, and that includes errors. Read the next section to see why this matters so much.
 
 ### Why errors are observations
 
-Models make malformed calls all the time: a wrong tool name, broken JSON, an argument of the wrong type. If your loop raises, the run is over. If it returns `"error: arguments were not valid JSON"`, the model usually corrects itself on the next turn. Treat every failure as information.
+Models make bad calls all the time. They use a wrong tool name, send broken JSON, or pass an argument of the wrong type.
+
+Suppose your loop raises an exception when this happens. The run is over, and the user sees a stack trace. Now suppose your loop returns the string `"error: arguments were not valid JSON"` instead. In most cases the model reads it and fixes the call on the next turn.
+
+So the rule is simple: treat every failure as information for the model, not as a crash.
 
 ## Build It
 
-All the code is in `code/main.py`. Run it first:
+Everything lives in `code/main.py`. Run it first, then we will walk through how it works.
 
 ```bash
 cd code
@@ -74,9 +86,11 @@ user      How tall is Mount Everest in feet?
 stop: final_answer after 3 step(s)
 ```
 
+Look at the shape of that output. The agent did not guess. It looked up the height, then used a calculator for the conversion, then answered. That think, act, observe rhythm is exactly what we are about to build.
+
 ### Step 1: The tool registry
 
-The `@registry.tool` decorator reads a function's signature and docstring and builds the schema the model sees. Type hints become JSON Schema types.
+First, the model needs to know what tools exist. Writing a JSON schema by hand for each tool is boring and easy to get wrong. So the `@registry.tool` decorator reads the function's signature and docstring and builds the schema for us. Python type hints become JSON Schema types.
 
 ```python
 @registry.tool
@@ -84,13 +98,15 @@ def calculator(expression: str) -> float:
     """Evaluate an arithmetic expression like '2 * (3 + 4)'."""
 ```
 
-The calculator walks the Python AST and only allows numbers and arithmetic operators. Never `eval()` model output: tool arguments are untrusted input.
+One design choice is worth noticing. The calculator walks the Python AST and only allows numbers and arithmetic operators. It never calls `eval()`. The reason is that tool arguments come from the model, and the model can be tricked by text it reads. Always treat them as untrusted input.
 
 ### Step 2: Calling tools safely
 
-`ToolRegistry.call` handles all three failure modes (unknown tool, bad JSON, and an exception inside the tool) and returns each one as an `error: …` string.
+Next comes `ToolRegistry.call`. It handles three kinds of failure: an unknown tool name, arguments that are not valid JSON, and an exception raised inside the tool. All three come back as an `error: …` string. Nothing escapes as an exception. This is the "errors are observations" rule from above, written as code.
 
 ### Step 3: The loop itself
+
+Now the part you came for. This is the whole agent:
 
 ```python
 for step in range(1, max_steps + 1):
@@ -106,32 +122,38 @@ for step in range(1, max_steps + 1):
 return Result("", "max_steps", max_steps, messages)  # stop: budget spent
 ```
 
-That's the whole agent. Note the `tool_call_id`: when a model requests several tools in one turn, the id is how each result gets matched back to its request.
+Read it top to bottom as a story. Ask the model. Save its reply. If it asked for no tools, we are done. If it did, run each tool and save each result. Then go around again. If we run out of steps, stop anyway.
+
+Pay attention to `tool_call_id`. A model can request several tools in one turn. The id is how each result is matched back to the request that caused it.
 
 ### Step 4: The model is just a function
 
-`run_agent` doesn't care where replies come from. It takes any callable `llm(messages, schemas) -> message`. That gives you two models:
+Notice that `run_agent` never asks where the replies come from. It accepts any callable with the shape `llm(messages, schemas) -> message`. That gives us two kinds of model:
 
-- `scripted_llm(script)` replays fixed assistant messages. It's deterministic, free, and good for tests (see `code/test_main.py`).
-- `openai_compatible_llm(base_url, model)` sends a real `POST /chat/completions` with `urllib`. It works with Ollama, OpenAI, vLLM and LM Studio.
+- `scripted_llm(script)` replays a fixed list of assistant messages. It is deterministic and free, which makes it perfect for tests (see `code/test_main.py`).
+- `openai_compatible_llm(base_url, model)` sends a real `POST /chat/completions` request using `urllib`. It works with Ollama, OpenAI, vLLM and LM Studio.
 
-Run it against a local model:
+To try a real local model:
 
 ```bash
 ollama pull llama3.2
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 main.py
 ```
 
+The loop code did not change at all. That is the payoff of passing the model in as a parameter.
+
 ### Step 5: Watch a small model fail
 
-Small local models sometimes write the tool call *as plain text* instead of using the `tool_calls` field. When we ran this lesson against `llama3.2` (3B), the reply was:
+Be ready for this one, because it happens a lot. Small local models sometimes write the tool call *as plain text* instead of using the `tool_calls` field. When we ran this lesson against `llama3.2` (3B), the reply was:
 
 ```text
 think    {"name": "dictionary", "parameters": {"key": "Mount Everest height in feet", ...}}
 stop: final_answer after 1 step(s)
 ```
 
-The loop did exactly what it was told: no `tool_calls`, so it stopped. The model invented a `dictionary` tool and put the call in the text. This is one of the most common real-world failures, and Exercise 3 has you handle it.
+Two things went wrong. The model invented a tool called `dictionary`, and it wrote the call in the text. Our loop did exactly what we told it to do: there were no `tool_calls`, so it treated the reply as the final answer and stopped.
+
+This is one of the most common real-world agent failures. Exercise 3 asks you to handle it.
 
 ### Run the tests
 
@@ -139,41 +161,41 @@ The loop did exactly what it was told: no `tool_calls`, so it stopped. The model
 python3 -m unittest -v test_main
 ```
 
-Six tests cover the happy path, observations fed back in order, the step budget, every error path, schema generation, and calculator safety.
+Six tests cover the happy path, observations being fed back in order, the step budget, every error path, schema generation, and calculator safety.
 
 ## Use It
 
-Every framework you'll meet in Phase 9 wraps this same loop:
+Once you have written this loop yourself, the frameworks in Phase 9 stop looking like magic. Each one wraps the same loop in its own way:
 
 | Framework | Where the loop lives |
 |-----------|----------------------|
 | LangGraph | An `agent` node and a `tools` node with a conditional edge between them |
-| OpenAI Agents SDK | `Runner.run()` loops until there's a final output or `max_turns` |
+| OpenAI Agents SDK | `Runner.run()` loops until there is a final output or `max_turns` |
 | Claude Agent SDK | The query loop runs tools and feeds results back until the turn ends |
 | CrewAI / AutoGen | Each agent runs this loop; the framework passes messages between agents |
 
-Once you've written it yourself, a framework is a choice about checkpointing, tracing and ergonomics. It is no longer a mystery.
+Choosing a framework then becomes a practical question. Do you need checkpointing? Tracing? A nicer API? It is no longer a question about what happens inside.
 
 ## Ship It
 
-`outputs/skill-agent-loop.md` is a skill your coding agent can load. It explains the loop and generates a correct, tested implementation in any language, with the five parts and the error-as-observation rule built in.
+`outputs/skill-agent-loop.md` is a skill your coding agent can load. It explains the loop and helps generate a correct, tested implementation in any language. The five parts and the "errors are observations" rule are already built in.
 
 ## Exercises
 
-1. **Easy.** Add a `max_tool_calls_per_step` limit. What should the loop tell the model about the calls it skipped?
-2. **Medium.** Add a `finish(answer)` tool and stop when it's called, instead of stopping on "no tool calls". Which design ends a run early by mistake more often, and why?
-3. **Medium.** Detect a tool call written as JSON in `content` (Step 5). Feed back an observation like `"error: call tools with tool_calls, not text"` and give the model another turn. Test it with a scripted reply.
-4. **Hard.** Record wall-clock time and token usage per step in `Result`. Print a cost table at the end. Which step was most expensive in your Ollama run?
+1. **Easy.** Add a `max_tool_calls_per_step` limit. When the model asks for more calls than allowed, what should the loop tell it about the calls it skipped?
+2. **Medium.** Add a `finish(answer)` tool, and stop when the model calls it, instead of stopping when there are no tool calls. Which design ends a run too early by mistake more often? Explain why.
+3. **Medium.** Detect a tool call written as JSON inside `content` (see Step 5). Feed back an observation such as `"error: call tools with tool_calls, not text"` and give the model another turn. Test it with a scripted reply.
+4. **Hard.** Record wall-clock time and token usage for each step in `Result`, and print a cost table at the end. Which step was the most expensive in your Ollama run?
 
 ## Key Terms
 
 | Term | What people say | What it actually means |
 |------|-----------------|------------------------|
-| Agent | "Autonomous AI" | A loop: the model thinks, requests tools, sees results, and repeats until it stops |
-| ReAct | "Reason and act" | Interleaving reasoning with tool calls so each step reacts to real observations |
-| Observation | "Tool result" | The string form of a tool's output (or error), appended as a `tool` message |
-| Stop condition | "When it's done" | A reply with no tool calls, a `finish` tool, a step budget, or a guardrail |
-| Step budget | "Max iterations" | A hard cap on turns that turns infinite loops into a clean `max_steps` stop |
+| Agent | "Autonomous AI" | A loop. The model thinks, asks for tools, sees the results, and repeats until it stops. |
+| ReAct | "Reason and act" | Mixing reasoning with tool calls, so each step reacts to real observations. |
+| Observation | "Tool result" | The string form of a tool's output (or error), added to the history as a `tool` message. |
+| Stop condition | "When it's done" | A reply with no tool calls, a `finish` tool, a step budget, or a guardrail. |
+| Step budget | "Max iterations" | A hard limit on turns. It turns an infinite loop into a clean `max_steps` stop. |
 
 ## Further Reading
 

@@ -16,16 +16,18 @@
 
 ## The Problem
 
-You don't need to know all of Python to build agents, but you need four parts of it cold. Most agent bugs live in exactly these four places:
+You don't need to know all of Python to build agents. You need four parts of it, and you need them cold. Most agent bugs live in exactly these four places:
 
-- A message with `role: "robot"` slips through, and the API rejects the whole request three calls later.
-- Untrusted JSON from a model or a tool is used as if it were already the right shape.
-- Five tool calls run one after another, so a 1-second task takes 5 seconds. Or they all run at once, one hangs, and the whole agent hangs with it.
-- The user stares at a blank screen for 8 seconds, because you waited for the full reply instead of streaming it.
+1. **A bad message slips through.** One message with `role: "robot"` gets built, and the API rejects the whole request three calls later. The error points at the wrong place.
+2. **Untrusted JSON is treated as trusted.** A model or a tool returns JSON, and your code uses it as if it already had the right shape.
+3. **Calls run in the wrong way.** Five tool calls run one after another, so a 1-second task takes 5 seconds. Or they all run at once, one hangs, and the whole agent hangs with it.
+4. **The user waits for nothing.** They stare at a blank screen for 8 seconds, because you waited for the full reply instead of streaming it.
 
-Every framework in this course (and every SDK) is built from these four pieces. Learn them once here, and the rest of the curriculum is about agents, not language features.
+Every framework in this course, and every SDK, is built from these four pieces. Learn them once here. After that, the rest of the curriculum is about agents, not language features.
 
 ## The Concept
+
+The same four ideas exist in both languages. Only the spelling changes:
 
 | Need | Python | TypeScript |
 |------|--------|------------|
@@ -39,22 +41,28 @@ Every framework in this course (and every SDK) is built from these four pieces. 
 
 ### Validate at the boundary, trust inside
 
-JSON arrives from three places in an agent: your API responses, model outputs, and tool results. Parse and validate it **once**, the moment it enters, and turn it into typed objects. Code past that point can trust the types. Code before it can't trust anything.
+JSON enters an agent from three places: your API responses, model outputs, and tool results. Parse and validate it **once**, at the moment it enters. Turn it into typed objects there.
+
+After that point, your code can trust the types. Before it, nothing can be trusted. This is why the `robot` role from the problem list fails *at the door*, with a clear message, and not three calls later.
 
 ### Concurrency is about waiting, not computing
 
-A model call is ~99% waiting on the network. `async` lets one thread wait on many calls at once. Two guards make it safe:
+A model call is about 99% waiting on the network. `async` lets one thread wait on many calls at once. Two guards make that safe:
 
-- **A limit** (`Semaphore`). Providers rate-limit you, and local servers queue requests. Never fire unbounded calls.
-- **A timeout per call.** One hung call must become an error *result*, not a frozen agent.
+- **A limit** (`Semaphore`). Providers rate-limit you, and local servers queue requests. Never fire an unbounded number of calls.
+- **A timeout per call.** One hung call must become an error *result*. It must not freeze the agent.
 
-`asyncio.gather` returns results in the order you passed them in, not the order they finished. That matters when results map back to tool calls.
+One detail to remember: `asyncio.gather` returns results in the order you passed the calls in, not in the order they finished. That matters when each result has to map back to a tool call.
 
 ### Streaming is a generator
 
-A streaming API hands you pieces over time. A generator is exactly that shape: the caller pulls one piece, does something with it (prints it), and pulls the next. Lesson 06 builds a real SSE stream reader on top of this.
+A streaming API hands you pieces over time. A generator has exactly that shape. The caller pulls one piece, does something with it (prints it), and then pulls the next.
+
+Lesson 06 builds a real SSE stream reader on top of this idea.
 
 ## Build It
+
+Run both versions from the lesson's `code` folder:
 
 ```bash
 cd code
@@ -64,17 +72,24 @@ node main.ts        # same ideas in TypeScript, Node 23.6+ runs .ts directly
 
 ### Step 1: Typed messages
 
-`Message` is a frozen dataclass whose `role` is a `Literal`. `__post_init__` enforces two rules a type checker alone can't: the role must be valid at runtime, and `tool` messages must carry a `tool_call_id`.
+`Message` is a frozen dataclass, which means it can't change after you create it. Its `role` is a `Literal`.
+
+`__post_init__` enforces two rules that a type checker alone can't. Types vanish at runtime, so the role must be checked again when the object is built. And `tool` messages must carry a `tool_call_id`, because that is how a result is matched back to its call.
 
 ### Step 2: JSON in and out
 
-`to_wire` drops empty optional fields (providers reject `"tool_call_id": null` surprisingly often). `from_wire` parses untrusted JSON and rebuilds `Message` objects, so a bad role fails *here*, with a clear error:
+Two functions cross the boundary:
+
+- `to_wire` drops empty optional fields. Providers reject `"tool_call_id": null` more often than you would expect.
+- `from_wire` parses untrusted JSON and rebuilds `Message` objects. A bad role fails *here*, with a clear error:
 
 ```text
 rejected bad input: role must be one of ('system', 'user', 'assistant', 'tool'), got 'robot'
 ```
 
 ### Step 3: Concurrency with a limit and timeouts
+
+The demo makes four model calls that take about 1 second of waiting in total. Then it runs five more, with a limit of 3 in flight and a 1-second timeout, where one call hangs on purpose:
 
 ```text
 3. four model calls, ~1s of waiting in total
@@ -87,15 +102,22 @@ rejected bad input: role must be one of ('system', 'user', 'assistant', 'tool'),
     ERR hang forever         timed out after 1.0s
 ```
 
-Concurrent is as slow as the *slowest* call, not the sum of all of them. With the limit and timeout in place, a call that would hang for 5 seconds is cut at 1 second and reported. The other four still succeed.
+Two things to notice:
+
+1. Concurrent is as slow as the *slowest* call, not the sum of all of them. That is 0.30s instead of 1.06s.
+2. A call that would hang for 5 seconds is cut at 1 second and reported as an error. The other four still succeed.
 
 ### Step 4: Streaming with a generator
 
-`stream_tokens` yields one word at a time, and the demo prints each piece as it arrives with `flush=True`. In TypeScript, `async function*` plus `for await` does the same thing.
+`stream_tokens` yields one word at a time. The demo prints each piece the moment it arrives, using `flush=True`. Without it, Python buffers the output and you would see everything at once at the end, which defeats the point.
+
+In TypeScript, `async function*` plus `for await` does the same thing.
 
 ### Step 5: The TypeScript twin
 
-`main.ts` uses only *erasable* TypeScript (types and interfaces, no `enum`), so Node runs it without a compiler. Note the concurrency limit there: N workers pull jobs from a shared index. That's the standard pattern when there's no built-in semaphore.
+`main.ts` uses only *erasable* TypeScript: types and interfaces, no `enum`. That means Node can run it by stripping the types, with no compiler.
+
+Look at how the concurrency limit works there. N workers pull jobs from a shared index. This is the standard pattern when the language has no built-in semaphore.
 
 ### Run the tests
 
@@ -103,19 +125,30 @@ Concurrent is as slow as the *slowest* call, not the sum of all of them. With th
 python3 -m unittest -v test_main
 ```
 
-The suite checks the round trip, boundary validation, real speedup, the concurrency cap, timeouts turning into results, and generator laziness. If Node 23.6+ is installed, it also runs `main.ts` and checks its output.
+The suite checks:
+
+- the round trip through JSON
+- boundary validation
+- a real speedup from concurrency
+- the concurrency cap
+- timeouts turning into results
+- that generators are lazy
+
+If Node 23.6+ is installed, it also runs `main.ts` and checks its output.
 
 ## Use It
 
-- **Pydantic** (`BaseModel`) is what most Python agent SDKs use for messages and tool arguments: validation at the boundary, at scale.
-- **Zod** plays the same role in TypeScript (the OpenAI and Vercel AI SDKs use it for tool schemas).
+In real projects, you will meet these same patterns under other names:
+
+- **Pydantic** (`BaseModel`) is what most Python agent SDKs use for messages and tool arguments. It is boundary validation at scale.
+- **Zod** plays the same role in TypeScript. The OpenAI and Vercel AI SDKs use it for tool schemas.
 - **`asyncio.TaskGroup`** (Python 3.11+) is the structured-concurrency upgrade to `gather`. **anyio** and **trio** go further.
 - **`p-limit`** is the common npm package for a TypeScript concurrency cap.
-- Every major SDK exposes streaming as an iterator: `for chunk in stream:` in Python, `for await (const chunk of stream)` in TypeScript.
+- Every major SDK exposes streaming as an iterator: `for chunk in stream:` in Python, and `for await (const chunk of stream)` in TypeScript.
 
 ## Ship It
 
-`outputs/prompt-agent-code-review.md` is a review prompt that checks any agent codebase for the four failure points from this lesson: unvalidated JSON, unbounded concurrency, missing timeouts, and non-streamed output.
+`outputs/prompt-agent-code-review.md` is a review prompt. It checks any agent codebase for the four failure points from this lesson: unvalidated JSON, unbounded concurrency, missing timeouts, and non-streamed output.
 
 ## Exercises
 

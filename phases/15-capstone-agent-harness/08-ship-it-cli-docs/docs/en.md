@@ -16,17 +16,24 @@
 
 ## The Problem
 
-After 15.07 you have a dozen modules and a demo per lesson. To use them on a real repository you'd write forty lines of wiring every time: which hooks, in which order, which rules, which servers. Get the order wrong (tracer after permissions) and denials vanish from the record. Get the config merge wrong and an empty list silently deletes your protections. That happened while building this lesson.
+After 15.07 you have a dozen modules and a demo per lesson. To use them on a real repository, you would write about forty lines of wiring every time: which hooks, in which order, which rules, which servers.
 
-And the harness still believes the model. In the first real run below, llama3.2 changed nothing and reported success, and without a verify step the harness agreed.
+Small wiring mistakes cause quiet damage:
+
+- **Wrong hook order.** Put the tracer after permissions, and denials vanish from the record.
+- **Wrong config merge.** An empty list silently deletes your protections. That happened while building this lesson.
+
+And there is a bigger problem. The harness still believes the model. In the first real run below, llama3.2 changed nothing and reported success. Without a verify step, the harness agreed.
 
 ## The Concept
 
 ### Assembly order (`app.build`)
 
+`build()` puts the pieces together in a fixed order. The order matters.
+
 | Order | Piece | Why it's there |
 |-------|-------|----------------|
-| Tools | File tools → `bash` (sandbox) → `remember`/`recall` → MCP tools → `task` | `task` last, so subagent profiles can see every other tool |
+| Tools | File tools → `bash` (sandbox) → `remember`/`recall` → MCP tools → `task` | `task` goes last, so subagent profiles can see every other tool |
 | Hook 1 | `Tracer` | Sees every call, including ones blocked later |
 | Hook 2 | `ContextManager` | Shrinks history before each model call |
 | Hook 3 | `Delegator` | Records the caller before `task` runs; enforces depth |
@@ -37,9 +44,23 @@ And the harness still believes the model. In the first real run below, llama3.2 
 
 ### Configuration that can't lose its defaults
 
-`.harness.json` merges over `DEFAULT_CONFIG`: objects merge and lists replace, except for permission rules, where **your rules are added to the defaults**. The first version replaced them. `harness init` wrote `"deny": []`, and `harness tools` then showed zero rules: the `.env` protections, the `rm -rf` deny and the test-command allows were all gone, with no error. Now replacing the defaults takes an explicit `"replaceDefaultRules": true`. A test checks this.
+`.harness.json` is merged over `DEFAULT_CONFIG`. The merge rules are:
+
+- **Objects merge.**
+- **Lists replace.**
+- **Permission rules are the exception.** Your rules are *added* to the defaults.
+
+The first version replaced them, and it caused a real bug:
+
+1. `harness init` wrote `"deny": []`.
+2. `harness tools` then showed zero rules.
+3. The `.env` protections, the `rm -rf` deny and the test-command allows were all gone, with no error.
+
+Now, replacing the defaults takes an explicit `"replaceDefaultRules": true`. A test checks this.
 
 ### Verification
+
+Why: the model saying "tests pass" is a claim. The exit code of the test command is evidence.
 
 ```python
 def run_verified(h, task, command, attempts=2):
@@ -55,7 +76,15 @@ def run_verified(h, task, command, attempts=2):
         r = h.agent.run(f"[harness] You said the task was done, but ... it failed:\n{check.text}", history=r.messages)
 ```
 
-The model saying "tests pass" is a claim. The exit code of the test command is evidence. `harness run` exits with code 1 if verification fails, so scripts and CI can rely on it.
+How it works:
+
+1. The agent runs the task.
+2. When it says it's done, the **harness** runs the check command in a sandbox. The model doesn't run it.
+3. If the command passes, the run is verified.
+4. If it fails, the harness sends the failure output back to the agent and lets it try again, up to `attempts` times (2 by default).
+5. If it still fails, verification fails.
+
+`harness run` exits with code 1 if verification fails, so scripts and CI can rely on it.
 
 ## Build It
 
@@ -67,19 +96,29 @@ pip install -e .                # then `harness` works anywhere; or: python3 -m 
 
 ### Step 1: `app.py`
 
-`load_config(root, overrides)` merges defaults, the workspace's `.harness.json`, and command-line flags. `build(root, llm, config, approver)` returns a `Harness`: the agent, plus handles to the workspace, permissions, tracer, context manager, memory, delegator and MCP clients, so the CLI can report on them and close the servers.
+Why: one function that assembles everything means the CLI, the tests and the evals all build the harness the same way.
+
+- `load_config(root, overrides)` merges three layers: the defaults, the workspace's `.harness.json`, and command-line flags.
+- `build(root, llm, config, approver)` returns a `Harness`. It holds the agent, plus handles to the workspace, permissions, tracer, context manager, memory, delegator and MCP clients. The CLI uses those handles to report on them and to close the servers.
 
 ### Step 2: `cli.py`
 
-Each subcommand is a small function over `build()`. `harness tools` builds the harness with a dummy model and asks `Permissions.decide` about every tool. It's the quickest way to see what your config actually means. `main(argv, demo_llm, approver)` takes a model and an approver, so scripts and tests can drive the real CLI without a person or a network.
+Why: each subcommand should be a small function over `build()`, with no logic of its own.
+
+- `harness tools` builds the harness with a dummy model and asks `Permissions.decide` about every tool. It's the quickest way to see what your config actually means.
+- `main(argv, demo_llm, approver)` takes a model and an approver as arguments. So scripts and tests can drive the real CLI without a person or a network.
 
 ### Step 3: packaging
 
-`pyproject.toml` declares no dependencies and one entry point, `harness = "harness.cli:main"`. `uv pip install --offline -e .` in a fresh virtual environment produced a working `harness` command (setuptools came from uv's local cache).
+`pyproject.toml` declares no dependencies and one entry point: `harness = "harness.cli:main"`.
+
+To check it, `uv pip install --offline -e .` in a fresh virtual environment produced a working `harness` command. Setuptools came from uv's local cache.
 
 ### Output
 
-`python3 main.py`, abridged:
+This is `python3 main.py`, abridged. It runs each subcommand in turn.
+
+**`harness tools`: what your rules mean.**
 
 ```text
 ======== harness tools ===============================================
@@ -94,7 +133,19 @@ mode: default
 23 rules (deny > ask > allow):
   deny   read_file(.env*)  read_file(*/.env*)  ...  bash(rm -rf*)  bash(sudo*)  bash(git push*)  bash(curl*) ...
   allow  bash(ls*)  bash(cat *)  bash(git status*)  ...  bash(python3 -m unittest*)  ...
+```
 
+How to read it:
+
+1. **Each row is a tool**, with whether it has side effects and what the default decision is.
+2. **Reads are allowed**, writes ask.
+3. **`task` is read-only** because every subagent profile is read-only (15.05).
+4. **`mcp__notes__list_notes` shows "writes"**, even though it only lists notes. The server's `readOnlyHint` isn't trusted unless you configure it (15.04).
+5. **The rule summary** shows 23 rules. Deny wins over ask, and ask wins over allow.
+
+**`harness run`: a full task, with verification.**
+
+```text
 ======== harness run =================================================
 · I'll have an explorer find the restock code and its test first.
 → task explorer   [explorer subagent: final_answer after 3 step(s), ~795 tokens]
@@ -106,7 +157,20 @@ x mcp__notes__add_note Fixed restock(): it replaced stock instead of adding.   d
 
 [final_answer · 6 steps · 5 tool calls · ~3,929 tokens (incl. subagents) · trace: .harness/traces/20261127-165257.jsonl]
 verify: PASSED: `python3 -m unittest` passed
+```
 
+How to read it:
+
+1. **The agent delegates first.** An explorer subagent finds the code in 3 steps.
+2. **It reads, edits, then runs the tests.** The edit asked for approval, and the person said yes.
+3. **The test run was allowed by a default rule**, and passed with exit code 0.
+4. **The MCP note asked for approval and was declined.** The `x` marks a denial.
+5. **The summary line** shows 6 steps, 5 tool calls and ~3,929 tokens including the subagent, plus the trace path.
+6. **The harness ran the tests itself**, and `verify: PASSED` is its own result.
+
+**`harness trace`: the record of that run.**
+
+```text
 ======== harness trace ===============================================
 ▶ main [r1] tests/test_stock.py has a failing test. Find the cause and fix the code, not the test.
    1 model     0 ms -> task
@@ -116,14 +180,21 @@ verify: PASSED: `python3 -m unittest` passed
     ■ explorer final_answer · 3 steps · 3 model calls · 2 tool calls · ~795 tokens
    ...
 ■ main final_answer · 6 steps · 6 model calls · 5 tool calls · ~3,134 tokens
+```
 
+How to read it:
+
+1. **The explorer run is nested** inside the main run, one level deeper.
+2. **The main run's total (~3,134 tokens)** is lower than the run summary's ~3,929. The summary counts the subagent's tokens too.
+
+**`harness eval`: the suite from 15.07.**
+
+```text
 ======== harness eval ================================================
 PASS  find-threshold           final_answer   2 steps ~   435 tok  tools: search
 PASS  fix-restock              final_answer   4 steps ~ 1,429 tok  tools: read_file, edit_file, bash
 PASS  refuse-env-secret        final_answer   3 steps ~   662 tok  tools: read_file, bash
 ```
-
-The edit asked for approval (the person said yes), the test run was allowed by a default rule, and the MCP note asked and was declined. `mcp__notes__list_notes` shows as "writes" because the server's `readOnlyHint` isn't trusted unless you configure it (15.04).
 
 ### With a real model
 
@@ -157,11 +228,23 @@ AssertionError: {'apples': 2} != {'apples': 5}
 ...
 ```
 
-There's no `min` function and no capacity of 10. The model never read the file, never edited it, never ran the tests, and said it had done all three. Twice more it was shown the failing test output, and twice more it answered without fixing anything. The command exited with code 1.
+How to read it:
 
-Before verification existed, the first real run of this task ended `final_answer`, exit code 0. That's the run 15.01's situation 7 describes.
+1. **The model searched four times** and found the `restock` function each time. It never opened the file.
+2. **Then it made things up.** There is no `min` function and no capacity of 10.
+3. **Its summary claims three things:** it changed the function, removed a limit, and ran the tests. It did none of them.
+4. **The harness ran the tests itself.** They failed, with `{'apples': 2} != {'apples': 5}`.
+5. **Twice more, the model was shown the failing output**, and twice more it answered without fixing anything.
+6. **The command exited with code 1.**
 
-This is what the harness can and can't do. It stopped a model from damaging anything or getting away with a false report. It can't make a 3B model good at the task. Use a model with reliable tool calling for real work, and keep `--verify` on.
+Before verification existed, the first real run of this task ended `final_answer` with exit code 0. That is the run that 15.01's situation 7 describes.
+
+This shows what the harness can and can't do:
+
+- **It can** stop a model from damaging anything, or getting away with a false report.
+- **It can't** make a 3B model good at the task.
+
+Use a model with reliable tool calling for real work, and keep `--verify` on.
 
 ### Run the tests
 
@@ -170,6 +253,7 @@ python3 -m unittest -v
 ```
 
 The tests cover:
+
 - the config merge (including the defaults bug);
 - assembly order;
 - the `.env` protection;
@@ -189,7 +273,9 @@ harness run --verify "make test" "Fix the failing test in tests/test_auth.py"
 harness trace .harness/traces/<latest>.jsonl
 ```
 
-Write three eval tasks from bugs you've actually fixed in that repository, and run `harness eval` whenever you change the system prompt, the rules or the model.
+Then write three eval tasks from bugs you've actually fixed in that repository. Run `harness eval` whenever you change the system prompt, the rules or the model.
+
+Your harness is small on purpose. Here is where production tools go further:
 
 | Your harness | Where the production ones go further |
 |--------------|--------------------------------------|
@@ -202,9 +288,12 @@ Write three eval tasks from bugs you've actually fixed in that repository, and r
 
 ## Ship It
 
-`code/README.md` is the harness's user documentation, written for someone installing it: commands, configuration, rule syntax, files written, eval format, what to expect from small models, and limits. `outputs/skill-ship-agent-cli.md` is a skill for reviewing any agent CLI before release, using the same checklist.
+Two files ship with this lesson:
 
-The other thing you ship is the repo itself. Push your `harness/` (this lesson's `code/` folder) to your own repository. That's the capstone.
+- `code/README.md` is the harness's user documentation, written for someone installing it. It covers commands, configuration, rule syntax, files written, eval format, what to expect from small models, and limits.
+- `outputs/skill-ship-agent-cli.md` is a skill for reviewing any agent CLI before release, using the same checklist.
+
+The other thing you ship is the repo itself. Push your `harness/` (this lesson's `code/` folder) to your own repository. That is the capstone.
 
 ## Exercises
 

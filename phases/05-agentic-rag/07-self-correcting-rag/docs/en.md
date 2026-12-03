@@ -16,13 +16,13 @@
 
 ## The Problem
 
-Lesson 1 split failures into retrieval failures and reading failures. This lesson is about the second kind. The right chunks are in the prompt, and the answer still says:
+Lesson 1 split failures into retrieval failures and reading failures. This lesson is about the second kind. The right chunks are in the prompt, and the answer is still wrong. Three examples:
 
-- "Refunds take **3** business days", when the chunk says 5;
-- "It is free for loyalty members [shipping#3]", citing a chunk that was never retrieved;
-- "Loyalty members get it at a discount [shipping#2]", citing a real chunk that says nothing about loyalty members.
+1. "Refunds take **3** business days", when the chunk says 5.
+2. "It is free for loyalty members [shipping#3]", citing a chunk that was never retrieved.
+3. "Loyalty members get it at a discount [shipping#2]", citing a real chunk that says nothing about loyalty members.
 
-These are the errors users screenshot. They're also checkable. A changed number, an invented citation and an unsupported claim can be caught before the answer leaves your system, often without another model call.
+These are the errors users screenshot. They are also checkable. A changed number, an invented citation and an unsupported claim can all be caught before the answer leaves your system, often without another model call.
 
 ## The Concept
 
@@ -30,13 +30,13 @@ These are the errors users screenshot. They're also checkable. A changed number,
 
 | Step | Who | What |
 |------|-----|------|
-| Draft | Model | Answer from the retrieved chunks, citing an id after every sentence |
-| Check | Code | Each sentence against the chunk(s) it cites |
-| Revise | Model | Same prompt plus the list of failing sentences and why they failed |
+| Draft | Model | Answers from the retrieved chunks, citing an id after every sentence |
+| Check | Code | Tests each sentence against the chunk(s) it cites |
+| Revise | Model | Gets the same prompt plus the list of failing sentences and why they failed |
 | Stop | Code | All sentences pass, or the revision cap is reached |
-| Degrade | Code | Keep only verified sentences; tell the user something was left out |
+| Degrade | Code | Keeps only verified sentences; tells the user something was left out |
 
-This is the core idea of Self-RAG (Asai et al., 2023), where a model is trained to emit reflection tokens grading its own retrieval and generations. Here the grading is plain code, which makes it cheaper, deterministic and testable, and narrower.
+This is the core idea of Self-RAG (Asai et al., 2023). There, a model is trained to emit reflection tokens that grade its own retrieval and generations. Here the grading is plain code. That makes it cheaper, deterministic and testable. It also makes it narrower.
 
 ### The checks, in order
 
@@ -48,11 +48,13 @@ This is the core idea of Self-RAG (Asai et al., 2023), where a model is trained 
 | Under 60% of the sentence's content words are in the cited chunk | Claims the source doesn't make | Free |
 | (Optional) a model judges "does this chunk support this sentence?" | Paraphrases the word check misses | One call per sentence |
 
-Numbers get their own check because they matter most and paraphrase least. "Five" versus "5" is a problem to handle; "3" versus "5" is never a paraphrase.
+Numbers get their own check because they matter most and paraphrase least. "Five" versus "5" is a formatting problem to handle. "3" versus "5" is never a paraphrase.
 
 ### When to give up
 
-A model told "this sentence isn't supported" sometimes fixes it, sometimes rewords it into another unsupported sentence, and sometimes repeats it. Cap the revisions (two here). Then return what you *can* verify, and say plainly that you left something out. A shorter true answer beats a longer one with an invented discount in it.
+A model told "this sentence isn't supported" sometimes fixes it. Sometimes it rewords it into another unsupported sentence. Sometimes it repeats it.
+
+So cap the revisions (two here). Then return what you *can* verify, and say plainly that you left something out. A shorter true answer beats a longer one with an invented discount in it.
 
 ## Build It
 
@@ -82,19 +84,28 @@ Q: Is a dropped kettle covered?
   -> verified: No. Damage from dropping the appliance is not covered by the two-year warranty [warranty#1].
 ```
 
-The offline drafts in `DRAFTS` are hand-written to show three common mistakes and what revisions of them might look like; they are not recorded model output. The checks are real code, and they would judge a live model's drafts exactly the same way.
+The offline drafts in `DRAFTS` are hand-written. They show three common mistakes and what revisions of them might look like. They are not recorded model output. The checks are real code, and they would judge a live model's drafts exactly the same way.
 
-- **Refunds:** the number check caught "3", the revision fixed it.
-- **Express:** the invented citation was caught, the revision invented a different unsupported claim with a real citation, the word check caught that, and the third attempt repeated it. After two revisions, the user gets the one verified sentence and a note.
-- **Kettle:** verified on the first attempt. In the first version of this checker, the bare "No." failed as "no citation", which cost two pointless revisions and then deleted the actual answer to the question. Sentences with no content words make no claim, so they are now skipped. A checker is code with bugs like any other, and a strict checker that rejects good answers is as costly as a loose one.
+What happened in each case:
+
+- **Refunds.** The number check caught "3". The revision fixed it.
+- **Express.** This one went wrong three times:
+  1. The invented citation was caught.
+  2. The revision invented a different unsupported claim, this time with a real citation. The word check caught it.
+  3. The third attempt repeated the same claim.
+
+  After two revisions, the user gets the one verified sentence and a note.
+- **Kettle.** Verified on the first attempt. This case has a history. In the first version of this checker, the bare "No." failed as "no citation". That cost two pointless revisions and then deleted the actual answer to the question. Sentences with no content words make no claim, so they are now skipped. A checker is code with bugs like any other. A strict checker that rejects good answers is as costly as a loose one.
 
 ### Step 1: `check()`
 
-Splits the answer into sentences and runs the checks in order, stopping at the first failure for each sentence, so every problem message names one specific reason. The citation pattern is stripped before counting numbers and words, so `refunds#2` doesn't count as the number 2.
+It splits the answer into sentences and runs the checks in order. It stops at the first failure for each sentence, so every problem message names one specific reason.
+
+The citation pattern is stripped before counting numbers and words, so `refunds#2` doesn't count as the number 2.
 
 ### Step 2: `answer_with_checks()`
 
-Drafts, checks, and passes the list of problems back as `feedback` on the next attempt. `max_revisions=2` means at most three drafts. If none passes, `strip_unsupported()` keeps the sentences that pass on their own.
+It drafts, checks, and passes the list of problems back as `feedback` on the next attempt. `max_revisions=2` means at most three drafts. If none passes, `strip_unsupported()` keeps the sentences that pass on their own.
 
 ### Step 3: Run it with a real model
 
@@ -104,7 +115,11 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-`live()` sends the context with ids, the instruction to cite every sentence, and on revisions the exact problems. Watch three things: whether it follows the citation format at all (if not, everything fails as "no citation"; that's a prompt problem, not a grounding one); whether revisions fix problems or reword them; and false positives, sentences that are true and supported but use different words from the chunk.
+`live()` sends the context with ids and the instruction to cite every sentence. On revisions, it also sends the exact problems. Watch for three things:
+
+1. **Does it follow the citation format at all?** If not, everything fails as "no citation". That is a prompt problem, not a grounding problem.
+2. **Do revisions fix problems, or just reword them?**
+3. **False positives.** These are sentences that are true and supported but use different words from the chunk.
 
 ### Run the tests
 
@@ -112,20 +127,36 @@ python3 main.py --live
 python3 -m unittest -v test_main
 ```
 
-Nine tests: a supported sentence, a changed number, a non-retrieved citation, uncited claims versus bare "Yes.", unsupported words, citation ids not counted as numbers, stripping, the outcome of each case, and feedback reaching the generator.
+There are nine tests:
+
+- a supported sentence
+- a changed number
+- a non-retrieved citation
+- uncited claims versus a bare "Yes."
+- unsupported words
+- citation ids not counted as numbers
+- stripping
+- the outcome of each case
+- feedback reaching the generator
 
 ## Use It
 
 | Tool | Answer checking |
 |------|-----------------|
 | Self-RAG | A model trained to critique its own retrieval and output with reflection tokens |
-| RAGAS, TruLens | Faithfulness / groundedness metrics, usually with a model as judge |
+| RAGAS, TruLens | Faithfulness and groundedness metrics, usually with a model as judge |
 | LangGraph | Self-RAG and adaptive-RAG tutorials with grading nodes and retry edges |
 | Anthropic Citations, OpenAI file search annotations | The model returns which passages support which parts of the answer, so checking is easier |
 
 ## Ship It
 
-`outputs/skill-grounded-answers.md` is a skill that adds a verification loop to a RAG answer step: citation format, the four code checks, feedback-driven revision with a cap, partial answers with a note, and a test set that includes true answers the checker must not reject.
+`outputs/skill-grounded-answers.md` is a skill that adds a verification loop to a RAG answer step. It covers:
+
+- the citation format
+- the four code checks
+- feedback-driven revision with a cap
+- partial answers with a note
+- a test set that includes true answers the checker must not reject
 
 ## Exercises
 

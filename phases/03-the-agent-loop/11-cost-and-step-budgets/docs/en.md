@@ -16,26 +16,32 @@
 
 ## The Problem
 
-Lesson 3 capped *steps*. Steps are a proxy. What you actually pay for is tokens, and tokens per step aren't constant: each model call re-sends the system prompt, the task, every earlier reply and every tool result. A tool that returns a 4,000-character report makes **every later step** 1,000 tokens more expensive.
+Lesson 3 capped *steps*. But steps are only a stand-in. What you actually pay for is tokens, and the number of tokens per step is not constant.
 
-So a ten-step run doesn't cost ten times a one-step run. With a growing history, it costs closer to fifty times. And a step cap of 10 says nothing about whether those 10 steps cost a fraction of a cent or several dollars.
+Each model call re-sends the system prompt, the task, every earlier reply and every tool result. So if a tool returns a 4,000-character report, **every later step** becomes about 1,000 tokens more expensive.
+
+That means a ten-step run does not cost ten times a one-step run. With a growing history, it costs closer to fifty times. And a step cap of 10 tells you nothing about whether those 10 steps cost a fraction of a cent or several dollars.
 
 ## The Concept
 
 ### Why the total grows quadratically
 
-If each step adds about *k* tokens to the history, step *n* sends about *n·k* input tokens, and a run of *N* steps sends *k·(1 + 2 + … + N) ≈ k·N²/2* in total.
+Say each step adds about *k* tokens to the history. Then step *n* sends about *n·k* input tokens. A run of *N* steps sends *k·(1 + 2 + … + N) ≈ k·N²/2* in total.
 
-| Steps | Input tokens per step (k = 500) | Cumulative input |
-|-------|--------------------------------|------------------|
+Here is a small example, with k = 500:
+
+| Steps | Input tokens per step | Cumulative input |
+|-------|-----------------------|------------------|
 | 1 | 500 | 500 |
 | 5 | 2,500 | 7,500 |
 | 10 | 5,000 | 27,500 |
 | 20 | 10,000 | 105,000 |
 
-Doubling the steps roughly quadruples the input tokens. That's why long agent runs get expensive suddenly, and why one verbose tool can dominate a bill.
+Doubling the steps roughly quadruples the input tokens. That is why long agent runs get expensive all of a sudden, and why one verbose tool can dominate a bill.
 
 ### A budget is several limits
+
+One number is not enough. Each limit guards against a different problem:
 
 | Limit | Protects against |
 |-------|------------------|
@@ -45,15 +51,19 @@ Doubling the steps roughly quadruples the input tokens. That's why long agent ru
 | `max_usd` | The actual bill (tokens × price) |
 | `max_seconds` | Slow tools, slow models, users waiting |
 
-Whichever limit is hit first stops the run, and the stop reason names it: `budget:input_tokens`.
+Whichever limit is hit first stops the run. The stop reason names it, for example `budget:input_tokens`, so you know which one to look at.
 
 ### Three levers
 
-1. **Warn early.** At 80% of any limit, tell the model: "finish with what you have; at most one more tool call." A model that knows it's nearly out of budget can wrap up instead of being cut off.
+You have three ways to keep the bill down:
+
+1. **Warn early.** At 80% of any limit, tell the model: "finish with what you have; at most one more tool call." A model that knows it is nearly out of budget can wrap up, instead of being cut off in the middle of its work.
 2. **Trim observations.** Keep the head and the tail of long tool output, and say how much was cut.
-3. **Cache the prefix.** Providers discount repeated prompt prefixes (prompt caching). It doesn't shrink the tokens, but it cuts their price. Phase 13 covers it.
+3. **Cache the prefix.** Providers discount repeated prompt prefixes (prompt caching). It does not shrink the tokens, but it cuts their price. Phase 13 covers it.
 
 ## Build It
+
+Run the demo:
 
 ```bash
 cd code
@@ -78,23 +88,38 @@ observations trimmed to 600 chars: final_answer, 3 steps
   total input 1019, output 106, $0.00039 at example-small rates
 ```
 
-The report is fetched once, at step 1. Its cost shows up in **every** step after it.
+The report is fetched once, at step 1. Yet its cost shows up in **every** step after it. Trimming it cuts the total input from 2,270 to 1,019 tokens.
 
 ### Step 1: Prices are configuration
 
-`PRICES_PER_MILLION` holds `(input, output)` USD per million tokens. The `example-*` rates are placeholders for the arithmetic, **not any provider's real prices**. Copy current prices from your provider's pricing page. A local model costs $0 per token, and you pay in hardware and time instead.
+`PRICES_PER_MILLION` holds `(input, output)` USD per million tokens. The `example-*` rates are placeholders for the arithmetic. They are **not any provider's real prices**. Copy current prices from your provider's pricing page.
+
+A local model costs $0 per token. You pay in hardware and time instead.
 
 ### Step 2: `Budget`
 
-`charge(usage)` adds one step's `prompt_tokens` and `completion_tokens` (the fields every OpenAI-compatible API returns), computes its cost, and appends a row to the cost table. `exceeded()` returns the first limit at or over 100%. `warning()` returns a notice for the limit closest to running out, once it's past `warn_at`.
+`Budget` has three jobs:
+
+- `charge(usage)` adds one step's `prompt_tokens` and `completion_tokens` (the fields every OpenAI-compatible API returns), computes the cost, and appends a row to the cost table.
+- `exceeded()` returns the first limit that is at or over 100%.
+- `warning()` returns a notice for the limit closest to running out, once it is past `warn_at`.
 
 ### Step 3: The metered loop
 
-Before each model call: stop if any limit is exceeded; otherwise, if a warning is due and hasn't been sent, append it as a user message. After each call: charge the usage. Tool results pass through `trim_observation(text, max_chars)`, which keeps three quarters of the budget from the head and a quarter from the tail, with a `[... N characters trimmed ...]` marker in between. The report puts its key fact at the top, so trimming keeps it. Exercise 3 asks what happens when it doesn't.
+Before each model call, the loop does two checks:
+
+1. If any limit is exceeded, stop.
+2. Otherwise, if a warning is due and has not been sent yet, append it as a user message.
+
+After each call, it charges the usage.
+
+Tool results pass through `trim_observation(text, max_chars)`. It keeps three quarters of the budget from the head and one quarter from the tail, with a `[... N characters trimmed ...]` marker in between.
+
+This works here because the report puts its key fact at the top, so trimming keeps it. Exercise 2 asks what happens when it does not.
 
 ### Step 4: Measure real token counts
 
-Estimates are only estimates. `--measure` replays the scripted transcript against a real endpoint and reads the real `usage.prompt_tokens` at each step:
+Estimates are only estimates. The `--measure` option replays the scripted transcript against a real endpoint and reads the real `usage.prompt_tokens` at each step:
 
 ```bash
 python3 main.py --measure       # llama3.2 via Ollama
@@ -114,7 +139,9 @@ trimmed to 600 chars: real prompt tokens per step from llama3.2 (estimate in bra
   total: 931 (1019)
 ```
 
-Trimming cut the real total by **66%** (2,737 → 931). The ÷4 estimate was off by 17–30%, in both directions: it undercounted the full report (numbers and short lines tokenise densely) and overcounted the trimmed version. Use estimates for rough planning; use `usage` for budgets.
+Trimming cut the real total by **66%** (2,737 → 931).
+
+Look at the brackets too. The ÷4 estimate was off by 17–30%, in both directions. It undercounted the full report, because numbers and short lines tokenise densely. And it overcounted the trimmed version. So use estimates for rough planning, and use `usage` for real budgets.
 
 ### Step 5: A surprise in the real numbers
 
@@ -126,7 +153,7 @@ Running the agent live (`--live`) gave this:
      2     142      45         364
 ```
 
-Step 2 reported **fewer** input tokens than step 1, even though its history was longer. The cause is in the model's chat template (`ollama show llama3.2 --template`):
+Step 2 reported **fewer** input tokens than step 1, even though its history was longer. That should be impossible. The cause is in the model's chat template (`ollama show llama3.2 --template`):
 
 ```text
 {{- if and $.Tools $last }}
@@ -134,11 +161,16 @@ Given the following functions, please respond with a JSON for a function call ..
 {{ range $.Tools }}{{- . }}{{ end }}
 ```
 
-`llama3.2`'s template inserts the tool definitions only into the **last user message**. Once the last message is a tool result, the tools disappear from the prompt, along with their tokens. The same template likely explains a pattern from earlier lessons: in Lessons 5 and 12, `llama3.2` almost never made a second tool call. After its first call, it was no longer shown any tools.
+`llama3.2`'s template inserts the tool definitions only into the **last user message**. Once the last message is a tool result, the tools disappear from the prompt, and their tokens disappear with them.
 
-Two lessons from one odd number. Token counts depend on the chat template, not just on your messages, so measure them rather than assume. And a template can silently change what the model sees mid-run.
+This likely explains a pattern from earlier lessons. In Lessons 5 and 12, `llama3.2` almost never made a second tool call. After its first call, it was no longer shown any tools.
 
-(The live run also shows a familiar failure: step 1 called `calculator` with the expression `total_revenue + (Q2_revenue ...)`, variable names it never looked up. After the error, it asked the user for the numbers.)
+Two lessons come out of one odd number:
+
+1. Token counts depend on the chat template, not just on your messages. Measure them instead of assuming.
+2. A template can silently change what the model sees in the middle of a run.
+
+The live run also shows a familiar failure. Step 1 called `calculator` with the expression `total_revenue + (Q2_revenue ...)`, using variable names it never looked up. After the error, it asked the user for the numbers.
 
 ### Run the tests
 
@@ -146,7 +178,15 @@ Two lessons from one odd number. Token counts depend on the chat template, not j
 python3 -m unittest -v test_main
 ```
 
-Eleven tests: cost arithmetic, history growth across steps, trimming (savings and keeping the key fact), each budget limit (tokens, dollars, seconds with a fake clock), the single 80% warning, missing `usage`, and calculator safety.
+There are eleven tests. They cover:
+
+- cost arithmetic
+- history growth across steps
+- trimming (savings, and keeping the key fact)
+- each budget limit (tokens, dollars, and seconds with a fake clock)
+- the single 80% warning
+- missing `usage`
+- calculator safety
 
 ## Use It
 
@@ -160,7 +200,7 @@ Eleven tests: cost arithmetic, history growth across steps, trimming (savings an
 
 ## Ship It
 
-`outputs/skill-agent-budget.md` is a skill that adds a multi-limit budget to an agent loop: it meters `usage` per step, prints a cost table, sends an early warning, trims long observations, and adds tests with a fake clock.
+`outputs/skill-agent-budget.md` is a skill that adds a multi-limit budget to an agent loop. It meters `usage` per step, prints a cost table, sends an early warning, trims long observations, and adds tests with a fake clock.
 
 ## Exercises
 

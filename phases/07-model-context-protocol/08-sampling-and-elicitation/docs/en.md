@@ -16,9 +16,15 @@
 
 ## The Problem
 
-A model calls `book_room(room="Atlas", date="2026-12-03")`. The server needs the number of attendees, which the model didn't send and shouldn't guess. Returning an error makes the model invent a number on its next turn. What the server really wants is to ask the person.
+A model calls `book_room(room="Atlas", date="2026-12-03")`. The server needs the number of attendees. The model didn't send it and shouldn't guess it.
 
-Older revisions handled this by letting the server send its own request back to the client mid-call (`elicitation/create`, `sampling/createMessage`) and wait for the answer. That needs a live, two-way connection pinned to one server instance, holding state while a human reads a form. On a stateless HTTP deployment (Lesson 6), the instance that receives the answer may not be the one that asked.
+If the server returns an error, the model will invent a number on its next turn. What the server really wants is to ask the person.
+
+Older revisions did this by letting the server send its own request back to the client in the middle of a call (`elicitation/create`, `sampling/createMessage`) and wait. That has a cost:
+
+- It needs a live, two-way connection pinned to one server instance.
+- That instance must hold state while a human reads a form.
+- On a stateless HTTP deployment (Lesson 6), the instance that receives the answer may not be the one that asked.
 
 ## The Concept
 
@@ -40,20 +46,53 @@ Older revisions handled this by letting the server send its own request back to 
    │ ◄──────────────── resultType: "complete" ─────  │
 ```
 
-**Rules.** Only `tools/call`, `prompts/get` and `resources/read` may return `input_required`. The result has `inputRequests`, `requestState` or both. The retry is a new request with a new id. The client echoes `requestState` without reading or changing it. The server never sends an input request type the client didn't declare in `clientCapabilities` (instead it fails with -32021, naming the capability it needed). If an answer is missing or invalid, the server asks again rather than erroring.
+### The rules of MRTR
 
-**Elicitation** asks the user.
+1. Only `tools/call`, `prompts/get` and `resources/read` may return `input_required`.
+2. The result has `inputRequests`, `requestState` or both.
+3. The retry is a new request with a new id.
+4. The client echoes `requestState` without reading or changing it.
+5. The server never sends an input request type the client didn't declare in `clientCapabilities`. Instead it fails with -32021, naming the capability it needed.
+6. If an answer is missing or invalid, the server asks again rather than erroring.
+
+### Elicitation: asking the user
 
 | Mode | For | Shape | Never |
 |------|-----|-------|-------|
 | `form` | Missing details: counts, choices, dates | `requestedSchema`: a flat object of strings, numbers, booleans, enums | Passwords, tokens, keys, card numbers |
 | `url` | Sign-ins, payments, anything sensitive | A URL the client shows in full and opens only with consent | Credentials in the URL itself |
 
-The user's answer is `accept` (with `content` for forms), `decline` (said no) or `cancel` (dismissed it). The client declares which modes it supports: `{"elicitation": {"form": {}, "url": {}}}`.
+The user's answer is one of three:
 
-**Sampling** asks the client's model for a completion (`sampling/createMessage`), so a server can use an LLM without its own API key. It's **deprecated in 2026-07-28** along with Roots and Logging: it still works during the deprecation window, but new servers shouldn't use it. The recommended migration is for the server to call a model provider directly. Two practical problems explain the move: a server borrowing the user's model spends the user's quota on prompts the user didn't write, and every such request needs a human review step in the client to be safe.
+- `accept`, with `content` for forms
+- `decline`, meaning the user said no
+- `cancel`, meaning the user dismissed it
 
-**requestState** lets the server be stateless: it puts what it needs to resume (which step, a nonce) into an opaque string and gets it back on the retry. The spec says to treat it as attacker-controlled. If it affects what the server does, the server must protect its integrity (an HMAC or authenticated encryption) and should bind it to the authenticated user, the original request (method plus a digest of the arguments) and a short expiry. A signature doesn't stop the same valid state being submitted twice; operations that must happen at most once need a server-side check.
+The client declares which modes it supports: `{"elicitation": {"form": {}, "url": {}}}`.
+
+### Sampling: borrowing the client's model
+
+Sampling (`sampling/createMessage`) asks the client's model for a completion. A server can then use an LLM without its own API key.
+
+It is **deprecated in 2026-07-28**, along with Roots and Logging. It still works during the deprecation window, but new servers shouldn't use it. The recommended migration is for the server to call a model provider directly.
+
+Two practical problems explain the move:
+
+- A server borrowing the user's model spends the user's quota on prompts the user didn't write.
+- Every such request needs a human review step in the client to be safe.
+
+### requestState: how the server stays stateless
+
+The server puts what it needs to resume (which step, a nonce) into an opaque string. It gets the string back on the retry.
+
+The spec says to treat it as attacker-controlled. If it affects what the server does, the server must:
+
+1. Protect its integrity (an HMAC or authenticated encryption).
+2. Bind it to the authenticated user.
+3. Bind it to the original request (method plus a digest of the arguments).
+4. Give it a short expiry.
+
+A signature does not stop the same valid state being submitted twice. Operations that must happen at most once need a server-side check.
 
 ## Build It
 
@@ -62,7 +101,7 @@ cd code
 python3 main.py
 ```
 
-The room-booking server and the client run in-process. The "user" filling in forms and the client's "model" answering sampling requests are scripted.
+The room-booking server and the client run in-process. The "user" who fills in forms and the client's "model" that answers sampling requests are both scripted.
 
 ### Step 1: ask for details
 
@@ -112,7 +151,10 @@ if "requestState" in result:
   -> error -32021: Missing required client capability {'requiredCapabilities': {'elicitation': {'form': {}}}}
 ```
 
-A decline is a normal outcome, so it's a tool result the model reads ("not booked"), not a protocol error. The client also caps the number of rounds, so a server that keeps asking can't loop forever.
+Notes:
+
+- A decline is a normal outcome. So it is a tool result the model reads ("not booked"), not a protocol error.
+- The client caps the number of rounds. A server that keeps asking can't loop forever.
 
 ### Step 3: sampling, and what replaces it
 
@@ -124,7 +166,9 @@ A decline is a normal outcome, so it's a tool result the model reads ("not booke
   without sampling -> isError: Summary unavailable: this client doesn't offer sampling. (The migration path: the server calls its own model provider.)
 ```
 
-Under MRTR a sampling request travels the same way as a form. The client shows the user what the server wants to send to the model before running it. A server that needs summaries reliably should own its model call; sampling only works with clients that still offer it.
+Under MRTR a sampling request travels the same way as a form. The client shows the user what the server wants to send to the model before running it.
+
+A server that needs summaries reliably should own its model call. Sampling only works with clients that still offer it.
 
 ### Step 4: URL mode for sign-ins
 
@@ -141,7 +185,9 @@ Under MRTR a sampling request travels the same way as a form. The client shows t
   -> isError: Calendar not connected: the user declined.
 ```
 
-The password goes to the calendar provider's page, never through the MCP client or the model's context. Accepting only means "I opened it"; the retry tells the server to check whether sign-in actually happened, and if not, it asks again.
+The password goes to the calendar provider's page. It never passes through the MCP client or the model's context.
+
+Accepting only means "I opened it". The retry tells the server to check whether sign-in actually happened. If it didn't, the server asks again.
 
 ### Step 5: requestState under attack
 
@@ -162,7 +208,9 @@ if state["req"] != request_digest:
   presented after its 5-minute expiry            -> -32602 Invalid requestState: expired
 ```
 
-The second row is the one a signature can't catch: the state is genuine. The nonce inside it, checked against a set of used nonces, makes the booking happen once. (Here the set lives in memory; a multi-instance deployment needs it in shared storage, or an idempotency key in the booking system itself, Phase 2 · Lesson 7.)
+The second row is the one a signature can't catch, because the state is genuine. The nonce inside it, checked against a set of used nonces, makes the booking happen once.
+
+Here the set lives in memory. A multi-instance deployment needs it in shared storage, or an idempotency key in the booking system itself (Phase 2 · Lesson 7).
 
 ### Step 6: client-side policy
 
@@ -172,7 +220,7 @@ The second row is the one a signature can't catch: the state is genuine. The non
   -> {'action': 'decline'}
 ```
 
-The server is the one asking, and servers can be malicious (Lesson 11). The client enforces its own rules no matter what the server's message says.
+The server is the one asking, and servers can be malicious (Lesson 11). So the client enforces its own rules, whatever the server's message says.
 
 ### Run the tests
 
@@ -192,7 +240,14 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-mrtr-elicitation.md` is a skill for adding user input to MCP tools with MRTR: when to elicit versus fail, form versus URL mode, `requestState` design (signed, bound, expiring, single-use where needed), capability checks, client fulfilment rules, and migrating off sampling.
+`outputs/skill-mrtr-elicitation.md` is a skill for adding user input to MCP tools with MRTR. It covers:
+
+- when to elicit and when to fail
+- form versus URL mode
+- `requestState` design: signed, bound, expiring, single-use where needed
+- capability checks
+- client fulfilment rules
+- migrating off sampling
 
 ## Exercises
 

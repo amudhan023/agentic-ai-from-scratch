@@ -16,15 +16,21 @@
 
 ## The Problem
 
-An agent run takes seconds to minutes. Phase 0 · Lesson 6 streamed the tokens of one reply, which helps for the final answer. But most of an agent's time isn't spent writing the final answer. It's spent deciding on tool calls, waiting for tools, and reading results. A token stream shows nothing during any of that.
+An agent run takes seconds to minutes. In Phase 0 · Lesson 6 you streamed the tokens of one reply. That helps for the final answer. But an agent spends most of its time somewhere else: deciding on tool calls, waiting for tools, and reading results. A token stream shows nothing during any of that.
 
-Users staring at a spinner for 12 seconds assume it's broken. Developers debugging a run want to see *where* it is. And a UI needs to show "Looking up K2's height…" and then the result, as each happens.
+This causes three real problems:
 
-The fix is to stream *events*, not just tokens: the loop announces every move as it makes it, and consumers decide how to show them.
+- A user staring at a spinner for 12 seconds assumes the app is broken.
+- A developer debugging a run cannot see *where* it is.
+- A UI cannot show "Looking up K2's height…" followed by the result, because it never hears about either.
+
+The fix is to stream *events*, not just tokens. The loop announces every move as it makes it. Then each consumer decides how to show those moves.
 
 ## The Concept
 
 ### The event vocabulary
+
+First, agree on what the loop can say. Here is the full list:
 
 | Event | When | Data |
 |-------|------|------|
@@ -37,9 +43,11 @@ The fix is to stream *events*, not just tokens: the loop announces every move as
 | `final` | The model answered | answer, steps |
 | `error` | Stream failed, or budget spent | message |
 
-Every event carries `t`, seconds since the run started, so any consumer can compute timings.
+Every event also carries `t`, the seconds since the run started. So any consumer can work out timings without keeping its own clock.
 
 ### One producer, many consumers
+
+The loop makes the events. It does not know who reads them. That is the whole design, and it is why one stream can serve four very different readers:
 
 | Consumer | What it does with the events |
 |----------|------------------------------|
@@ -48,9 +56,9 @@ Every event carries `t`, seconds since the run started, so any consumer can comp
 | Metrics | Time to first event, first tool call, first text, final |
 | Logs | Appends each event as one JSON line |
 
-The loop doesn't know or care which one is reading.
-
 ## Build It
+
+Run the demo first:
 
 ```bash
 cd code
@@ -79,23 +87,34 @@ timings: {'first_event': 0.0, 'first_tool_call': 0.438, 'first_text': 0.045, 'fi
 events: 39
 ```
 
-The scripted model sleeps 40 ms per fragment, so you can watch it stream.
+The scripted model sleeps 40 ms per fragment. That delay is on purpose, so you can watch the stream arrive.
 
 ### Step 1: `run_stream` is Lesson 1's loop as a generator
 
-Where Lesson 1 appended to `messages` silently, `run_stream` also `yield`s an event. Text deltas are yielded the moment they arrive. Tool calls are yielded once they're complete, because a half-received call can't be run.
+Compare it with Lesson 1. There, the loop quietly appended to `messages`. Here, `run_stream` also `yield`s an event at every move.
+
+Two timing rules matter:
+
+- Text deltas are yielded the moment they arrive.
+- Tool calls are yielded only once they are complete. A half-received call cannot be run, so there is no point in announcing it early.
 
 ### Step 2: Merging tool-call fragments
 
-Streaming APIs send a tool call in pieces: the first fragment carries `index`, `id` and `name`; later ones carry more `arguments` text. `merge_tool_deltas` collects them by `index`, so two parallel calls interleaved in the stream end up as two complete calls. The demo splits every call's arguments into three fragments to exercise this.
+Streaming APIs send a tool call in pieces. The first fragment carries `index`, `id` and `name`. Later fragments carry more of the `arguments` text.
 
-Not every server fragments. Against Ollama, `llama3.2`'s tool call arrived as **one chunk** with the complete arguments, after the model had finished writing it. Hosted APIs like OpenAI and Anthropic stream the arguments in pieces. The merge code handles both.
+`merge_tool_deltas` collects the pieces by `index`. This is what lets two parallel calls arrive interleaved and still end up as two complete calls. The demo splits every call's arguments into three fragments, to exercise exactly this.
+
+Not every server fragments, though. Against Ollama, `llama3.2`'s tool call arrived as **one chunk** with the complete arguments, after the model had finished writing it. Hosted APIs like OpenAI and Anthropic stream the arguments in pieces. The merge code handles both cases.
 
 ### Step 3: Consumers
 
+Now the three readers of the stream:
+
 - `render_terminal(events)` prints the view above.
-- `to_sse(event)` produces `event: <type>\ndata: <json>\n\n`. A browser `EventSource` dispatches it by type, so `source.addEventListener("tool_call", ...)` just works. Newlines inside data are JSON-escaped, so one event is always exactly one `data:` line.
+- `to_sse(event)` produces `event: <type>\ndata: <json>\n\n`. A browser `EventSource` dispatches it by type, so `source.addEventListener("tool_call", ...)` just works. Newlines inside the data are JSON-escaped, so one event is always exactly one `data:` line.
 - `timings(events)` records when each event type first appeared.
+
+To see the raw SSE output:
 
 ```bash
 python3 main.py --sse | head -6
@@ -111,11 +130,15 @@ data: {"type":"step_start","step":1,"data":{},"t":0.0}
 
 ### Step 4: Cancellation and failure
 
-When the consumer stops reading (a Stop button, a closed browser tab), it calls `gen.close()`. Python raises `GeneratorExit` at the paused `yield`, and the loop simply ends: no further model calls are made. `test_consumer_can_cancel` checks that a run cancelled after the first tool result made exactly one model call.
+What happens when the user clicks Stop, or closes the browser tab? The consumer stops reading and calls `gen.close()`.
 
-If the model's stream dies mid-reply, the exception is caught and the run ends with an `error` event. A UI can show "connection lost" instead of hanging.
+Python then raises `GeneratorExit` at the paused `yield`, and the loop simply ends. No further model calls are made. That matters, because every extra call costs money. `test_consumer_can_cancel` checks that a run cancelled after the first tool result made exactly one model call.
+
+Failure works in a similar way. If the model's stream dies in the middle of a reply, the exception is caught and the run ends with an `error` event. A UI can then show "connection lost" instead of hanging forever.
 
 ### Step 5: Against a real model
+
+Now see what streaming does for a real user:
 
 ```bash
 python3 main.py --live
@@ -136,9 +159,11 @@ timings: {'first_event': 0.0, 'first_tool_call': 2.012, 'first_text': 2.617, 'fi
 events: 119
 ```
 
-Without streaming, the user sees nothing for **11.9 seconds**. With it, they see the tool call at 2.0 s and the answer starting at 2.6 s. Step 1 produced no text at all, only the tool call, so a token-only stream would have been silent for the first two seconds even with streaming on.
+Without streaming, the user sees nothing for **11.9 seconds**. With it, they see the tool call at 2.0 s and the answer starting at 2.6 s.
 
-The run also repeats a failure from Lesson 10: the model looked up "K2 height in feet", got no entry, and answered from memory (778 ft, versus 781 ft from the real heights). Streaming makes that visible as it happens: the `no entry` result is on screen 10 seconds before the confident answer.
+Step 1 produced no text at all, only the tool call. So a token-only stream would have been silent for the first two seconds, even with streaming turned on. Only an event stream fills that gap.
+
+Look at the answer too. The run repeats a failure from Lesson 10. The model looked up "K2 height in feet", got no entry, and answered from memory. It said 778 ft, while the real heights give 781 ft. Streaming makes this visible as it happens: the `no entry` result is on screen about 10 seconds before the confident answer.
 
 ### Run the tests
 
@@ -146,9 +171,11 @@ The run also repeats a failure from Lesson 10: the model looked up "K2 height in
 python3 -m unittest -v test_main
 ```
 
-Ten tests: event order, text deltas rebuilding the answer, fragment merging across interleaved calls, real tool results, cancellation, stream failures as events, the max-steps event, timestamps from an injected clock, SSE framing, and the terminal renderer.
+There are ten tests. They cover event order, text deltas rebuilding the answer, fragment merging across interleaved calls, real tool results, cancellation, stream failures as events, the max-steps event, timestamps from an injected clock, SSE framing, and the terminal renderer.
 
 ## Use It
+
+Every major framework has the same idea under its own names:
 
 | Framework | Agent event stream |
 |-----------|--------------------|
@@ -157,11 +184,11 @@ Ten tests: event order, text deltas rebuilding the answer, fragment merging acro
 | Claude Agent SDK | `query()` yields typed messages: assistant text, tool use, tool result, final result |
 | Vercel AI SDK | `streamText` with tool calls; the UI protocol streams text and tool parts to React |
 
-Same idea everywhere: a typed event stream, with text deltas as just one event type among several.
+Text deltas are just one event type among several. Once you see that, every framework's streaming API looks familiar.
 
 ## Ship It
 
-`outputs/skill-agent-event-stream.md` is a skill that adds an event stream to an existing agent loop: it defines the event types, converts the loop into a generator, merges tool-call fragments, and adds SSE output and cancellation tests.
+`outputs/skill-agent-event-stream.md` is a skill that adds an event stream to an existing agent loop. It defines the event types, converts the loop into a generator, merges tool-call fragments, and adds SSE output and cancellation tests.
 
 ## Exercises
 

@@ -16,15 +16,17 @@
 
 ## The Problem
 
-Ask a model "Open a support ticket titled 'Broken teapot' and tell me its id." Without tools, llama3.2 replied:
+Ask a model: "Open a support ticket titled 'Broken teapot' and tell me its id." Without tools, llama3.2 replied:
 
 ```text
 The support ticket ID is #TS-001.
 ```
 
-No ticket exists. Nothing happened. The model produced the most likely text for that request, and that text claims an action took place. The same goes for a SHA-256 hash it can't compute (it printed a plausible-looking wrong one) and an order it can't see.
+No ticket exists. Nothing happened. The model wrote the most likely text for that request, and that text claims an action took place.
 
-These aren't failures of intelligence. A model's only input is the prompt, and its only output is text. Anything that needs the outside world needs a tool.
+The same thing happens with other limits. Ask for a SHA-256 hash and it prints a plausible-looking, wrong one. Ask about an order and it invents a status.
+
+These are not failures of intelligence. A model's only input is the prompt, and its only output is text. Anything that needs the outside world needs a tool.
 
 ## The Concept
 
@@ -47,7 +49,7 @@ These aren't failures of intelligence. A model's only input is the prompt, and i
 | 2 | You → model | The question, the model's call, and the tool's result |
 | 2 | Model → you | The final answer, built from the result |
 
-That's tool calling. Phase 3 put this in a loop; this lesson does exactly one round trip, so every step is visible.
+That is tool calling. Phase 3 puts this in a loop. This lesson does exactly one round trip, so you can see every step.
 
 ## Build It
 
@@ -59,15 +61,22 @@ python3 main.py --live    # llama3.2
 
 ### Step 1: The tools
 
-Five small functions, one or two per limit. `create_ticket` appends to a list, so you can count real side effects.
+There are five small functions, one or two per limit. `create_ticket` appends to a list, so you can count real side effects.
 
 ### Step 2: `answer_with_one_tool`
 
-Send the question with `SCHEMAS`. If the reply has `tool_calls`, run each with `run_tool` (which accepts arguments as a dict or a JSON string and turns failures into strings), append the assistant's call and the tool results, and ask again.
+1. Send the question with `SCHEMAS`.
+2. If the reply has `tool_calls`, run each one with `run_tool`. It accepts arguments as a dict or a JSON string, and turns failures into strings.
+3. Append the assistant's call and the tool results.
+4. Ask again.
 
 ### Step 3: Three conditions, measured
 
-For each question: no tools at all; one round trip where the final request sends no tools; and one round trip where the final request still includes the tool definitions.
+Each question runs three ways:
+
+1. No tools at all.
+2. One round trip, where the final request sends no tools.
+3. One round trip, where the final request still includes the tool definitions.
 
 ```text
 [action] Open a support ticket titled 'Broken teapot' and tell me its id.   tool used: ['create_ticket']
@@ -78,13 +87,15 @@ For each question: no tools at all; one round trip where the final request sends
 no tools 0/6 | one tool, final turn without tools 3/6 | one tool, tools kept on final turn 5/6 | tickets actually created: 2
 ```
 
-1. **Without tools: 0/6.** Two failures were confident inventions (a SHA-256 hash and a ticket id), one explained how you *would* compute the days instead of answering, and three said it couldn't know.
+What the numbers say:
+
+1. **Without tools: 0/6.** Two failures were confident inventions (a SHA-256 hash and a ticket id). One explained how you *would* compute the days instead of answering. Three said the model couldn't know.
 2. **The model always picked the right tool.** Every question triggered the correct call with correct arguments. Choosing tools was the easy part.
 3. **With tools, the final turn decided the result: 3/6 versus 5/6.**
 
 ### Step 4: The model disowned its own tool results
 
-With the plain final turn, two answers were remarkable. The model called the tool, received the right result, then wrote:
+With the plain final turn, two answers were remarkable. The model called the tool and received the right result. Then it wrote:
 
 ```text
 I'm a large language model, I don't have real-time access to the current date and time. My previous response was an error on my part.
@@ -94,15 +105,21 @@ I'm a large language model, I don't have real-time access to the current date an
 I don't have real-time access to order tracking information. The status I provided earlier was fictional.
 ```
 
-It treated the tool's output as something *it* had made up. Lesson 1.4 explains why. llama3.2's chat template only adds the system line *"When you receive a tool call response, use the output to format an answer to the orginal user question"* when tools are present in the request. Our first version sent the final request without tools, so the model saw its own JSON tool call and an `ipython` result with no explanation of what they were.
+It treated the tool's output as something *it* had made up. Phase 1 · Lesson 4 explains why:
 
-Sending the tool definitions on the final turn too (`tools_on_final=True`) fixed both, and the SHA-256 answer as well: 5/6. The remaining failure is a format slip, the right date written as `11/23/2026` instead of `YYYY-MM-DD`.
+- llama3.2's chat template only adds the system line *"When you receive a tool call response, use the output to format an answer to the orginal user question"* when tools are present in the request.
+- Our first version sent the final request without tools.
+- So the model saw its own JSON tool call and an `ipython` result, with no explanation of what they were.
 
-The general lesson: what the model sees on every turn depends on the template *and* on what you send. Keep the request shape consistent across turns.
+Sending the tool definitions on the final turn too (`tools_on_final=True`) fixed both answers. It also fixed the SHA-256 answer, giving 5/6. The one remaining failure is a format slip: the right date, written as `11/23/2026` instead of `YYYY-MM-DD`.
+
+The lesson: what the model sees on every turn depends on the template *and* on what you send. Keep the request shape consistent across turns.
 
 ### Step 5: Tools really act
 
-`tickets actually created: 2`. Measuring the action question in two conditions created two real tickets. Testing tools that change the world has real effects, which is why Lesson 7 covers idempotency, and Lesson 11 covers testing with fakes.
+The run reports `tickets actually created: 2`. Measuring the action question in two conditions created two real tickets.
+
+Testing tools that change the world has real effects. That is why Lesson 7 covers idempotency, and Lesson 11 covers testing with fakes.
 
 ### Run the tests
 
@@ -110,7 +127,15 @@ The general lesson: what the model sees on every turn depends on the template *a
 python3 -m unittest -v test_main
 ```
 
-Eight tests: exact tool results, dict and JSON arguments, errors as strings, schemas matching tools, every question passing with one tool and failing without, the `tools_on_final` flag, and actions really happening twice when run twice.
+There are eight tests:
+
+- exact tool results
+- dict and JSON arguments
+- errors as strings
+- schemas matching tools
+- every question passing with one tool and failing without
+- the `tools_on_final` flag
+- actions really happening twice when run twice
 
 ## Use It
 
@@ -121,11 +146,15 @@ Eight tests: exact tool results, dict and JSON arguments, errors as strings, sch
 | Google Gemini | Function calling; grounding with Google Search |
 | MCP (Model Context Protocol) | A standard way to expose tools from separate servers (Phase 7) |
 
-Hosted "built-in" tools are the same idea run by the provider: the model asks, something outside the model does the work.
+Hosted "built-in" tools are the same idea, run by the provider. The model asks, and something outside the model does the work.
 
 ## Ship It
 
-`outputs/skill-tool-gap-finder.md` is a skill that reviews an assistant's questions or transcripts, finds the answers that needed computation, fresh data, private data or an action, and proposes the minimal tool for each, with a check that the model's final answer uses the tool's result.
+`outputs/skill-tool-gap-finder.md` is a skill that reviews an assistant's questions or transcripts. It:
+
+1. Finds the answers that needed computation, fresh data, private data or an action.
+2. Proposes the minimal tool for each.
+3. Adds a check that the model's final answer uses the tool's result.
 
 ## Exercises
 

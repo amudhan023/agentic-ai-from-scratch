@@ -16,13 +16,17 @@
 
 ## The Problem
 
-Lesson 2's server hard-coded two tools inside an `if` chain. A real server has a dozen tools, each with a schema someone has to keep in sync with the code, each needing its arguments checked, each able to fail in a different way. Write that by hand for every tool and three things go wrong:
+Lesson 2's server hard-coded two tools inside an `if` chain. A real server has a dozen tools. Each has a schema someone must keep in sync with the code. Each needs its arguments checked. Each can fail in a different way.
+
+Write that by hand for every tool and three things go wrong:
 
 - **Schema drift.** The function gains a parameter, the hand-written schema doesn't, and the model never learns about it.
 - **Unvalidated input.** The model sends `"tags": "it"` instead of `["it"]`, and your code iterates over the characters of a string.
-- **Wrong error channel.** A tool fails and the server returns a JSON-RPC error, so the client treats it as a broken connection and the model never sees "no note with that id; search_notes lists ids". Or worse: the server returns the full traceback to the model, file paths and all.
+- **Wrong error channel.** A tool fails and the server returns a JSON-RPC error. The client treats that as a broken connection, and the model never sees "no note with that id; search_notes lists ids". Or worse: the server returns the full traceback to the model, file paths and all.
 
 ## The Concept
+
+### Where each failure goes
 
 ```
  tools/call {name, arguments}
@@ -37,9 +41,14 @@ Lesson 2's server hard-coded two tools inside an `if` chain. A real server has a
                                                    (+ structuredContent if outputSchema)
 ```
 
-The rule behind the split: **a JSON-RPC error means the request couldn't be processed; a result with `isError: true` means the tool ran (or tried to) and the model should hear about it.** Invalid arguments count as the second kind, because the model can correct them on its next turn (Phase 2 · Lesson 5).
+The rule behind the split:
 
-**Tool definition fields.**
+- A JSON-RPC error means the request couldn't be processed.
+- A result with `isError: true` means the tool ran (or tried to), and the model should hear about it.
+
+Invalid arguments count as the second kind, because the model can correct them on its next turn (Phase 2 · Lesson 5).
+
+### Tool definition fields
 
 | Field | Required | Purpose |
 |-------|----------|---------|
@@ -50,9 +59,17 @@ The rule behind the split: **a JSON-RPC error means the request couldn't be proc
 | `outputSchema` | no | If present, results must include `structuredContent` matching it |
 | `annotations` | no | Hints: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` |
 
-Annotations are **hints from the server, not guarantees**. A host may use them to decide which calls need approval, but a host can't trust them from a server it doesn't trust: a malicious server can mark `delete_everything` as read-only (Lesson 11).
+Annotations are **hints from the server, not guarantees**. A host may use them to decide which calls need approval. But a host can't trust them from a server it doesn't trust: a malicious server can mark `delete_everything` as read-only (Lesson 11).
 
-**Listing.** `tools/list` returns tools in a deterministic order (same order every time, so clients can cache and prompts stay stable), with `ttlMs` and `cacheScope` saying how long clients may cache it. Long lists are paginated: the result has `nextCursor`, and the client passes it back as `cursor`. Cursors are opaque to clients.
+### Listing
+
+`tools/list` returns tools in a deterministic order. The order is the same every time, so clients can cache and prompts stay stable. The result has `ttlMs` and `cacheScope`, which say how long clients may cache it.
+
+Long lists are paginated:
+
+1. The result has `nextCursor`.
+2. The client passes it back as `cursor`.
+3. Cursors are opaque to clients.
 
 ## Build It
 
@@ -61,7 +78,8 @@ cd code
 python3 main.py
 ```
 
-`python3 main.py --serve` runs the notes server on stdio; `python3 main.py` spawns it and runs a scripted session.
+- `python3 main.py --serve` runs the notes server on stdio.
+- `python3 main.py` spawns it and runs a scripted session.
 
 ### Step 1: schema from type hints
 
@@ -74,7 +92,9 @@ def input_schema(fn):
             required.append(name)
 ```
 
-`schema_for` maps `str`, `int`, `float`, `bool`, `list[X]` and `Literal[...]` to JSON Schema, and raises at registration for anything else, so an unsupported type fails when the server starts rather than when the model calls it. Extra constraints (`minLength`, `maximum`) come from the decorator:
+`schema_for` maps `str`, `int`, `float`, `bool`, `list[X]` and `Literal[...]` to JSON Schema. It raises at registration for anything else. An unsupported type therefore fails when the server starts, not when the model calls it.
+
+Extra constraints (`minLength`, `maximum`) come from the decorator:
 
 ```python
 @server.tool("Add a note. Returns its id.", title="Add note",
@@ -87,7 +107,7 @@ Schema generated from the type hints of add_note:
   {"type": "object", "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 80}, "body": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}, "default": []}}, "additionalProperties": false, "required": ["title", "body"]}
 ```
 
-The schema and the function can't drift: one is generated from the other. Official SDKs do the same with type hints (Python) or schema libraries such as Zod (TypeScript).
+The schema and the function can't drift, because one is generated from the other. Official SDKs do the same with type hints (Python) or schema libraries such as Zod (TypeScript).
 
 ### Step 2: dispatch and the result envelope
 
@@ -113,7 +133,7 @@ tools/list -> 5 tools (sorted by name)
   stats         required=[] annotations={'readOnlyHint': True}
 ```
 
-`instructions` is optional text a host can add to the model's context: how the server's tools fit together.
+`instructions` is optional text a host can add to the model's context. It says how the server's tools fit together.
 
 ### Step 3: validate before the handler runs
 
@@ -132,7 +152,9 @@ if problems:
     -> isError: Invalid arguments: arguments.tags: expected array, got str
 ```
 
-Every problem is listed at once with its path, so the model can fix them all in one retry. The validator covers the subset the generator produces; a production server uses a full JSON Schema validator.
+Every problem is listed at once, each with its path. The model can fix them all in one retry.
+
+The validator covers only the subset of JSON Schema the generator produces. A production server uses a full JSON Schema validator.
 
 ### Step 4: three kinds of failure
 
@@ -147,7 +169,12 @@ Every problem is listed at once with its path, so the model can fix them all in 
     -> protocol error -32602: Unknown tool: drop_all_notes
 ```
 
-`ToolError` is for failures the model should read and act on, so its message says what to do next. Any other exception is a bug: the model gets a generic message and the traceback goes to stderr, where the operator can see it and the model can't:
+| Failure | Used for | What the model sees |
+|---------|----------|---------------------|
+| `ToolError` | Failures the model should read and act on | The message, which says what to do next |
+| Any other exception | A bug | A generic message only |
+
+For a bug, the traceback goes to stderr. The operator can see it and the model can't:
 
 ```text
 Server stderr (tracebacks stay here, not in results):
@@ -171,7 +198,10 @@ def stats() -> dict:
     -> {"notes": 3, "tags": {"finance": 1, "it": 2, "setup": 1}} [+structuredContent]
 ```
 
-The result carries the dict as `structuredContent` for code (a UI, another tool, a test) and the same data serialised as a text block for models and older clients.
+The result carries the data twice:
+
+- as `structuredContent`, for code (a UI, another tool, a test)
+- as a text block, for models and older clients
 
 ### Step 6: protocol requests and pagination
 
@@ -182,7 +212,10 @@ Protocol-level requests
   prompts/list  -> -32601 Method not found
 ```
 
-This server implements only the current revision, so the legacy `initialize` handshake is an unknown method; that's exactly the signal a dual-version client uses to tell a modern server from an old one (Lesson 5). Prompts aren't implemented yet (Lesson 4), and the server didn't advertise them in `capabilities`.
+Two things to notice:
+
+- This server implements only the current revision. So the legacy `initialize` handshake is an unknown method. That is exactly the signal a dual-version client uses to tell a modern server from an old one (Lesson 5).
+- Prompts aren't implemented yet (Lesson 4), and the server didn't advertise them in `capabilities`.
 
 ```text
 Pagination with page_size=2 (in-process)
@@ -195,7 +228,7 @@ Pagination with page_size=2 (in-process)
 python3 -m unittest -v
 ```
 
-The tests call `handle` directly for most checks (fast, no subprocess) and run one session over real stdio.
+Most tests call `handle` directly. That is fast and needs no subprocess. One test runs a session over real stdio.
 
 ## Use It
 
@@ -205,11 +238,21 @@ The tests call `handle` directly for most checks (fast, no subprocess) and run o
 | TypeScript SDK | `server.registerTool(name, {inputSchema: zodShape}, handler)` |
 | Both | `isError` results for tool failures, stdio transport class, pagination helpers |
 
-Once you've built this, an SDK is a better-tested version of the same thing. Reach for one in production; keep this mental model for debugging.
+Once you've built this, an SDK is a better-tested version of the same thing. Reach for one in production. Keep this mental model for debugging.
 
 ## Ship It
 
-`outputs/skill-mcp-server-scaffold.md` is a skill for building an MCP server: tool registration with generated schemas, validation, the three-way error split, annotations, structured output, deterministic paginated listing, and stdio hygiene, with a checklist to review an existing server against.
+`outputs/skill-mcp-server-scaffold.md` is a skill for building an MCP server. It covers:
+
+- tool registration with generated schemas
+- validation
+- the three-way error split
+- annotations
+- structured output
+- deterministic paginated listing
+- stdio hygiene
+
+It also includes a checklist to review an existing server against.
 
 ## Exercises
 

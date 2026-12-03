@@ -16,11 +16,16 @@
 
 ## The Problem
 
-A ReAct agent (Phase 3 · Lesson 2) calls the model before every action. For a six-step release that is seven model calls, each re-reading the growing history, and nobody can see the whole plan until it's done. If step 4 publishes something that shouldn't have been published, you find out after the fact.
+A ReAct agent (Phase 3 · Lesson 2) calls the model before every action. For a six-step release, that is seven model calls. Each call re-reads a growing history. And nobody can see the whole plan until it's over. If step 4 publishes something that should not have been published, you learn it after the fact.
 
-Many tasks are predictable enough to plan up front. A release is a release: test, bump, changelog, build, publish, announce. If the model writes that sequence once, code can check it before anything irreversible happens, a person can approve it, and the execution needs no more model calls.
+Many tasks are predictable enough to plan up front. A release is a release: test, bump, changelog, build, publish, announce. So:
 
-The risk is a plan that's wrong in a way you only discover while running it. That is why the plan has to be checked before it runs, not just parsed.
+1. The model writes that sequence once.
+2. Code checks it before anything irreversible happens.
+3. A person can approve it.
+4. Execution needs no more model calls.
+
+The risk is a plan that is wrong in a way you only find while running it. That is why the plan must be checked before it runs, not just parsed.
 
 ## The Concept
 
@@ -45,7 +50,14 @@ Every tool declares what it needs and what it gives:
 | `publish` | built, changelog | published |
 | `notify` | published | announced |
 
-The dry run walks the plan with a set of facts, checking each step's needs against what earlier steps gave. It finds unknown tools, steps in the wrong order, plans that never reach the goal, and plans that are too long, with no side effects. This is the same idea as classical AI planning (STRIPS preconditions and effects), used here as a checker rather than a planner.
+The dry run walks the plan while tracking a set of facts. For each step, it checks the step's needs against what earlier steps gave. It runs no tool, so it has no side effects. It finds:
+
+- unknown tools
+- steps in the wrong order
+- plans that never reach the goal
+- plans that are too long
+
+This is the idea from classical AI planning (STRIPS preconditions and effects). Here it is used as a checker, not as a planner.
 
 ### When each wins
 
@@ -75,23 +87,35 @@ react (offline policy): ok=True  model calls=7  version=1.5.0
   ran:  ['run_tests', 'bump_version', 'write_changelog', 'build', 'publish', 'notify']
 ```
 
-The offline planner returns two hand-written plans: a first plan that publishes before writing the changelog, and the repaired plan after the feedback. The ReAct side is a policy that picks the next tool whose preconditions hold.
+The offline planner returns two hand-written plans. The first publishes before writing the changelog. The second is the repaired plan, returned after the feedback. The ReAct side is a policy that picks the next tool whose preconditions hold.
 
-- The dry run caught the ordering mistake **before anything ran**. Executed as written, the first plan would have stopped at `publish` after building a release with no changelog.
-- With one repair, plan-and-execute used **2 model calls**. ReAct used **7**: one per step, plus one to decide it was done. Both shipped 1.5.0.
-- ReAct didn't need a repair, because it looked at the state before each step. That's its real advantage, and on a task with surprises, it matters (Lesson 8).
+What the output shows:
+
+- **The dry run caught the ordering mistake before anything ran.** Executed as written, the first plan would have stopped at `publish`, after building a release with no changelog.
+- **Plan-and-execute used 2 model calls** (the plan, plus one repair). ReAct used 7: one per step, plus one to decide it was done. Both shipped 1.5.0.
+- **ReAct needed no repair**, because it looked at the state before each step. That is its real advantage. On a task with surprises, it matters (Lesson 8).
 
 ### Step 1: The world
 
-`World` holds the version, a set of facts, and a log. `execute()` refuses a tool whose preconditions aren't met, which is what a real release pipeline does too (you can't publish without an artifact).
+`World` holds the version, a set of facts, and a log. `execute()` refuses a tool whose preconditions aren't met. A real release pipeline does the same: you can't publish without an artifact.
 
 ### Step 2: `parse_plan()` and `dry_run()`
 
-`parse_plan()` finds the first JSON list in the reply and accepts steps written as `{"tool": ...}` or plain strings. `dry_run()` returns a list of human-readable problems. They're written for the planner to read on the repair attempt, so each one names the step and what is missing.
+- `parse_plan()` finds the first JSON list in the reply. It accepts steps written as `{"tool": ...}` or as plain strings.
+- `dry_run()` returns a list of human-readable problems. The planner reads them on the repair attempt, so each one names the step and says what is missing.
 
 ### Step 3: `plan_and_execute()`
 
-Plan, validate, repair at most once, then run. If a step fails at run time anyway (the world differed from the model of it), it stops and reports; Lesson 8 adds replanning there. This is also the natural place for human approval (Phase 2 · Lesson 8): show the validated plan, run it on "yes".
+The flow:
+
+1. Plan.
+2. Validate.
+3. Repair at most once.
+4. Run.
+
+If a step fails at run time anyway (the world differed from the model of it), the executor stops and reports. Lesson 8 adds replanning at that point.
+
+This is also the natural place for human approval (Phase 2 · Lesson 8): show the validated plan, and run it on "yes".
 
 ### Step 4: A real planner
 
@@ -101,7 +125,13 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The model gets the task and each tool's needs and gives. Does its first plan pass the dry run? If not, which mistake: order, a missing step, an invented tool? Does the repair fix exactly what the feedback named? (The ReAct line still uses the offline policy; it's there for the call count.)
+The model gets the task, and each tool's needs and gives. Check three things:
+
+1. Does its first plan pass the dry run?
+2. If not, which mistake is it: wrong order, a missing step, or an invented tool?
+3. Does the repair fix exactly what the feedback named?
+
+The ReAct line still uses the offline policy. It is there for the call count.
 
 ### Run the tests
 
@@ -109,7 +139,15 @@ The model gets the task and each tool's needs and gives. Does its first plan pas
 python3 -m unittest -v test_main
 ```
 
-Seven tests: preconditions enforced, version bump, lenient plan parsing, every kind of dry-run problem, repair-then-run, giving up after the repair budget, and ReAct's call count.
+There are seven tests:
+
+- preconditions being enforced
+- the version bump
+- lenient plan parsing
+- every kind of dry-run problem
+- repair, then run
+- giving up after the repair budget
+- ReAct's call count
 
 ## Use It
 
@@ -122,13 +160,20 @@ Seven tests: preconditions enforced, version bump, lenient plan parsing, every k
 
 ## Ship It
 
-`outputs/skill-plan-and-execute.md` is a skill that converts a multi-step agent task to plan-and-execute: tool preconditions and effects, a JSON plan format, a dry-run validator, one repair with feedback, optional human approval, and the call-count comparison with ReAct.
+`outputs/skill-plan-and-execute.md` is a skill that converts a multi-step agent task to plan-and-execute. It covers:
+
+- tool preconditions and effects
+- a JSON plan format
+- a dry-run validator
+- one repair with feedback
+- optional human approval
+- the call-count comparison with ReAct
 
 ## Exercises
 
 1. **Easy.** Give the planner a plan with a duplicate step (`run_tests` twice). Should the dry run reject it? Add a rule if you think so.
 2. **Medium.** Add arguments to the plan (`{"tool": "notify", "channel": "#releases"}`) and validate them against a schema per tool (Phase 1 · Lesson 7).
-3. **Medium.** Make `run_tests` fail on the first execution. What does plan-and-execute do? What does ReAct do? Count calls for each.
+3. **Medium.** Make `run_tests` fail on the first execution. What does plan-and-execute do? What does ReAct do? Count the calls for each.
 4. **Hard.** Implement ReWOO-style placeholders: a plan step can use the output of an earlier step (`{"tool": "notify", "message": "#E3"}` meaning the result of step 3). Validate that every placeholder refers to an earlier step.
 
 ## Key Terms

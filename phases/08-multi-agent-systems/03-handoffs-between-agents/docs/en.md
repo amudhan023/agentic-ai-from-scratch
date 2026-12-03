@@ -16,9 +16,23 @@
 
 ## The Problem
 
-Lesson 2's workers never talked to the user. They got a subtask, did it, and reported back to the orchestrator. Customer support doesn't fit that shape. A person writes in, triage figures out it's billing, billing fixes the charge, then notices the app crash and passes the person to tech support. Each step is a specialist taking over the same conversation.
+Lesson 2's workers never talked to the user. They got a subtask, did it, and reported back to the orchestrator.
 
-Every human who has been transferred between departments knows how this fails: "Can I have your account number again?" The second agent didn't get what the first one learned. Or the opposite: they got a 40-minute transcript and missed the one line that mattered. Agents fail in the same two ways, plus a third humans rarely manage: two agents passing the customer back and forth forever.
+Customer support doesn't fit that shape. Picture the flow:
+
+1. A person writes in.
+2. Triage works out it's billing.
+3. Billing fixes the charge, then notices the app crash.
+4. Billing passes the person to tech support.
+
+Each step is a specialist taking over the *same conversation*.
+
+Anyone who has been transferred between departments knows how this fails. There are two ways, and agents have both:
+
+- **Too little context.** "Can I have your account number again?" The second agent didn't get what the first one learned.
+- **Too much context.** They got a 40-minute transcript and missed the one line that mattered.
+
+Agents also have a third failure that humans rarely manage: two agents passing the customer back and forth forever.
 
 ## The Concept
 
@@ -29,7 +43,7 @@ Every human who has been transferred between departments knows how this fails: "
                                                                  + everything since it took over      + everything since
 ```
 
-**Orchestrator–worker vs handoffs.**
+### Handoffs versus orchestrator–worker
 
 | | Orchestrator–worker | Handoffs |
 |---|---|---|
@@ -38,7 +52,7 @@ Every human who has been transferred between departments knows how this fails: "
 | Good for | Splitting work into parallel subtasks | Conversations that move between domains |
 | Main risk | Bad plans, lost results | Lost context, ping-pong, dead ends |
 
-**What travels with a handoff.**
+### What travels with a handoff
 
 | Policy | The next agent sees | Strength | Weakness |
 |--------|--------------------|----------|----------|
@@ -46,7 +60,20 @@ Every human who has been transferred between departments knows how this fails: "
 | Summary | A sentence or two written by the previous agent | Small | Whatever the summariser left out is gone |
 | Structured payload | Fields the receiving agent needs, checked before the transfer | Small, and complete by construction | You have to design the schema; facts outside it are lost |
 
-**Guards.** A handoff is a tool call, so it can be validated like one (Phase 2 · Lesson 3): is this transition allowed, is there a reason, does the payload have the required fields? Then the conversation-level guards: a limit on total handoffs, and detection of A → B → A → B ping-pong. When a guard trips, hand the conversation to a human with the history, rather than continuing to guess.
+### Guards
+
+A handoff is a tool call, so you can validate it like one (Phase 2 · Lesson 3):
+
+- Is this transition allowed?
+- Is there a reason?
+- Does the payload have the required fields?
+
+Then add the conversation-level guards:
+
+- a limit on total handoffs
+- detection of A → B → A → B ping-pong
+
+When a guard trips, hand the conversation to a human along with the history. Don't keep guessing.
 
 ## Build It
 
@@ -55,7 +82,9 @@ cd code
 python3 main.py
 ```
 
-Each agent's "model" is a scripted policy: a few lines deciding, from what that agent can see, whether to ask the user, call a tool, transfer, or answer. The policies are identical in every run. Only the context each agent receives changes, which is exactly the variable this lesson is about.
+Each agent's "model" is a scripted policy: a few lines that decide, from what the agent can see, whether to ask the user, call a tool, transfer, or answer.
+
+The policies are identical in every run. Only the context each agent receives changes, and that is the variable this lesson is about.
 
 ### Step 1: the transfer is a tool call
 
@@ -81,7 +110,7 @@ def context_for(convo, policy, incoming, since):
     return head + convo.history[since:]
 ```
 
-`since` is where the agent took over: after a handoff it always sees its own tool results and the user's replies.
+`since` is where the agent took over. After a handoff the agent always sees its own tool results and the user's replies.
 
 ### Step 3: run the same conversation three ways
 
@@ -111,7 +140,12 @@ Handoff carries: structured
   refunds: [('C-1042', 49.0)]; questions back to the user: 0
 ```
 
-The summaries were reasonable sentences and still lost the customer ID and the app version, so the user had to repeat them three times. The tech agent in the summary run also never learned the refund was done. The structured payload carried exactly what the next agent needed.
+What happened in the summary run:
+
+- The summaries were reasonable sentences. They still lost the customer ID and the app version, so the user had to repeat them three times.
+- The tech agent also never learned the refund was done.
+
+The structured payload carried exactly what the next agent needed.
 
 ### Step 4: what it costs as conversations grow
 
@@ -123,7 +157,8 @@ Summary (tokens the specialists read: this conversation / with 15 earlier small-
   structured         2         0        99 /     99
 ```
 
-Add 15 earlier turns of unrelated chat and the full-history specialists read more than five times as much, all of it irrelevant to billing or tech. The summary run reads more than the structured one even here, because every repeated question is another turn.
+- Add 15 earlier turns of unrelated chat and the full-history specialists read more than five times as much. All of it is irrelevant to billing or tech.
+- The summary run reads more than the structured one even here, because every repeated question is another turn.
 
 ### Step 5: guards
 
@@ -145,7 +180,7 @@ A handoff without the required payload
   [triage] handoff to billing blocked: payload missing ['customer_id', 'done']; escalating to a human
 ```
 
-An "invoice page shows an error" really is both billing and tech, and two agents that each think it's the other's problem will bounce it forever. The guard turns that into an escalation after one round trip.
+An "invoice page shows an error" really is both billing and tech. Two agents that each think it's the other's problem will bounce it forever. The guard turns that into an escalation after one round trip.
 
 ### Run the tests
 
@@ -164,7 +199,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-handoff-design.md` is a skill for designing handoffs: the agent graph and allowed transitions, a payload schema per receiving agent, what history to keep or drop, guards (reason, payload validation, ping-pong, limits) and the human escalation path, and how to measure re-asked questions.
+`outputs/skill-agent-handoff-design.md` is a skill for designing handoffs. It covers:
+
+- the agent graph and allowed transitions
+- a payload schema per receiving agent
+- what history to keep or drop
+- guards (reason, payload validation, ping-pong, limits) and the human escalation path
+- how to measure re-asked questions
 
 ## Exercises
 

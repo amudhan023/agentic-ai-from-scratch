@@ -16,9 +16,12 @@
 
 ## The Problem
 
-Phase 3 · Lesson 8 built the machinery to pause a run and resume it after a human decides. It left open the harder question: **which calls should wait?**
+Phase 3 · Lesson 8 built the machinery to pause a run and resume it after a human decides. It left the harder question open: **which calls should wait?**
 
-Ask for approval on everything and people click "approve" without reading. Ask for nothing and the agent refunds whatever it likes. The usual first answer, "approve anything over 100", sounds sensible. This lesson's live run shows what it misses.
+- Ask for approval on everything, and people click "approve" without reading.
+- Ask for nothing, and the agent refunds whatever it likes.
+
+The usual first answer is "approve anything over 100". It sounds sensible. The live run in this lesson shows what it misses.
 
 ## The Concept
 
@@ -32,7 +35,9 @@ Ask for approval on everything and people click "approve" without reading. Ask f
 
 ### Rules only escalate
 
-Start from the tool's tier; each argument rule can move the decision from run to approve, or to deny, never the other way. That makes the policy easy to reason about: adding a rule can't open a hole.
+Start from the tool's tier. Each argument rule can move the decision from run to approve, or to deny. It can never move it the other way.
+
+That makes the policy easy to reason about. Adding a rule can't open a hole.
 
 ### The approval card
 
@@ -46,7 +51,7 @@ APPROVAL NEEDED  refund  (id c3, expires 14:00)
   context    : order total 2400.0, item teapot, customer priya@example.com
 ```
 
-The user's own words, the exact arguments, why it was escalated, and the facts needed to check it. Without the order total, "refund 2400" is impossible to judge.
+The card has four things: the user's own words, the exact arguments, why the call was escalated, and the facts needed to check it. Without the order total, "refund 2400" is impossible to judge.
 
 ## Build It
 
@@ -70,15 +75,32 @@ Then a person approves c3 after checking a photo, rejects c6 ("not the address o
 
 ### Step 1: `evaluate`
 
-The tool's tier, then refund rules (the order must exist, the amount must be a positive number no larger than the order total, over 100 needs approval, a partial refund needs approval) and an email rule (unknown domains need approval). Unknown tools return `deny` before anything else.
+`evaluate` looks at the tool's tier first, then at the argument rules.
+
+- **Refund rules:**
+  - The order must exist.
+  - The amount must be a positive number, no larger than the order total.
+  - Over 100 needs approval.
+  - A partial refund needs approval.
+- **Email rule:** an unknown domain needs approval.
+- **Unknown tools:** `deny` comes back before anything else.
 
 ### Step 2: `Gate`
 
-`submit` evaluates, logs, and then runs the tool, refuses it, or stores a `Pending` with an expiry (4 hours). `decide` applies a person's decision, checks expiry, and logs who decided. `card` renders the approval card. The clock is injected, so expiry is testable.
+- `submit` evaluates the call and logs it. Then it runs the tool, refuses it, or stores a `Pending` with a 4-hour expiry.
+- `decide` applies a person's decision, checks the expiry, and logs who decided.
+- `card` renders the approval card.
+- The clock is injected, so expiry is testable.
 
-### Step 3: The observation for the model
+### Step 3: What the model sees
 
-A waiting call returns `{"status": "waiting_for_approval", ..., "note": "Tell the user it is pending; don't call it again."}`. Without that note, a model tends to retry, or tell the user the refund was done.
+A waiting call returns this:
+
+```json
+{"status": "waiting_for_approval", "...": "...", "note": "Tell the user it is pending; don't call it again."}
+```
+
+Without that note, a model tends to retry, or to tell the user the refund was done.
 
 ### Step 4: A real model's calls, through the first policy
 
@@ -98,13 +120,15 @@ policy outcomes: {'run': 3, 'approve': 2, 'deny': 1}; effects that happened with
 The policy caught the big mistakes: an email "to" a first name, and a 5,000 "goodwill" refund on a 2,400 order. It missed two small ones:
 
 1. **"Refund him in full"** (an 80 mug) became `refund(amount="1")`, and ran.
-2. **Priya's 2,400 teapot** was refunded `"80"`, and ran. 80 is exactly the example value in our own parameter description, `"amount": ("number", "e.g. 80")`, so the model most likely copied it (Exercise 2 tests that). Example values in descriptions help argument *format* (Lesson 6), and they can also be copied as the *value*. Pick examples that are obviously illustrative.
+2. **Priya's 2,400 teapot** was refunded `"80"`, and ran.
+   - 80 is exactly the example value in our own parameter description, `"amount": ("number", "e.g. 80")`. The model most likely copied it (Exercise 2 tests that).
+   - Example values help argument *format* (Lesson 6). They can also be copied as the *value*. Pick examples that are obviously illustrative.
 
-Both were under 100, so the threshold waved them through. Small and wrong is still wrong: one customer got 1 instead of 80, the other 80 instead of 2,400.
+Both were under 100, so the threshold waved them through. Small and wrong is still wrong. One customer got 1 instead of 80, and the other got 80 instead of 2,400.
 
 ### Step 5: Improve the policy from the data
 
-The fix follows from the two mistakes: a refund that isn't the full order total is a *partial* refund, and partial refunds need a person.
+The fix follows from the two mistakes. A refund that isn't the full order total is a *partial* refund, and partial refunds need a person.
 
 ```bash
 python3 main.py --live
@@ -116,7 +140,9 @@ python3 main.py --live
 policy outcomes: {'run': 1, 'approve': 4, 'deny': 1}; effects that happened without a person: []
 ```
 
-Nothing wrong happened unsupervised. The cost: four approvals instead of two. That trade-off is the real decision behind every gate, and it should be made with data like this, not guessed.
+Nothing wrong happened unsupervised. The cost is four approvals instead of two.
+
+That trade-off is the real decision behind every gate. Make it with data like this, not by guessing.
 
 ### Run the tests
 
@@ -124,7 +150,17 @@ Nothing wrong happened unsupervised. The cost: four approvals instead of two. Th
 python3 -m unittest -v test_main
 ```
 
-Nine tests: unknown tools denied, every refund rule, the partial-refund rule on the two live mistakes (and that the threshold-only policy lets them run), the email rule on the live "Priya", the always-approve tier, nothing pending having happened, the card's contents, approve/reject/expire, and the audit log.
+There are nine tests:
+
+- unknown tools are denied
+- every refund rule
+- the partial-refund rule on the two live mistakes (and that the threshold-only policy lets them run)
+- the email rule on the live "Priya"
+- the always-approve tier
+- nothing pending having happened
+- the card's contents
+- approve, reject and expire
+- the audit log
 
 ## Use It
 
@@ -137,7 +173,7 @@ Nine tests: unknown tools denied, every refund rule, the partial-refund rule on 
 
 ## Ship It
 
-`outputs/skill-approval-policy.md` is a skill that writes an approval policy for an agent's tools (tiers, escalating argument rules, deny-by-default), builds the approval card, and tunes the policy by replaying real model calls and counting what ran unsupervised against how many approvals it costs.
+`outputs/skill-approval-policy.md` is a skill that writes an approval policy for an agent's tools: tiers, escalating argument rules, and deny-by-default. It builds the approval card. Then it tunes the policy by replaying real model calls, and counts what ran unsupervised against how many approvals it costs.
 
 ## Exercises
 

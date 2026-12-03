@@ -16,9 +16,11 @@
 
 ## The Problem
 
-Benchmarks rank models on general tasks, and your agent doesn't do general tasks. It does *your* tool calls, on *your* schemas, under *your* latency and budget. A model can top a leaderboard and still be unable to make a second tool call in a row. A small local model might be all you need for routing, and far too weak for planning.
+Benchmarks rank models on general tasks. Your agent doesn't do general tasks. It does *your* tool calls, on *your* schemas, under *your* latency and budget.
 
-Model choice is also the most expensive decision to change late: prompts, schemas and evals get tuned to a model's quirks. So it deserves a small, repeatable process instead of a guess.
+So a model can top a leaderboard and still be unable to make a second tool call in a row. And a small local model might be all you need for routing, yet far too weak for planning.
+
+Model choice is also the most expensive decision to change late. Prompts, schemas and evals all get tuned to one model's quirks. It deserves a small, repeatable process instead of a guess.
 
 ## The Concept
 
@@ -68,15 +70,20 @@ single-call tasks only (no multi_step weight)
   local-vision-1b  OUT: lacks tools; context 2,048 < 8,192
 ```
 
-The four candidates and their scores are **illustrative examples**, not measurements. They show the mechanics: a budget cap removes the top scorer; an agent with no multi-step work closes the gap between the small local model and the hosted ones.
+The four candidates and their scores are **illustrative examples**, not measurements. They show the mechanics:
+
+- A budget cap removes the top scorer.
+- An agent with no multi-step work closes the gap between the small local model and the hosted ones.
 
 ### Step 1: `Requirements` and `screen`
 
-Missing capabilities, too little context, too slow, too expensive: each produces a reason string. A screened-out model appears at the bottom of the ranking *with its reasons*, so the decision record says why it lost.
+A model can be rejected for four reasons: missing capabilities, too little context, too slow, or too expensive. Each one produces a reason string.
+
+A screened-out model still appears at the bottom of the ranking, *with its reasons*. So the decision record says why it lost.
 
 ### Step 2: `rank`
 
-A weighted average of measured scores, with the weights normalised. A missing score counts as zero: if you didn't measure it, you don't get credit for it.
+This is a weighted average of measured scores, with the weights normalised. A missing score counts as zero. If you didn't measure it, you don't get credit for it.
 
 ### Step 3: Probe every installed model
 
@@ -96,15 +103,19 @@ llama3.2            3.2B  caps=['completion', 'tools'] context=131,072  scores={
   moondream          OUT: lacks tools; context 2,048 < 8,192
 ```
 
-1. **Capability metadata saves time.** The server knows `nomic-embed-text` only embeds and `moondream` has no tool support. Sending moondream a tool request returns HTTP 400 "does not support tools", so the screen rejects it before any scoring.
-2. **moondream** (a 1B vision model) still extracted JSON correctly, but followed none of the formatting instructions.
-3. **llama3.2's multi-step score is 0/3.** Given "Compare the weather in Pune and Oslo" and the result for Pune, it never asked for Oslo. That's the same failure Phase 3 hit repeatedly. Lesson 4 traced it to the chat template, which hides the tools after a tool result.
+Three things to notice:
+
+1. **Capability metadata saves time.** The server knows that `nomic-embed-text` only embeds, and that `moondream` has no tool support. Sending moondream a tool request returns HTTP 400 "does not support tools". So the screen rejects it before any scoring.
+2. **moondream** (a 1B vision model) still extracted JSON correctly. But it followed none of the formatting instructions.
+3. **llama3.2's multi-step score is 0/3.** It was given "Compare the weather in Pune and Oslo" and the result for Pune, and it never asked for Oslo. This is the same failure Phase 3 hit repeatedly. Lesson 4 traced it to the chat template, which hides the tools after a tool result.
 
 ### Step 4: The probe set that was too easy
 
-The first version of this lesson had no multi-step probe, and llama3.2 scored **1.0: perfect on everything**. Phase 3 had already shown this model failing real agent tasks most of the time. A perfect score here meant the probes were too easy, not that the model was good.
+The first version of this lesson had no multi-step probe. llama3.2 scored **1.0: perfect on everything**. But Phase 3 had already shown this model failing real agent tasks most of the time. A perfect score meant the probes were too easy. It did not mean the model was good.
 
-Adding the one probe that matched the real workload (three multi-step cases) dropped its total from 1.0 to 0.7 and exposed exactly the weakness that matters. When every candidate aces your probes, add harder probes copied from real transcripts, especially the ones where things went wrong.
+Adding the one probe that matched the real workload (three multi-step cases) dropped its total from 1.0 to 0.7. It also exposed exactly the weakness that matters.
+
+When every candidate aces your probes, add harder ones. Copy them from real transcripts, especially the ones where things went wrong.
 
 ### Run the tests
 
@@ -112,7 +123,15 @@ Adding the one probe that matched the real workload (three multi-step cases) dro
 python3 -m unittest -v test_main
 ```
 
-Seven tests: every hard requirement, passing the screen, screened-out models listed last with reasons, a high score not overriding a failed requirement, weights changing the gap, weight normalisation, and missing scores counting as zero.
+There are seven tests:
+
+- every hard requirement
+- passing the screen
+- screened-out models listed last, with reasons
+- a high score not overriding a failed requirement
+- weights changing the gap
+- weight normalisation
+- missing scores counting as zero
 
 ## Use It
 
@@ -128,7 +147,12 @@ Public leaderboards help you build a shortlist. Your own probes make the decisio
 
 ## Ship It
 
-`outputs/skill-model-selection.md` is a skill that runs this process for a real agent: writes down hard requirements, builds 10–20 probes from the agent's actual transcripts, measures each candidate several times, and records the weighted decision with the reasons for every rejection.
+`outputs/skill-model-selection.md` is a skill that runs this process for a real agent:
+
+1. It writes down the hard requirements.
+2. It builds 10–20 probes from the agent's actual transcripts.
+3. It measures each candidate several times.
+4. It records the weighted decision, with the reason for every rejection.
 
 ## Exercises
 

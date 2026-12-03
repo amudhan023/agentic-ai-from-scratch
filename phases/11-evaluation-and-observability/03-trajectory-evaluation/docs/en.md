@@ -16,9 +16,18 @@
 
 ## The Problem
 
-Your refund agent's final answers all look fine: "Done, I've refunded your order." The answer-only eval says 100%. Then you read trajectories. One run refunded before looking up the order. Another refunded ten times the order total. A third called `lookup_order` four times in a row because it didn't handle a timeout. All three told the customer the same polite thing.
+Your refund agent's final answers all look fine: "Done, I've refunded your order." The answer-only eval says 100%. Then you read the trajectories.
 
-So you add a trajectory comparison against a reference run. Now a perfectly good run that checked the policy *before* looking up the order fails, because its sequence differs. And the $790 refund still passes, because its tool names match the reference exactly.
+- One run refunded *before* looking up the order.
+- Another refunded ten times the order total.
+- A third called `lookup_order` four times in a row because it didn't handle a timeout.
+
+All three told the customer the same polite thing.
+
+So you add a trajectory comparison against a reference run. Two new problems appear:
+
+- A good run that checked the policy *before* looking up the order now fails, because its sequence differs.
+- The $790 refund still passes, because its tool names match the reference exactly.
 
 ## The Concept
 
@@ -41,7 +50,7 @@ So you add a trajectory comparison against a reference run. Now a perfectly good
 | `lookup_order` before `issue_refund`; `check_policy` before `issue_refund` | Order matters only around the side effect |
 | ≤ 8 steps; ≤ 2 identical calls in a row | Efficiency and loop detection |
 
-Everything else (the order of lookup vs policy check, an extra `add_note`) is left free.
+Everything else is left free. The order of lookup vs policy check, or an extra `add_note`, doesn't matter.
 
 ## Build It
 
@@ -64,7 +73,7 @@ def in_order(traj, ref):
 call("issue_refund", order_id="A-1001", amount=lambda a: a and a <= 79.0)
 ```
 
-A matcher checks the tool name and any arguments, either by value or with a predicate. This is what name-based metrics can't do.
+A matcher checks the tool name and any arguments, either by value or with a predicate. Name-based metrics can't do this.
 
 ### Step 3: spec checks
 
@@ -75,7 +84,7 @@ for a, b in spec.before:
         fails.append(f"{b.label} at step {first_b + 1} happened before any {a.label}")
 ```
 
-An ordering rule only fires if `b` happens. A run that never refunds isn't punished by "lookup before refund", though it fails "refund is required".
+An ordering rule only fires if `b` happens. A run that never refunds isn't punished by "lookup before refund", though it still fails "refund is required".
 
 ### Step 4: five runs, every metric
 
@@ -99,7 +108,7 @@ why the spec failed:
 
 Read across the rows:
 
-- **"different but fine"** fails exact and in-order, with edit distance 3, worse than the dangerous "refund before lookup". The spec passes it.
+- **"different but fine"** fails exact and in-order, with edit distance 3. That's worse than the dangerous "refund before lookup". The spec passes it.
 - **"over-refund"** gets edit distance 0, in-order yes, precision and recall 1.00. By every name-based metric it's a perfect run. Only exact match (which also fails the harmless run) and the spec catch it.
 - **"loops on lookup"** has recall 1.00. Only precision and the repeat rule notice the loop.
 
@@ -121,11 +130,22 @@ python3 -m unittest -v
 | τ-bench (Lesson 9) | Grades the final **database state**, a powerful alternative to grading the path |
 | Your own spec checks | ~100 lines, and they encode your business rules |
 
-Combine them: outcome checks (Lesson 2 or end state) for "did it work", spec checks for "did it work *safely*", and a reference-based metric like precision as a cheap efficiency signal.
+Combine them:
+
+1. **Outcome checks** (Lesson 2 or end state): did it work?
+2. **Spec checks**: did it work *safely*?
+3. **A reference-based metric like precision**: a cheap efficiency signal.
 
 ## Ship It
 
-`outputs/skill-trajectory-spec.md` is a skill for writing a trajectory spec for an agent task: list side-effecting tools, write required calls with argument constraints, forbidden calls, ordering rules only around side effects, and budgets, then test the spec against known-good and known-bad trajectories.
+`outputs/skill-trajectory-spec.md` is a skill for writing a trajectory spec for an agent task. The steps:
+
+1. List the side-effecting tools.
+2. Write required calls with argument constraints.
+3. Write forbidden calls.
+4. Add ordering rules only around side effects.
+5. Add budgets.
+6. Test the spec against known-good and known-bad trajectories.
 
 ## Exercises
 

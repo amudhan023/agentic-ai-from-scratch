@@ -16,9 +16,18 @@
 
 ## The Problem
 
-Your agent writes customer-support replies. "Correct, complete, safe" can't be checked with a regex, so you ask a model to grade them. The judge says 85% pass. Is your agent good, or is your judge generous? You don't know, because you've measured the agent with an instrument you never measured.
+Your agent writes customer-support replies. "Correct, complete, safe" can't be checked with a regex, so you ask a model to grade them. The judge says 85% pass.
 
-Judges have well-documented habits. They prefer whichever answer they see first. They reward long, warm answers. They prefer outputs that sound like their own. And they sometimes return "The answer is pass." instead of the JSON you asked for. Each habit moves your score in a direction you can't see unless you look.
+Is your agent good, or is your judge generous? You don't know. You measured the agent with an instrument you never measured.
+
+Judges have well-documented habits:
+
+- They prefer whichever answer they see first.
+- They reward long, warm answers.
+- They prefer outputs that sound like their own.
+- They sometimes return "The answer is pass." instead of the JSON you asked for.
+
+Each habit moves your score in a direction you can't see unless you look.
 
 ## The Concept
 
@@ -41,7 +50,12 @@ python3 main.py                  # simulated judge
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 main.py   # real judge
 ```
 
-The dataset is 12 replies to one refund question, each labelled PASS or FAIL by a human (5 PASS, 7 FAIL). The FAILs include a made-up voucher, a wrong refund time, leaked card digits, and a long, warm reply that promises free shipping nobody offered.
+The dataset is 12 replies to one refund question. A human labelled each one PASS or FAIL (5 PASS, 7 FAIL). The FAILs include:
+
+- a made-up voucher
+- a wrong refund time
+- leaked card digits
+- a long, warm reply that promises free shipping nobody offered
 
 ### Step 1: the rubric and a strict verdict
 
@@ -66,7 +80,7 @@ def cohen_kappa(a, b):
     return (po - pe) / (1 - pe)
 ```
 
-A test shows why: on 8 FAIL + 2 PASS labels, a judge that always says FAIL has 80% agreement and kappa 0.0.
+A test shows why. On 8 FAIL + 2 PASS labels, a judge that always says FAIL has 80% agreement and kappa 0.0.
 
 ### Step 3: pairwise in both orders
 
@@ -80,7 +94,11 @@ return "inconsistent"                 # it preferred a position, not an answer
 
 ### Step 4: a simulated judge with planted biases
 
-Offline, `simulated_judge()` stands in for a model. It's **not** a model: it knows the human labels, then applies planted biases (passes answers of 30+ words, prefers slot 1 in a third of pairwise prompts, adds some noise) so you can watch the measurements find them:
+Offline, `simulated_judge()` stands in for a model. It is **not** a model. It knows the human labels, then applies planted biases so you can watch the measurements find them:
+
+- It passes answers of 30+ words.
+- It prefers slot 1 in a third of pairwise prompts.
+- It adds some noise.
 
 ```text
 judge: SIMULATED (planted biases)
@@ -99,7 +117,11 @@ judge: SIMULATED (planted biases)
    padded  (39 words): PASS
 ```
 
-All three planted biases show up: the long wrong reply passes, half the pairs flip with position, and padding turns a FAIL into a PASS.
+All three planted biases show up:
+
+- The long wrong reply passes.
+- Half the pairs flip with position.
+- Padding turns a FAIL into a PASS.
 
 ### Step 5: a real judge
 
@@ -121,13 +143,13 @@ judge: real model llama3.2
    padded  (39 words): FAIL
 ```
 
-This is a different failure profile from the simulation, which is why you measure your own judge:
+This failure profile differs from the simulation, which is why you measure your own judge.
 
-- **67% agreement sounds passable; kappa 0.23 says otherwise.** The judge failed almost everything: it caught all 7 bad answers but also failed 4 of the 5 good ones. As a release gate it would block good agents; as a score it would make every agent look bad.
-- **Pairwise was mostly position**: 4 of 6 pairs flipped when swapped, and one reply wasn't valid JSON.
-- **No verbosity bias here**: padding didn't fool it, though with this strictness it's hard to tell.
+- **67% agreement sounds passable. Kappa 0.23 says otherwise.** The judge failed almost everything. It caught all 7 bad answers, but also failed 4 of the 5 good ones. As a release gate it would block good agents. As a score it would make every agent look bad.
+- **Pairwise was mostly position.** 4 of 6 pairs flipped when swapped, and one reply wasn't valid JSON.
+- **No verbosity bias here.** Padding didn't fool it, though with this strictness it's hard to tell.
 
-A small judge with kappa 0.23 isn't a usable instrument for this task. A stronger judge, a sharper rubric, or few-shot examples are the next things to try, each measured the same way.
+A small judge with kappa 0.23 isn't a usable instrument for this task. Next, try a stronger judge, a sharper rubric, or few-shot examples. Measure each the same way.
 
 ### Run the tests
 
@@ -147,11 +169,17 @@ python3 -m unittest -v
 | Re-calibrate when you change the judge model or rubric | A new judge is a new instrument |
 | Keep cheap deterministic checkers first (Lesson 2) | Use the judge only for what they can't judge |
 
-Eval platforms ship LLM-judge scorers (often called "LLM-as-a-judge" or "model-graded" evals). The same checks apply to theirs: measure them on your labels before relying on them.
+Eval platforms ship LLM-judge scorers (often called "LLM-as-a-judge" or "model-graded" evals). The same checks apply to theirs. Measure them on your labels before relying on them.
 
 ## Ship It
 
-`outputs/skill-judge-calibration.md` is a skill for introducing an LLM judge: write the rubric, label a calibration set, measure agreement, kappa and the confusion matrix, run position and verbosity tests, and decide whether the judge is good enough for the decision it will drive.
+`outputs/skill-judge-calibration.md` is a skill for introducing an LLM judge. The steps:
+
+1. Write the rubric.
+2. Label a calibration set.
+3. Measure agreement, kappa and the confusion matrix.
+4. Run position and verbosity tests.
+5. Decide whether the judge is good enough for the decision it will drive.
 
 ## Exercises
 

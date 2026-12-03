@@ -16,17 +16,27 @@
 
 ## The Problem
 
-Lesson 1 called servers as Python objects. Real MCP servers are separate programs, often in another language, started by the host. The host needs a way to send them a request and get the answer back, with no network setup, no ports, and nothing to configure except a command line.
+Lesson 1 called servers as Python objects. Real MCP servers are separate programs, often in another language, started by the host. The host needs a way to send them a request and get the answer back. It should need no network setup, no ports, and nothing to configure except a command line.
 
-The simplest channel between two processes is the one every program already has: standard input and output. But a pipe is a stream of bytes, not messages. Where does one message end? How do you tell a reply from a progress update? What happens when a request takes ten seconds and the user presses stop? And what happens when someone adds a `print("debug")` to the server?
+The simplest channel between two processes is one every program already has: standard input and output. But a pipe is a stream of bytes, not messages. That raises four questions:
+
+1. Where does one message end?
+2. How do you tell a reply from a progress update?
+3. What happens when a request takes ten seconds and the user presses stop?
+4. What happens when someone adds a `print("debug")` to the server?
 
 ## The Concept
 
 ![The host process runs the MCP client, which writes requests to the server child process on stdin and reads responses on stdout; stderr carries logs. Below, one example line of each message kind](assets/stdio.svg)
 
-**Framing.** Each message is one line of JSON followed by `\n`. JSON escapes newlines inside strings (`"a\nb"`), so a message never contains a raw newline. Stdout carries only MCP messages; stderr carries anything else.
+### Framing
 
-**Four message kinds** (JSON-RPC 2.0):
+- Each message is one line of JSON followed by `\n`.
+- JSON escapes newlines inside strings (`"a\nb"`), so a message never contains a raw newline.
+- Stdout carries only MCP messages.
+- Stderr carries anything else.
+
+### Four message kinds (JSON-RPC 2.0)
 
 | Kind | Has `id` | Has `method` | Has `result` / `error` | Answer expected |
 |------|----------|--------------|------------------------|-----------------|
@@ -35,7 +45,7 @@ The simplest channel between two processes is the one every program already has:
 | Response | yes (same as the request) | no | `result` | — |
 | Error | yes (null only if the request's id couldn't be read) | no | `error` with `code`, `message`, optional `data` | — |
 
-**Error codes** you'll use most:
+### Error codes you'll use most
 
 | Code | Name | When |
 |------|------|------|
@@ -48,11 +58,25 @@ The simplest channel between two processes is the one every program already has:
 
 MCP reserves -32020 to -32099 for its own errors.
 
-**MCP on top of JSON-RPC (2026-07-28).** Every request's `params._meta` must carry `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Every result carries `resultType` (`"complete"` for an ordinary answer). Because each request is self-describing, there's no handshake: the first message can be any request. `server/discover` is the method a client calls to ask which versions and capabilities a server has.
+### MCP on top of JSON-RPC (2026-07-28)
 
-**Concurrency.** A client can send a second request before the first is answered. Responses may come back in any order; the id is what ties them together. For long work, a request can include `_meta.progressToken`, and the server sends `notifications/progress` messages with that token. To stop a request, the client sends `notifications/cancelled` with its `requestId`; the server stops and sends no response for it.
+- Every request's `params._meta` must carry `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`.
+- Every result carries `resultType` (`"complete"` for an ordinary answer).
+- Each request is self-describing, so there is no handshake. The first message can be any request.
+- `server/discover` is the method a client calls to ask which versions and capabilities a server has.
 
-**Shutdown.** The client closes the server's stdin. The server sees end of input and exits. If it doesn't, the client sends SIGTERM, then SIGKILL.
+### Concurrency
+
+A client can send a second request before the first is answered. Responses may come back in any order. The id ties them together.
+
+- **Progress.** For long work, a request can include `_meta.progressToken`. The server then sends `notifications/progress` messages with that token.
+- **Cancel.** To stop a request, the client sends `notifications/cancelled` with its `requestId`. The server stops and sends no response for it.
+
+### Shutdown
+
+1. The client closes the server's stdin.
+2. The server sees end of input and exits.
+3. If it doesn't exit, the client sends SIGTERM, then SIGKILL.
 
 ## Build It
 
@@ -61,7 +85,7 @@ cd code
 python3 main.py
 ```
 
-`main.py` is both sides: run with `--serve` it's the server, otherwise it spawns itself as the server and drives it.
+`main.py` is both sides. Run with `--serve`, it is the server. Otherwise it spawns itself as the server and drives it.
 
 ### Step 1: classify messages
 
@@ -85,7 +109,7 @@ Message kinds
   both          -> invalid: result and error are mutually exclusive
 ```
 
-Both sides run every line through this. It's the first line of defence against a confused peer.
+Both sides run every line through this. It is the first line of defence against a confused peer.
 
 ### Step 2: the server loop
 
@@ -97,7 +121,15 @@ def serve():
             server.on_line(line)
 ```
 
-`on_line` parses the JSON (-32700 if it can't), classifies it (-32600 if invalid), ignores notifications except `notifications/cancelled`, checks `_meta` (-32602 if a required field is missing, -32022 if the version isn't supported) and dispatches. Unknown methods get -32601. Logs go to stderr with `print(..., file=sys.stderr)`.
+`on_line` handles each line in this order:
+
+1. Parse the JSON. If it can't, reply -32700.
+2. Classify it. If it is invalid, reply -32600.
+3. Ignore notifications, except `notifications/cancelled`.
+4. Check `_meta`. A missing required field gets -32602. An unsupported version gets -32022.
+5. Dispatch the method. An unknown method gets -32601.
+
+Logs go to stderr with `print(..., file=sys.stderr)`.
 
 ### Step 3: the client
 
@@ -106,7 +138,13 @@ self.proc = subprocess.Popen([sys.executable, __file__, "--serve"], stdin=subpro
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 ```
 
-A reader thread takes lines from the server's stdout, classifies them, and puts each response in the queue waiting for that id. Notifications go to a separate queue. `request()` assigns the next id, writes the line, and waits on its queue with a timeout.
+A reader thread takes lines from the server's stdout and classifies them. Each response goes into the queue waiting for that id. Notifications go to a separate queue.
+
+`request()` does three things:
+
+1. It assigns the next id.
+2. It writes the line.
+3. It waits on its queue with a timeout.
 
 ```text
 A session on the wire (-> client to server, <- server to client)
@@ -126,7 +164,13 @@ A session on the wire (-> client to server, <- server to client)
   <- {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request","data":{"reason":"invalid: id must...
 ```
 
-Read it line by line: the echo text contains a newline and still fits on one line, because JSON escaped it. A server that doesn't implement resources says so with -32601. Forgetting `_meta` is -32602. A client from 2024 gets -32022 with the versions this server does support, so it can retry with one of them (Lesson 5). The truncated JSON and the null-id request both get errors with id null, because the server couldn't tell which request they were.
+Read the transcript line by line:
+
+- **Id 2.** The echo text contains a newline and still fits on one line, because JSON escaped it.
+- **Id 3.** A server that doesn't implement resources says so with -32601.
+- **Id 4.** Forgetting `_meta` is -32602.
+- **Id 5.** A client from 2024 gets -32022 with the versions this server does support. It can retry with one of them (Lesson 5).
+- **The last two.** The truncated JSON and the null-id request both get errors with id null, because the server couldn't tell which request they were.
 
 ### Step 4: out of order, progress, cancel
 
@@ -139,7 +183,12 @@ Cancellation
   progress seen before cancelling: [1, 2]; after cancel: no response, as expected
 ```
 
-`slow_count` runs on its own thread in the server, so the reader keeps reading: that's how the echo request overtakes it, and how the server sees the cancel while counting. If the server handled one line at a time to completion, the cancel would sit unread in the pipe until the work was done.
+`slow_count` runs on its own thread in the server, so the reader keeps reading. That is how:
+
+- the echo request overtakes it
+- the server sees the cancel while counting
+
+If the server handled one line at a time to completion, the cancel would sit unread in the pipe until the work was done.
 
 ### Step 5: shutdown and stderr
 
@@ -154,11 +203,11 @@ Server's stderr (logs never go on stdout):
   [server] stdin closed, exiting
 ```
 
-Hosts usually show a server's stderr in a log panel. It's the right place for anything a human might want to read.
+Hosts usually show a server's stderr in a log panel. It is the right place for anything a human might want to read.
 
 ### Step 6: the stdout bug
 
-The `noisy` server prints `debug: got 171 bytes` to stdout before each reply, the single most common bug in hand-written stdio servers.
+The `noisy` server prints `debug: got 171 bytes` to stdout before each reply. This is the most common bug in hand-written stdio servers.
 
 ```text
 A server that prints debug output to stdout
@@ -166,7 +215,9 @@ A server that prints debug output to stdout
   strict client:  connection failed: stdout line is not JSON-RPC: 'debug: got 171 bytes'
 ```
 
-Clients differ: some skip junk lines, many treat a corrupt stream as fatal and drop the server. Either way it's a server bug. In Python, `print()` defaults to stdout, and so do some libraries' progress bars and warnings, so stdio servers send all logging to stderr explicitly.
+Clients differ. Some skip junk lines. Many treat a corrupt stream as fatal and drop the server. Either way it is a server bug.
+
+In Python, `print()` defaults to stdout. So do some libraries' progress bars and warnings. A stdio server must send all logging to stderr explicitly.
 
 ### Run the tests
 
@@ -185,7 +236,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-stdio-wire-debugging.md` is a skill for debugging an MCP stdio connection: capturing the raw transcript, classifying each line, checking framing and stdout cleanliness, decoding error codes, and finding hangs (unanswered ids, blocking handlers, missing flushes).
+`outputs/skill-stdio-wire-debugging.md` is a skill for debugging an MCP stdio connection. It covers:
+
+- capturing the raw transcript
+- classifying each line
+- checking framing and stdout cleanliness
+- decoding error codes
+- finding hangs (unanswered ids, blocking handlers, missing flushes)
 
 ## Exercises
 
