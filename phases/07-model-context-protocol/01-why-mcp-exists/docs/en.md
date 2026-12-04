@@ -1,6 +1,6 @@
 # Why MCP Exists
 
-> Every agent host wants the same tools, and every tool wants to be in every host. Without a shared protocol that is hosts × services pieces of glue. MCP puts one protocol in the middle so it becomes hosts + services.
+> Give each service one Model Context Protocol server so several agent applications can discover and call its tools through the same interface.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-In Phase 2 you wrote tool schemas and a dispatcher (Phase 2 · Lessons 2 and 3). Then you saw that each provider wants the schema in its own envelope (Phase 2 · Lesson 10). That was one host and a handful of tools you wrote yourself.
+Your agent already calls tools, and you know how to wrap a tool schema for a model provider (Phase 2 · Lessons 2, 3 and 10). What happens when a second application wants the same calendar tool?
 
-Now scale it up. Your company has three hosts:
+Consider three applications, each acting as a host.
 
 - a chat app
 - an IDE plugin
 - a CLI agent
 
-People want each of them to reach three services: the weather service, the calendar and the ticket system. Each service has its own API style:
+Each host needs the weather, calendar and ticket services. Follow what it takes to call the same three services from each application.
 
 - one takes positional arguments and returns a tuple
 - one takes a request dict and returns a status code
@@ -32,20 +32,20 @@ People want each of them to reach three services: the weather service, the calen
 
 Each host also has its own tool-call format.
 
-Every pair needs glue. The glue parses this host's tool call, calls that service's API, and formats the result back. The cost grows fast:
+Without a shared interface, each host needs code to parse its model's call, speak each service's API and translate the result back. Count the host–service pairs.
 
 | Hosts | Services | Adapters |
 |-------|----------|----------|
 | 3 | 3 | 9 |
 | 30 | 400 | 12,000 |
 
-Each adapter is written by someone who knows one side well and the other side barely. And when the ticket system adds a tool, every host's adapter must change before anyone can use it.
+Add a tool to the ticket service and you'll need to update each host that wants it. The Model Context Protocol (MCP) moves the service-specific translation to one place.
 
 ## The Concept
 
 ![Without a protocol three hosts need nine adapters to three services; with MCP each host has one client and each service one server, six pieces in all](assets/n-times-m.svg)
 
-The idea isn't new. The Language Server Protocol (LSP) did the same for editors and programming languages. Before LSP, every editor needed its own plugin for every language. MCP borrows LSP's shape directly, including its wire format, JSON-RPC 2.0.
+The Language Server Protocol (LSP) solves a similar problem for editors that need to support many programming languages. MCP takes inspiration from LSP and uses JSON-RPC 2.0 to carry its messages.
 
 ### Three roles
 
@@ -57,7 +57,7 @@ The idea isn't new. The Language Server Protocol (LSP) did the same for editors 
 
 ### Three server primitives
 
-A primitive is one kind of thing a server can offer. Each has a different controller, meaning who decides when it is used.
+A primitive is something the server offers through the protocol. Decide which kind to use by asking who should choose when it runs.
 
 | Primitive | Controlled by | Used for |
 |-----------|--------------|----------|
@@ -85,7 +85,7 @@ MCP is not an agent framework and not a model API.
 
 ### Which revision this course teaches
 
-This course teaches the current revision, **2026-07-28**. It is stateless:
+The examples use MCP revision **2026-07-28**. A request in this revision carries enough information to process it on its own.
 
 - there is no connection handshake
 - every request carries the protocol version and the client's capabilities in `params._meta`
@@ -140,7 +140,7 @@ def handle(self, msg):
         result = handler(**params.get("arguments", {}))
 ```
 
-The service-specific code lives here. Turning a tuple into text and unwrapping a status code are written once, by the people who know the service.
+Keep the translation beside the service. A host that calls the weather tool needn't know that the underlying API returns a tuple, or how the ticket service represents status.
 
 Every result has the same shape:
 
@@ -165,7 +165,7 @@ params = {**params, "_meta": {"io.modelcontextprotocol/protocolVersion": PROTOCO
                               "io.modelcontextprotocol/clientCapabilities": {}}}
 ```
 
-The only host-specific part is translating an MCP tool definition into the host's model format, and parsing the model's tool call back out. That is a few lines per host, not per service:
+Each host still translates a tool definition into its model's format and parses the model's call. It uses that same translation for every service.
 
 ```python
 def to_openai(tool):
@@ -204,7 +204,7 @@ A service adds a tool (tickets gets 'reopen_ticket')
 
 The server changed. Every host picked up the new tool by listing again.
 
-That is the second half of the win. You get less glue, and the glue doesn't need to change when a service grows.
+The client still needs to refresh its list, and the new tool must fit the supported protocol. Under those conditions, you can add the capability without shipping a host-specific adapter.
 
 ### Step 6: errors in one shape
 
@@ -238,9 +238,9 @@ python3 -m unittest -v
 | OpenAI and Google agent SDKs | MCP server connectors alongside native function tools |
 | Official SDKs | TypeScript, Python, and other languages, for writing servers and clients |
 
-The ecosystem moved fast. Most "add X to my agent" integrations are now MCP servers, and many SaaS products publish their own.
+When evaluating an integration, check whether the service already publishes an MCP server and whether your host supports its features.
 
-That is why the rest of this phase builds both sides from the wire up. You will know what an SDK is doing when it works, and where to look when it doesn't.
+The next lesson follows a request across a real process boundary. You'll be able to distinguish an error in a service adapter from an error in the exchange between client and server.
 
 ## Ship It
 

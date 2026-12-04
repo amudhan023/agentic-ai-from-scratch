@@ -1,6 +1,6 @@
 # Build an MCP Server from Scratch
 
-> An MCP server is a dispatcher with a contract: tools described by JSON Schema, arguments validated before your code runs, errors split into "tell the model" and "tell the client", and stdout kept clean. Build the small framework once and every server after it is just decorated functions.
+> A tool server tells the client what its functions accept, checks each call and returns an error the right caller can act on.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-Lesson 2's server hard-coded two tools inside an `if` chain. A real server has a dozen tools. Each has a schema someone must keep in sync with the code. Each needs its arguments checked. Each can fail in a different way.
+Add a third tool to Lesson 2's hard-coded dispatcher. You'd have to edit the routing, describe the new inputs and add argument checks. Repeat that for a dozen tools and a schema can easily drift from the function it describes.
 
-Write that by hand for every tool and three things go wrong:
+Look for three signs that registration and validation would be better shared across tools.
 
 - **Schema drift.** The function gains a parameter, the hand-written schema doesn't, and the model never learns about it.
 - **Unvalidated input.** The model sends `"tags": "it"` instead of `["it"]`, and your code iterates over the characters of a string.
@@ -41,12 +41,12 @@ Write that by hand for every tool and three things go wrong:
                                                    (+ structuredContent if outputSchema)
 ```
 
-The rule behind the split:
+Ask who can do something about the failure.
 
 - A JSON-RPC error means the request couldn't be processed.
 - A result with `isError: true` means the tool ran (or tried to), and the model should hear about it.
 
-Invalid arguments count as the second kind, because the model can correct them on its next turn (Phase 2 · Lesson 5).
+If the request reaches a known tool but its argument values fail validation, return the problems to the model as a tool result. It can correct the call on its next turn (Phase 2 · Lesson 5).
 
 ### Tool definition fields
 
@@ -59,11 +59,11 @@ Invalid arguments count as the second kind, because the model can correct them o
 | `outputSchema` | no | If present, results must include `structuredContent` matching it |
 | `annotations` | no | Hints: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` |
 
-Annotations are **hints from the server, not guarantees**. A host may use them to decide which calls need approval. But a host can't trust them from a server it doesn't trust: a malicious server can mark `delete_everything` as read-only (Lesson 11).
+Treat annotations as hints supplied by the server. For example, a read-only hint can help choose a review interface, but the host needs its own policy to decide whether a sensitive action may run (Lesson 11).
 
 ### Listing
 
-`tools/list` returns tools in a deterministic order. The order is the same every time, so clients can cache and prompts stay stable. The result has `ttlMs` and `cacheScope`, which say how long clients may cache it.
+List tools in a predictable order so clients can cache the list and models see stable prompts. The response's `ttlMs` tells the client how long to cache it. `cacheScope` tells it whether sharing the cached entry is appropriate.
 
 Long lists are paginated:
 
@@ -107,7 +107,7 @@ Schema generated from the type hints of add_note:
   {"type": "object", "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 80}, "body": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}, "default": []}}, "additionalProperties": false, "required": ["title", "body"]}
 ```
 
-The schema and the function can't drift, because one is generated from the other. Official SDKs do the same with type hints (Python) or schema libraries such as Zod (TypeScript).
+Deriving the basic schema from the function keeps argument names and types together. The decorator adds constraints the type alone can't express. Official SDKs use mechanisms such as Python type hints or Zod schemas in TypeScript for the same job.
 
 ### Step 2: dispatch and the result envelope
 
@@ -152,7 +152,7 @@ if problems:
     -> isError: Invalid arguments: arguments.tags: expected array, got str
 ```
 
-Every problem is listed at once, each with its path. The model can fix them all in one retry.
+Return all the validation errors with their argument paths. The caller can then fix multiple bad fields in the next attempt.
 
 The validator covers only the subset of JSON Schema the generator produces. A production server uses a full JSON Schema validator.
 
@@ -174,7 +174,7 @@ The validator covers only the subset of JSON Schema the generator produces. A pr
 | `ToolError` | Failures the model should read and act on | The message, which says what to do next |
 | Any other exception | A bug | A generic message only |
 
-For a bug, the traceback goes to stderr. The operator can see it and the model can't:
+For an unexpected handler failure, send the traceback to stderr for the operator and return a generic error to the model.
 
 ```text
 Server stderr (tracebacks stay here, not in results):
@@ -228,7 +228,7 @@ Pagination with page_size=2 (in-process)
 python3 -m unittest -v
 ```
 
-Most tests call `handle` directly. That is fast and needs no subprocess. One test runs a session over real stdio.
+Direct calls to `handle` make most tests fast. The additional stdio test checks that a real client can still cross the process boundary and read the response.
 
 ## Use It
 
@@ -238,7 +238,7 @@ Most tests call `handle` directly. That is fast and needs no subprocess. One tes
 | TypeScript SDK | `server.registerTool(name, {inputSchema: zodShape}, handler)` |
 | Both | `isError` results for tool failures, stdio transport class, pagination helpers |
 
-Once you've built this, an SDK is a better-tested version of the same thing. Reach for one in production. Keep this mental model for debugging.
+In production, an SDK can handle registration and dispatch. When something fails, inspect the incoming envelope, the argument check and the tool result separately, just as you did here.
 
 ## Ship It
 

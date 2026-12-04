@@ -1,6 +1,6 @@
 # Build an MCP Client
 
-> The client is where the protocol meets the agent loop. It has to find out what the server speaks, keep requests and responses straight, give up on calls that hang, and turn every outcome (success, tool error, protocol error, timeout) into something the model can read.
+> The client matches a server's protocol revision, connects replies to the right request and turns a failed call into feedback the agent can use.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-Lesson 3 built a server that speaks exactly one revision. The hosts that connect to it don't get to choose. A user's config file can list a server written last week and one written two years ago, side by side. The client can't ask the user which protocol each one speaks. It has to find out.
+A user's configuration might launch one server from last week and another from two years ago. Your client needs to discover which version each one understands before the agent can call its tools.
 
-Then, once connected, everything that can go wrong in a tool call has to end up somewhere sensible:
+After connecting, decide how the loop should handle these outcomes.
 
 - A tool returns `isError`.
 - A server rejects the tool name.
 - A call takes forty seconds.
 
-If any of these crash the agent loop, one flaky server takes down the whole conversation.
+A failed conversion should give the agent a chance to correct its arguments. A failure in that one service shouldn't end the conversation.
 
 ## The Concept
 
@@ -54,17 +54,17 @@ If any of these crash the agent loop, one flaky server takes down the whole conv
 
 ### Timeouts and cancellation
 
-Every request gets a deadline. When it passes, the client does three things:
+Give each request a deadline. If the server misses it, retire that request in three steps.
 
 1. It sends `notifications/cancelled` for that id.
 2. It stops waiting.
 3. It ignores a late response if one arrives.
 
-The connection stays usable.
+The client can use the same connection for another request. It discards a late reply to the old one using its ID.
 
 ### Errors for the model
 
-The client turns all three failure kinds into text with an error flag. So the agent loop treats them the way it treats any failed tool (Phase 2 · Lesson 5):
+Keep the kind of failure visible when converting it to text for the model. The agent can then handle it using the tool-error pattern from Phase 2 · Lesson 5.
 
 | What happened | What the model sees |
 |---------------|---------------------|
@@ -103,7 +103,7 @@ finally:
     self.pending.pop(mid, None)
 ```
 
-Popping the id in `finally` is what makes a late response harmless. The reader finds no queue for it and drops it.
+The `finally` block removes the ID even when waiting timed out. If the response arrives later, the reader no longer has a queue to deliver it to.
 
 ### Step 2: connect
 
@@ -112,7 +112,7 @@ d = self.raw_request("server/discover", {"_meta": self._meta(CLIENT_VERSIONS[0])
 common = [v for v in CLIENT_VERSIONS if v in d["supportedVersions"]]
 ```
 
-Any error other than -32022, or a timeout, sends the client down the legacy path. After that, `request()` adds `_meta` only for modern servers.
+The demo tries the legacy handshake after a timeout or an error other than -32022. This is a fallback attempt rather than proof of server age. Once connected, `request()` attaches per-request `_meta` only on the modern path.
 
 ```text
 Client supports ['2026-07-28', '2025-11-25']
@@ -151,7 +151,7 @@ while True:
         return tools
 ```
 
-A client that reads only the first page silently loses tools. The modern server here splits three tools over two pages to catch that.
+Follow the cursor until the server returns none. The fixture splits three tools over two pages, so a client that stops after page one appears to work but offers an incomplete tool list.
 
 ### Step 4: timeouts don't break the connection
 
@@ -183,7 +183,7 @@ Agent loop over the modern server (scripted model)
   answer: A marathon is 42.16 km; stone isn't supported, but 70 kg is 154.32 lb.
 ```
 
-The legacy run prints the same lines. Once connected, the agent doesn't know or care which era the server is from.
+Compare the legacy and modern runs at the agent loop. Both deliver the same conversions because the client handles the protocol differences before returning tool results.
 
 ### Step 6: a real model
 

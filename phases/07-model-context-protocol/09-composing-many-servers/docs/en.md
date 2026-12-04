@@ -1,6 +1,6 @@
 # Composing Many Servers
 
-> Real hosts connect to many servers at once. That brings problems no single server has: two servers with a tool of the same name, more tool definitions than the model can use well, one slow server holding up the rest, and one crashed server taking the host down. The hub in the middle handles all four.
+> A host can expose tools from several servers while keeping their names, deadlines and failures separate.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Lesson 5's client talked to one server. A working setup has six or twenty: files, calendar, tickets, CRM, HR, a weather toy someone added and forgot. Four things break.
+Connect both a file server and a ticket server to the client from Lesson 5. Each calls one of its tools “search”. Adding calendar, HR, CRM and weather servers introduces more than a naming problem.
 
 1. **Name collisions.** The files server and the tickets server both have `search`. If the host flattens their tools into one list, one of them silently disappears, or the model calls the wrong one.
 2. **Too many tools.** Every tool definition goes into the model's context on every turn.
@@ -38,7 +38,7 @@ Lesson 5's client talked to one server. A working setup has six or twenty: files
 | Crashes | Detect the exit, remove that server's tools, keep the rest, restart a limited number of times, report the state |
 | Instructions | Collect each server's `instructions` from `server/discover`, labelled by server |
 
-There is also a trust question this lesson only flags. The model now reads results from many servers in one context. Text from one server ("now call `crm__update_deal`...") can steer calls to another. Lesson 11 deals with that.
+Tool results from several servers may appear in the same conversation. Keep track of where each result came from and enforce permissions at the tool boundary. Lesson 11 covers the host's role in keeping untrusted content from authorizing actions.
 
 ## Build It
 
@@ -47,7 +47,7 @@ cd code
 python3 main.py
 ```
 
-Six servers (`files`, `calendar`, `tickets`, `weather`, `hr`, `crm`) run as separate stdio processes spawned from this file. The tool calls a model would make are scripted.
+The same program launches six independent stdio processes for `files`, `calendar`, `tickets`, `weather`, `hr` and `crm`. A scripted caller stands in for the model.
 
 ### Step 1: connect and namespace
 
@@ -65,12 +65,12 @@ Collisions: files and tickets both have a tool called 'search'
   duplicates:       ['search']
 ```
 
-How routing works:
+Follow a tool name from the combined list to the particular server that handles it.
 
 1. The model sees `files__search` and `tickets__search`.
 2. `call` looks up the pair and sends the original name, `search`, to the right server.
 
-The separator is two underscores because MCP tool names allow only letters, digits, `_`, `-` and `.`, and many model APIs are stricter still.
+Two underscores fit the name restrictions of MCP and many model APIs. The hub still needs an unambiguous mapping from the exposed name to the original server and tool.
 
 ### Step 2: show only what the task needs
 
@@ -88,14 +88,14 @@ Which tools does the model see?
   matched to the task: 6 tools, ~335 tokens: ['calendar__create_event', 'calendar__list_events', 'files__read_file', 'files__search', 'tickets__create_ticket', 'tickets__search']
 ```
 
-Keyword tags are the simplest selector, and they fail in obvious ways. A task that never says "ticket" won't get the tickets server.
+Try describing a ticket as a customer complaint. A tag-based selector can miss the tickets server when the request doesn't use its vocabulary.
 
 Larger hosts do one of two things:
 
 - Embed server and tool descriptions and retrieve the closest ones (Phase 5's retrieval, applied to tools).
 - Let a small model choose servers first.
 
-Whatever the method, measure what it removes. The token estimate here is characters divided by four.
+Compare the selected tools with the ones the task actually needs. The token count in this example is only an estimate, calculated as character count divided by four.
 
 ### Step 3: parallel calls, separate timeouts
 
@@ -117,7 +117,7 @@ A slow server times out without holding up the others (timeout 1.0s)
   files__read_file -> # postmortems/2026-11-outage.md
 ```
 
-Each server gets its own process, pipe and reader. So a slow calendar can't block files. Timeouts can be set per server in its config (`"timeout": 10` for a known-slow one).
+Each server has its own process, pipe and reader. Waiting for a slow calendar call needn't delay a file request. Use the per-server `timeout` setting when one service reasonably needs longer.
 
 ### Step 4: crashes stay contained
 
@@ -127,7 +127,7 @@ except ServerDown as e:
     return f"ERROR {e}; its tools were removed"
 ```
 
-The reader thread notices when a server's stdout closes and wakes every pending request. So nothing waits for a timeout on a dead process.
+When stdout closes, the reader wakes callers waiting for that server. They receive a connection failure immediately instead of each using up its full timeout.
 
 ```text
 A server crashes mid-call

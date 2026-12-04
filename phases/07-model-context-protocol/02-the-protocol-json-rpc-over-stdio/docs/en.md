@@ -1,6 +1,6 @@
 # The Protocol: JSON-RPC over stdio
 
-> An MCP connection is a child process and two pipes. Each line on stdout is one JSON-RPC message, and anything else on stdout corrupts the stream. Learn the four message kinds, the error codes and the framing, and every SDK becomes readable.
+> With stdio, a client writes one JSON-RPC message per line to a child process and reads replies from its stdout.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-Lesson 1 called servers as Python objects. Real MCP servers are separate programs, often in another language, started by the host. The host needs a way to send them a request and get the answer back. It should need no network setup, no ports, and nothing to configure except a command line.
+Your host is written in Python, but the calendar server could be a separate program in another language. For a local server, you'd like to launch its command and start exchanging messages without choosing a network port.
 
-The simplest channel between two processes is one every program already has: standard input and output. But a pipe is a stream of bytes, not messages. That raises four questions:
+Use the child's standard input and output as two pipes. Pipes carry bytes, so client and server still need to agree on where a message ends and what to do with it.
 
 1. Where does one message end?
 2. How do you tell a reply from a progress update?
@@ -67,7 +67,7 @@ MCP reserves -32020 to -32099 for its own errors.
 
 ### Concurrency
 
-A client can send a second request before the first is answered. Responses may come back in any order. The id ties them together.
+Suppose request 2 finishes while request 1 is still counting. The server can send response 2 first. Match each response to its request ID so neither caller receives the other's result.
 
 - **Progress.** For long work, a request can include `_meta.progressToken`. The server then sends `notifications/progress` messages with that token.
 - **Cancel.** To stop a request, the client sends `notifications/cancelled` with its `requestId`. The server stops and sends no response for it.
@@ -85,7 +85,7 @@ cd code
 python3 main.py
 ```
 
-`main.py` is both sides. Run with `--serve`, it is the server. Otherwise it spawns itself as the server and drives it.
+Start `main.py` normally to run the client. It launches another copy of itself with `--serve`, which takes the server path. The two copies now communicate through real pipes.
 
 ### Step 1: classify messages
 
@@ -109,7 +109,7 @@ Message kinds
   both          -> invalid: result and error are mutually exclusive
 ```
 
-Both sides run every line through this. It is the first line of defence against a confused peer.
+Classify the parsed line before routing it. A notification has no waiting caller, whereas a response must go back to the caller waiting for its ID.
 
 ### Step 2: the server loop
 
@@ -138,7 +138,7 @@ self.proc = subprocess.Popen([sys.executable, __file__, "--serve"], stdin=subpro
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 ```
 
-A reader thread takes lines from the server's stdout and classifies them. Each response goes into the queue waiting for that id. Notifications go to a separate queue.
+One reader thread owns the server's stdout. It sends replies to the queue for the matching request ID and puts notifications on a separate queue. Two request threads never have to compete to read the pipe.
 
 `request()` does three things:
 
@@ -188,7 +188,7 @@ Cancellation
 - the echo request overtakes it
 - the server sees the cancel while counting
 
-If the server handled one line at a time to completion, the cancel would sit unread in the pipe until the work was done.
+A long count in the input loop would keep that loop from reading a cancellation message. Letting the worker do the count leaves the input loop free to handle it while it can still help.
 
 ### Step 5: shutdown and stderr
 
@@ -203,11 +203,11 @@ Server's stderr (logs never go on stdout):
   [server] stdin closed, exiting
 ```
 
-Hosts usually show a server's stderr in a log panel. It is the right place for anything a human might want to read.
+Write human-readable messages to stderr. A host can show that stream in its log panel without passing the text to the protocol parser.
 
 ### Step 6: the stdout bug
 
-The `noisy` server prints `debug: got 171 bytes` to stdout before each reply. This is the most common bug in hand-written stdio servers.
+Compare the ordinary run with the `noisy` server. Its “debug: got 171 bytes” line went to stdout, where the client expects a complete JSON-RPC message.
 
 ```text
 A server that prints debug output to stdout
@@ -215,7 +215,7 @@ A server that prints debug output to stdout
   strict client:  connection failed: stdout line is not JSON-RPC: 'debug: got 171 bytes'
 ```
 
-Clients differ. Some skip junk lines. Many treat a corrupt stream as fatal and drop the server. Either way it is a server bug.
+A tolerant client may skip the line. A strict client may close the connection. Sending the log to stderr makes the server work with either kind.
 
 In Python, `print()` defaults to stdout. So do some libraries' progress bars and warnings. A stdio server must send all logging to stderr explicitly.
 
