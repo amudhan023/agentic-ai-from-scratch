@@ -1,6 +1,6 @@
 # Files as Long-Term Memory
 
-> The simplest memory that works across sessions is a folder of Markdown files the agent can read and edit. Make the tools safe, keep an index in every prompt, and the next session picks up where this one stopped.
+> Let one session leave a short index and progress notes that a fresh session can find, inspect and update.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,18 +16,11 @@
 
 ## The Problem
 
-Lessons 5 to 8 built memory out of databases: vectors, facts, episodes. They work, and they are invisible. You can't open them in an editor, review them in a pull request, or fix a wrong fact by hand without writing code.
+Your coding agent has found the failing date parser. Tomorrow’s session will start with an empty conversation. What could you leave on disk so that the next run knows where to look and what still needs doing?
 
-Meanwhile the most widely used agent memory in practice is a file:
+A small folder works for this handoff. You can open a Markdown progress note in an editor, review its changes in Git and correct it by hand. An index says which file to open. Coding tools use related patterns with `CLAUDE.md`, `AGENTS.md` and progress files that survive compaction (Lesson 9). Anthropic’s memory tool also uses a file-oriented `/memories` interface.
 
-- Claude Code reads `CLAUDE.md` at the start of every session.
-- Codex and many other tools read `AGENTS.md` (this repository has one).
-- Long-running agents keep a `progress.md` or a TODO list and re-read it after compaction (Lesson 9).
-- Anthropic's memory tool gives Claude a `/memories` directory with file commands.
-
-Files are readable, diffable and editable by people and models alike. Every model already knows how to work with them.
-
-But giving a model file tools is also how you give it a way to overwrite `~/.ssh/authorized_keys`. The tools must be designed for that.
+For an agent, the folder needs a boundary. It should be able to edit its progress note without gaining general access to the rest of the machine. We'll keep these operations inside a dedicated directory and make an ambiguous edit return an error.
 
 ## The Concept
 
@@ -40,7 +33,7 @@ But giving a model file tools is also how you give it a way to overwrite `~/.ssh
 | `decisions.md` | Decisions and why | When needed |
 | Topic files | Anything else worth keeping | When needed |
 
-The index is progressive disclosure again (Lesson 7). The model always sees what exists, and reads the details only when a task needs them.
+Keep the index short enough to include on every request that begins a session. It gives the agent enough information to choose a file without loading all the notes. Lesson 7 uses this same *progressive disclosure* for procedure bodies.
 
 ### The tools
 
@@ -52,7 +45,7 @@ The index is progressive disclosure again (Lesson 7). The model always sees what
 | `insert` | path, line, text | After line `line` (0 = top) |
 | `delete` | path | Never the root |
 
-`str_replace` with "exactly once" is the same design Claude Code and Anthropic's text editor tool use. It forces the model to quote enough context. And it makes an edit to the wrong place fail loudly instead of silently.
+Consider a note with four bullet points. A request to replace the bullet marker could touch the wrong item. Requiring one match lets the tool ask for a longer piece of text, such as the heading and the full task line. Claude Code and Anthropic's text editor use this kind of targeted edit.
 
 ### The defences
 
@@ -60,7 +53,7 @@ The index is progressive disclosure again (Lesson 7). The model always sees what
 |--------|---------|
 | `../../etc/passwd`, `/etc/passwd` | Resolve the path, require it to be inside the root |
 | A symlink inside the root pointing outside | Resolve *after* following links, then check |
-| Writing scripts or binaries | Allow only `.md`, `.txt`, `.json` |
+| Writing scripts or binaries | Check supplied suffixes against `.md`, `.txt`, `.json` |
 | Memory growing for ever | Per-file and total size caps, with an error that says what to do |
 | Exceptions killing the loop | Every tool returns a string; errors are observations (Phase 2 · Lesson 5) |
 
@@ -99,15 +92,15 @@ session 2:
   final: Resumed from memory: fixing dates.py:88 with date.fromisoformat next, then running the tests. progress.md is updated.
 ```
 
-Both sessions are scripted, but session 2's second step is not fixed. `resume()` reads the `progress.md` the tool returned and acts on its "Next" section. Delete that line from session 1's file and session 2 asks what to work on instead.
+Read the output as a handoff between two separate conversations.
 
-The two failures in session 2 are on purpose: a vague edit (`"- "` appears four times) and a path outside the directory. Both come back as error strings, and the loop carries on.
-
-The demo ends by printing `progress.md`. The "Fix dates.py:88" item has moved from "Next" to "In progress (session 2)". Session 2 knew nothing about the bug except what session 1 wrote down.
+1. The first session writes `progress.md`, records why decisions were made in `decisions.md`, and names both in `MEMORY.md`. The second session starts with the index alone. Its first tool call reads the progress file.
+2. `resume()` looks for the date-parser task in the returned text. When it finds the expected next item, it proposes moving it to “In progress (session 2).” Remove that item from the first session’s file and the scripted branch instead asks what to work on.
+3. Two later calls fail deliberately. One replacement matches four places. The other requests a path outside the memory directory. Each returns an error string so the loop can continue. Open the printed progress file to confirm which edit actually happened.
 
 ### Step 1: `resolve()`
 
-It does five things:
+Start with the memory directory's resolved location. Each tool that accepts a path maps the requested name back to a place under that directory.
 
 1. Strips an optional `/memories` prefix.
 2. Rejects other absolute paths.
@@ -115,15 +108,13 @@ It does five things:
 4. Calls `Path.resolve()`, which follows symlinks and removes `..`.
 5. Checks that the result *is* the root, or has the root among its parents.
 
-Checking the string for `..` instead would miss symlinks and odd encodings. Resolve first, then compare.
+Containment is a property of the resolved location. Checking only how the name is spelled would miss a link whose destination is elsewhere. The demo assumes it controls the directory. Shared or untrusted storage also needs operating-system access controls.
 
 ### Step 2: The tools
 
-Each tool is a few lines.
+Before creating, inserting or replacing text, `check_size()` checks both the new file length and the total contents of the directory, measured in characters. For an overwrite it subtracts the old length first. Rewriting a long note as a shorter one can therefore free up room.
 
-`check_size()` runs before every write. It counts the file's new size and the directory's total, minus the old version of the file. So overwriting with something shorter always works.
-
-`call()` dispatches by name. It turns `ValueError`, `TypeError` (missing arguments) and `OSError` into `error: ...` strings.
+A request goes through `call()`, which looks up the name among the five tools. It reports an unknown tool or a `ValueError`, `TypeError` or `OSError` as a string the agent can read. That gives the next turn a chance to narrow an edit or choose a permitted file.
 
 ### Step 3: The index in the prompt
 
@@ -135,7 +126,7 @@ The system prompt tells the agent to:
 2. Write progress before it stops.
 3. Keep the index short.
 
-That instruction is what makes the files useful. Without it, many models never look.
+Writing the file is only half the handoff. The next agent needs an instruction to consult the index and read the relevant note before choosing its next action.
 
 ### Step 4: Try a real model in session 2
 
@@ -151,7 +142,7 @@ Session 1 is still scripted, so the files are the same. Session 2 is a real mode
 2. Do its `str_replace` calls quote enough context to match once?
 3. Does it update the file before it stops?
 
-The memory directory is printed at the end, so you can open the files yourself.
+Use the printed memory-directory path to inspect the final files. Check the actual text in `progress.md` alongside the model’s closing message.
 
 ### Run the tests
 
@@ -173,6 +164,8 @@ There are ten tests:
 - two sessions resuming through files
 
 ## Use It
+
+Compare two responsibilities when you use file memory in another agent. The harness decides what to load at startup. The storage implementation decides where and how the agent can write.
 
 | Tool | File memory |
 |------|-------------|
