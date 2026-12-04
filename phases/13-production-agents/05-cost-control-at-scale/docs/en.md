@@ -1,6 +1,6 @@
 # Cost Control at Scale
 
-> One looping agent costs a few cents. A looping release costs whatever it can reach before someone notices. Put limits at every level, and make the last one automatic.
+> Meter each model call and stop runaway work at the level where it happens, from one looping run to a faulty release.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,13 +16,13 @@
 
 ## The Problem
 
-At 14:00 a new agent version ships. It works on most tasks. On about a third of them, it loops: search, read, search again.
+A version ships at 14:00. Most tasks finish, but on about a third the agent searches, reads the result and searches again.
 
-Each looping run makes 40 model calls, and the prompt grows with every call. Nobody notices until finance asks why the bill jumped.
+Left alone, a looping run can make 40 model calls in this example. Each new request carries a longer history, so the later steps add more to the bill.
 
-Rate limits (Lesson 9) protect the provider. Dashboards show the damage afterwards. Neither acts while the problem is happening.
+A provider's request limit doesn't know whether a tenant has spent its monthly budget. A spending dashboard can explain a bill, but someone or something still has to stop the work.
 
-You need limits that act in the moment. Each one catches a different failure:
+Decide which limit should act on each kind of problem.
 
 | Failure | Caught by |
 |---------|-----------|
@@ -35,7 +35,7 @@ You need limits that act in the moment. Each one catches a different failure:
 
 ### Admit first, then charge
 
-Every request passes a door check before it runs. After it runs, the cost is recorded.
+Before starting work, check the version, the customer's budget and the user's quota. When a run finishes, attribute its usage to all three.
 
 ```text
 request ──▶ admit?  (version killed? tenant over budget? user over quota?)  ──▶ refuse with a reason
@@ -45,19 +45,19 @@ request ──▶ admit?  (version killed? tenant over budget? user over quota?)
                                                     └─▶ update alerts, quotas, version health
 ```
 
-Admission is checked *before* a run starts. So a run already in progress can take a user a little over their quota.
+A user just below quota can start one more run. Its final charge can take them over. If several runs start concurrently, more than one may be in flight before the meter updates.
 
-That is usually the right trade-off. Stopping a run halfway is worse than overshooting by one run. Write it down in the docs for your plans and pricing.
+Decide what your pricing promises. If you allow in-flight work to finish, explain the possible overshoot. For a hard cap, reserve capacity before starting work and reconcile the reservation with the actual cost later.
 
 ### Kill on behaviour, not just spend
 
-The first version of the kill switch watched spend per 30 minutes. It never fired on the bad release. Why?
+An early version of the automatic version switch looked at spending in each 30-minute window. It missed the looping release for three reasons.
 
 1. Per-run budgets capped each looping run, so no single run was huge.
 2. Traffic was lighter that afternoon.
 3. So v2's spend rate looked normal.
 
-What *was* abnormal: runs kept hitting limits. So the switch now watches that instead.
+Instead, count how often a run hits a limit. That signal can change even on a quiet afternoon.
 
 - It looks at a version's last 20 runs.
 - It counts the share that a limit stopped.
@@ -65,9 +65,9 @@ What *was* abnormal: runs kept hitting limits. So the switch now watches that in
 
 ### The metric that matters
 
-**Cost per successful task** = spend ÷ tasks that succeeded.
+To calculate **cost per successful task**, divide the spend on all attempts by the number that succeeded.
 
-Suppose a change halves the cost per run but doubles the failure rate. Total spend looks better. This metric shows the truth.
+Suppose two versions spend the same amount on 100 requests. If one finishes only 70 while the other finishes 90, the first costs more per completed task. Count the money spent on failures in the numerator.
 
 ## Build It
 
@@ -78,7 +78,7 @@ python3 main.py
 
 ### Step 1: price and meter
 
-Every call gets a price from its token counts.
+Price input and output separately using the rates for the selected model. Here the rate table is explicitly in units per million tokens.
 
 ```python
 PRICES = {"large": (3.0, 15.0), "small": (0.25, 1.25)}   # units per 1M tokens (input, output), illustrative
@@ -88,11 +88,11 @@ def cost(model, inp, out):
     return (inp * pi + out * po) / 1_000_000
 ```
 
-When you have it, use the provider's reported usage (input, cached input, output) per call. Do not estimate.
+In production, use each response's reported input, cached-input and output usage with the matching price categories. The demo uses illustrative rates and simulated counts so you can run it offline.
 
 ### Step 2: limits
 
-`admit()` runs the door checks, in order:
+`admit()` returns the first reason the service should refuse a new run. Read the checks in their priority order.
 
 ```python
 def admit(self, t, tenant, user, version):
@@ -101,14 +101,14 @@ def admit(self, t, tenant, user, version):
     if self.user_day[user] >= self.lim.user_daily:              return f"user daily quota ({user})"
 ```
 
-`charge()` does the bookkeeping after a run:
+After the run, `charge()` adds the cost to the user and tenant accounts and updates two controls.
 
 - It raises the 80% alert and the 100% stop, once each.
 - It updates the version's health window.
 
 ### Output
 
-A seeded day: 08:00 to 20:00, one run request every two minutes, v2 shipping at 14:00.
+Follow the seeded simulation from 08:00 to 20:00. It requests a run every two minutes and begins sending traffic to v2 at 14:00.
 
 ```text
 one day: 360 run requests, 297 ran, 63 refused, 290 succeeded, spend 18.34 units
@@ -127,17 +127,17 @@ refusals: {'tenant budget (initech)': 43, 'user daily quota (acme-u0)': 20}
 most expensive runs: 14:00 v2 8 steps 0.175 (stopped: run budget), 14:54 v2 8 steps 0.175 (stopped: run budget), ...
 ```
 
-How to read it:
+Read the events together with the per-version and per-tenant totals.
 
-- **The run budget** turned a 40-step loop into an 8-step run of 0.175 units. That is about three times a normal run. Without the budget, the same 40-step run would cost about 2.6 units, roughly forty times normal.
-- **The kill switch** took v2 out of service after 27 runs and 76 minutes. Its cost per successful task was 42% higher than v1 (0.0876 vs 0.0615). Check this number before you roll a version back in.
-- **The tenant stop** refused 43 runs for initech. This is a product decision as much as an engineering one. You could send an upsell email, give a grace allowance, or hard stop.
-- **acme-u0 ended at 1.622 against a quota of 1.5.** That is the overshoot from above: admission is checked before a run, not during it.
+- The per-run limit cuts a 40-step loop to eight steps at 0.175 units, about three times a normal run. The full loop would cost about 2.6 units, around 40 times normal.
+- After 27 runs and 76 minutes, the switch takes v2 out of service. Its cost per successful task was 0.0876 units against v1's 0.0615, about 42% higher.
+- The tenant limit refuses 43 runs for initech. A hard stop, an agreed grace allowance and an offer to change plans give customers different experiences at the same threshold.
+- User acme-u0 finishes at 1.622 units against a 1.5-unit quota. The run that crossed the threshold had already been admitted.
 
-Two bugs came out of writing this lesson:
+Two checks would have caught mistakes in earlier versions of this example.
 
-1. **The first price table was per 1,000 tokens.** One run cost 115 units, and every limit tripped at 08:02.
-2. **The first kill switch watched spend rate.** It never tripped on the bad release.
+1. Work through the price of one run by hand. Treating the rate as per thousand tokens made a run cost 115 units and tripped every limit at 08:02.
+2. Test a bad release during a quiet period. The spending-rate switch missed it, while the share of runs stopped by limits exposed it.
 
 ### Run the tests
 
@@ -157,7 +157,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-cost-controls.md` is a skill for designing cost controls for an agent product: which limits at which level, the alert and stop thresholds, what users see when refused, and the metrics to watch.
+Use `outputs/skill-agent-cost-controls.md` to choose limits for the run, user, tenant and version. Decide when to alert, when to refuse work and what the caller will see.
 
 ## Exercises
 

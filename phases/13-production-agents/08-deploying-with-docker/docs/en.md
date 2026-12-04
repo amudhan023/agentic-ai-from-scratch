@@ -1,6 +1,6 @@
 # Deploying with Docker
 
-> A container is restarted, rescheduled and replaced as a matter of routine. Build the image so that's safe: settings from the environment, no secrets inside, a non-root user, and a process that hears `SIGTERM` and finishes what it started.
+> Package the service so it gets its settings at startup and can finish in-flight work when the platform asks it to stop.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only); Docker optional for `--build`
@@ -16,16 +16,16 @@
 
 ## The Problem
 
-The agent service from Lesson 1 runs fine on your laptop. In production it runs in a container. The platform stops that container on every deploy, every scale-down and every node drain.
+A new version of your service is ready. When the platform replaces the old container, it may still be answering a user. The same thing can happen during a scale-down or when a machine is drained.
 
-Things go wrong in ordinary ways:
+Four ordinary build choices affect what happens next.
 
-- **`CMD python app.py` in shell form.** `/bin/sh` becomes PID 1, and depending on the shell and image, your app may never see `SIGTERM`. After the grace period the runtime sends `SIGKILL`. An agent halfway through a refund just stops.
-- **`ENV OPENAI_API_KEY=...` in the Dockerfile.** The key is now in an image layer. Anyone who can pull the image can read it, forever.
-- **`FROM python:latest`.** A rebuild next month gets a different Python. "Roll back to last week" then means an image you can't rebuild.
-- **No `.env` in `.dockerignore`.** `COPY . .` copies your local secrets into the image.
+- With a shell-form `CMD python app.py`, the shell runs as PID 1. Depending on the shell and image, it may not forward `SIGTERM` to Python. The runtime can eventually send `SIGKILL` while a refund is in progress.
+- A key set with `ENV OPENAI_API_KEY=...` in the Dockerfile travels with the image. A later change to the Dockerfile doesn't remove the key from images already built.
+- `FROM python:latest` can select a different base on the next build. Record which image you shipped if you need to reproduce a release.
+- If `.dockerignore` omits a local `.env` file, a broad `COPY . .` can put its contents in the image.
 
-Phase 12 used containers to *isolate code the agent runs*. This lesson is about a different container: the one the *agent service itself* runs in.
+Here you're packaging the agent service itself. Phase 12 used a separate container for code that the agent runs.
 
 ## The Concept
 
@@ -40,7 +40,7 @@ Phase 12 used containers to *isolate code the agent runs*. This lesson is about 
 
 ### The stop sequence
 
-This is what happens on every deploy:
+Follow one old instance through a replacement. Readiness tells the platform where to send new requests while the instance finishes the ones it already accepted.
 
 ```text
 deploy ─▶ orchestrator stops routing to the old instance     (readiness probe fails)
@@ -49,9 +49,9 @@ deploy ─▶ orchestrator stops routing to the old instance     (readiness prob
        ─▶ all done → exit 0      or      grace period over → SIGKILL
 ```
 
-The app's drain time must be shorter than the platform's grace period. That setting is `stop_grace_period` in compose and `terminationGracePeriodSeconds` in Kubernetes. If it isn't shorter, the platform kills the process mid-drain.
+Give the app time to drain before the platform forces it to exit. In Compose the outer limit is `stop_grace_period`. In Kubernetes it's `terminationGracePeriodSeconds`. Leave a margin over the app's own drain timeout.
 
-Some runs are longer than any sensible grace period. Put those on a queue with durable execution (Lessons 2 and 3). Then a killed worker's job is picked up elsewhere.
+Some jobs outlast any reasonable shutdown window. Move those to a durable queue as in Lessons 2 and 3, so a replacement worker can recover them.
 
 ### Exec form vs shell form
 
@@ -70,19 +70,19 @@ python3 main.py            # add --build to run `docker build` if Docker is inst
 
 ### Step 1: config that fails fast (`app.py`)
 
-Why: a missing setting should stop the deploy at startup, not surface as a strange error an hour later.
+Read the environment once at startup. If a setting is missing or malformed, the deploy should fail while its cause is still clear.
 
 ```python
 SPEC = {"AGENT_BASE_URL": (str, "REQUIRED"), "AGENT_MODEL": (str, "REQUIRED"), "AGENT_API_KEY": (str, ""),
         "PORT": (int, 8080), "SHUTDOWN_GRACE_SECONDS": (int, 25), ...}
 ```
 
-- `load_config` collects *every* problem before it raises. A broken deploy shows all problems in one log line.
-- The process then exits with code 78 (`EX_CONFIG`). That makes a config failure easy to tell apart from a crash.
+- `load_config` collects validation errors, so you can fix all the reported settings before trying again.
+- The app exits with code 78 (`EX_CONFIG`) on a configuration failure and redacts secrets when logging a valid configuration.
 
 ### Step 2: the SIGTERM handler
 
-The handler only sets an event. The main thread does the draining.
+The signal handler wakes the main thread by setting an event. The main thread changes readiness and waits for outstanding work.
 
 ```python
 signal.signal(signal.SIGTERM, on_term)       # sets an event
@@ -92,23 +92,13 @@ clean = app.drain(cfg["SHUTDOWN_GRACE_SECONDS"])   # draining=True → 503s and 
 return 0 if clean else 1
 ```
 
-Exit code 0 means the drain was clean. Exit code 1 means the grace period ran out first.
+In the drill, exit code 0 means the in-flight requests finished during the drain. Exit code 1 means the application reached its own drain deadline first.
 
 ### Step 3: the deploy files (`deploy/`)
 
-- **`Dockerfile`:**
-  - a pinned `python:3.12.8-slim`
-  - a `useradd` with uid 10001 and `USER agent`
-  - `HEALTHCHECK` against `/healthz`
-  - `STOPSIGNAL SIGTERM`
-  - an exec-form `CMD`
-- **`.dockerignore`:** excludes `.env*`, `.git`, keys, databases and caches.
-- **`compose.yaml`:**
-  - `${VAR:?}` for the required settings
-  - `stop_grace_period: 30s`, longer than the 25s drain
-  - a read-only filesystem
-  - all capabilities dropped, and `no-new-privileges`
-  - CPU and memory limits
+- **Dockerfile.** The sample names the `python:3.12.8-slim` base, creates UID 10001, switches to `USER agent`, probes `/healthz`, declares `STOPSIGNAL SIGTERM` and starts Python with an exec-form `CMD`. A version tag identifies the intended Python release. A digest also pins the exact image contents.
+- **.dockerignore.** Exclude `.env*`, `.git`, key files, databases and caches before Docker sends the build context.
+- **compose.yaml.** Required settings use `${VAR:?}`. The 30-second `stop_grace_period` leaves time beyond the app's 25-second drain. The service uses a read-only filesystem, drops capabilities, enables `no-new-privileges` and sets CPU and memory limits.
 
 ### Output
 
@@ -141,16 +131,13 @@ Exit code 0 means the drain was clean. Exit code 1 means the grace period ran ou
 --build: docker is not installed here; nothing was built
 ```
 
-How to read it:
+Read the configuration report, file checks and signal drill as three separate tests.
 
-1. **Config.** The API key shows as `***`. Both bad configs are refused with every problem named.
-2. **Deploy files.** The three real files are clean. `Dockerfile.bad` is a deliberately broken file, and the linter finds all 7 problems (4 errors, 3 warnings).
-3. **The SIGTERM drill** runs `app.py` as a real process and sends it a real signal.
-   - With a 5-second grace, the 2-second run finished and the process exited 0.
-   - With a 1-second grace, the run was cut off and the client saw the connection drop. That is what a too-short grace period does to an agent mid-task.
-   - In both cases `/readyz` returned 503 while draining.
+1. A valid configuration masks the API key as `***`. Each invalid configuration lists all its detected problems.
+2. The three deploy files pass the lesson's rules. Running the linter on `Dockerfile.bad` produces four errors and three warnings.
+3. The drill starts a real Python process, sends `SIGTERM` during a two-second request and polls readiness. With five seconds to drain, the request completes and the process exits 0. With one second, the connection drops. In both cases `/readyz` returns 503 during the drain.
 
-Docker was not available on the machine that produced this output. The image was never built or run. Exercise 1 is to build it and repeat the drill with `docker stop`.
+The author ran this drill directly against the process on a machine without Docker. The recorded output covers linting and signals. Exercise 1 builds the image and checks the container's behavior with `docker stop`.
 
 ### Run the tests
 
@@ -170,7 +157,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-container-review.md` is a skill for reviewing an agent service's container setup: image, config, secrets, signals, probes, grace period and runtime hardening.
+Use `outputs/skill-agent-container-review.md` to trace a service from image build through shutdown. It includes config, secrets, process identity, signals, probes, grace periods and runtime hardening.
 
 ## Exercises
 

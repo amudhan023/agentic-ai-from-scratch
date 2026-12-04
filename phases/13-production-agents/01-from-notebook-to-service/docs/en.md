@@ -1,6 +1,6 @@
 # From Notebook to Service
 
-> The agent loop doesn't change when it goes to production. Everything around it does: input you don't trust, traffic you don't control, runs that take too long, and a platform that restarts you whenever it likes.
+> Return a run ID as soon as you accept a task, then give the client a way to check what happened.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,32 +16,32 @@
 
 ## The Problem
 
-In a notebook, the agent is one line:
+A notebook can wait at this line until the answer is ready.
 
 ```python
 answer = run_agent("What is our refund window?")
 ```
 
-So the first deploy is easy. You wrap it in a web framework, add one route, and ship:
+If you put that call directly inside a web route, the client has to keep the connection open for the whole run.
 
 ```python
 return run_agent(request.json["task"])
 ```
 
-It works in the demo. Then real traffic arrives, and four things go wrong.
+Try that design with a slow lookup, a malformed request, a burst of users and a deploy.
 
 1. **Long runs hit a timeout.** A run takes 40 seconds. The load balancer gives up at 30. The client retries, and now two runs do the same work.
 2. **A missing field crashes the request.** Someone posts `{"prompt": ...}` instead of `{"task": ...}`. The traceback goes back to them as a 500.
 3. **A burst starts too many runs.** Fifty requests arrive at once. Each run calls a model. You hit the provider's rate limit with fifty runs in flight.
 4. **Deploys cut runs off.** The platform ships a new version and sends your process `SIGTERM`. A run dies halfway through a refund.
 
-None of these bugs is in the agent. They are all in the service around it. This lesson builds that service.
+Each problem happens around the agent loop. You can keep the working loop and give the HTTP service responsibility for accepting, tracking and finishing requests.
 
 ## The Concept
 
 ### Why runs should be asynchronous
 
-The fix for most of the problems above is one design choice: don't make the client wait for the answer. Return a run id right away, and let the client check back.
+Separate accepting a task from finishing it. The server returns a run ID and a status URL as soon as it accepts the task. The client can close the connection and poll that URL while a worker runs the agent.
 
 | | `POST` returns the answer | `POST` returns `202` + run id |
 |-|---------------------------|-------------------------------|
@@ -52,7 +52,7 @@ The fix for most of the problems above is one design choice: don't make the clie
 
 ### The checklist
 
-Each concern gets one small mechanism. Here is the whole list, with the HTTP status code each one uses.
+Once work can continue after the HTTP response, the client needs to know whether a request was accepted, rejected or already submitted. These are the responses the example uses.
 
 | Concern | Here | Status code |
 |---------|------|-------------|
@@ -68,12 +68,12 @@ Each concern gets one small mechanism. Here is the whole list, with the HTTP sta
 
 ### Liveness vs readiness
 
-These two probes sound alike, but they answer different questions.
+A platform can ask two different questions about the same process.
 
-- `/healthz` says "don't restart me."
-- `/readyz` says "send me traffic."
+- `/healthz` tells it whether the process is alive.
+- `/readyz` tells it whether this instance is accepting new traffic.
 
-While the service drains for a deploy, it is alive but not ready. The load balancer sees `/readyz` fail and stops routing to it. Then the service can finish its runs and exit without new work arriving.
+During a deploy the instance can still be healthy while it drains its queue. Returning a failing readiness status lets a load balancer send new traffic elsewhere while the current workers finish.
 
 ## Build It
 
@@ -84,16 +84,16 @@ python3 main.py
 
 ### Step 1: keep the agent a plain function
 
-`run_agent(task, llm, tools, max_steps, deadline)` knows nothing about HTTP. The service calls it from a worker thread.
+A worker thread calls `run_agent(task, llm, tools, max_steps, deadline)`. The function receives its dependencies and a time limit. It doesn't need a request object or a web server.
 
-Why do it this way?
+That boundary gives you two useful options.
 
 - You can test the agent on its own.
 - You can swap the thread pool for a queue (Lesson 3) or durable execution (Lesson 2) later, without touching the agent.
 
 ### Step 2: validate, then admit
 
-Every request goes through two gates. First, is the input valid? Second, is there room to run it?
+Check that the body describes a task the agent can run. Then try to claim a slot. Returning a specific reason at each step lets the client distinguish a request it should fix from a busy server it can retry.
 
 ```python
 if not isinstance(task, str) or not task.strip():
@@ -106,13 +106,13 @@ self.pool.submit(self._execute, run)
 return 202, accepted, {"Location": f"/v1/runs/{run.id}"}
 ```
 
-The semaphore counts running runs *and* waiting runs. When it is full, the service says no right away. A client can retry that. The alternative is to queue work the service will never get to.
+The semaphore counts accepted jobs, including those still in the queue. The nonblocking acquire fails immediately when they're all taken. The server can return a retry delay while its current jobs keep their slots.
 
-One line in this snippet fixed a real bug. The first version returned `run.status` after submitting the job. A fast run had already finished by then, so the `202` said `"succeeded"`. The `accepted` snapshot is taken before the worker can touch the run.
+Take the `accepted` snapshot before submitting the job. A fast worker can finish before the HTTP response goes out. The snapshot describes what this POST did, while a later GET reports the current state.
 
 ### Step 3: deadlines and failures
 
-The worker wraps every run in `try/finally`.
+Inside the worker, the `finally` block runs whether the agent answers or raises an exception.
 
 - A crash marks that run `failed`.
 - The slot is always released, so one bad run can't use up capacity.
@@ -126,7 +126,7 @@ def shutdown(self):
     self.pool.shutdown(wait=True)           # in-flight runs finish
 ```
 
-The order matters. Stop accepting first, then wait for what is already running.
+Change readiness before waiting for the pool. Otherwise a stream of new jobs could keep the instance from finishing its drain.
 
 ### Output
 
@@ -152,7 +152,7 @@ graceful shutdown
   GET /readyz after shutdown         503  {"status": "draining"}
 ```
 
-How to read it:
+Follow the same run ID from submission to completion.
 
 1. **Bad input** gets a `400` and a reason, never a traceback.
 2. **The async run** returns `202` with a `Location` header. Polling that URL shows the result.
@@ -160,9 +160,9 @@ How to read it:
 4. **Overload.** Two workers plus two queue slots means four requests fit. The last two get `503` with `Retry-After`.
 5. **Shutdown.** The in-flight run finishes first. After that, new requests get `503` and `/readyz` says `draining`.
 
-Look at "timeout after 1.51s" with a 1.0s deadline. The deadline is checked *between* steps, so it can't interrupt a tool call that is already blocking.
+The output shows a timeout after 1.51s despite a 1.0s deadline. The loop checks its clock between model steps. A blocking tool can run past the deadline before control returns.
 
-That tells you what a deadline is: it limits the number of steps, not the time inside one. Each tool still needs its own timeout (the sandbox in Phase 12 had one), and the model call needs an HTTP timeout.
+Give individual tool and model requests timeouts too. The loop deadline determines whether another step may begin. A separate `max_steps` caps the number of iterations, while the HTTP and tool timeouts bound individual waits.
 
 ### Run the tests
 
@@ -172,7 +172,7 @@ python3 -m unittest -v
 
 ## Use It
 
-This lesson uses the standard library so you can see every part. In production you swap each part for a stronger one.
+The standard library version makes each piece visible. When replacing it, check where the replacement stores a run, enforces capacity and decides how long to drain.
 
 | Concern | Here | Typical production stack |
 |---------|------|--------------------------|
@@ -183,11 +183,11 @@ This lesson uses the standard library so you can see every part. In production y
 | Idempotency | In-memory key map | A unique constraint on the key in the database, with expiry |
 | Status updates | Polling | Server-sent events or websockets (Phase 14) |
 
-Everything held in memory here disappears on restart. That is the problem Lesson 2 fixes.
+In-memory run records and keys disappear on restart. This demo handles a retry after the first request has registered its key. A production service handling simultaneous retries also needs an atomic claim on that key. Lesson 2 shows how to retain completed work across restarts.
 
 ## Ship It
 
-`outputs/skill-agent-service-review.md` is a skill for reviewing an agent's HTTP service against this lesson's checklist: validation, admission control, deadlines, idempotency, probes, logs and shutdown.
+Apply `outputs/skill-agent-service-review.md` to one of your routes. Trace a valid request, an invalid one and a retry through validation, admission, deadlines, idempotency, probes, logs and shutdown.
 
 ## Exercises
 

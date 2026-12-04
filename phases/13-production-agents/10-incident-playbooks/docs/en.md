@@ -1,6 +1,6 @@
 # Incident Playbooks
 
-> At 3 a.m. nobody reasons well. Decide now which signal means which incident, what the system does about it on its own, and what the human on call checks next.
+> Write down the signal, first response and recovery check for an incident before someone has to decide what to do during an outage.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,19 +16,19 @@
 
 ## The Problem
 
-Your agent service is live. At 03:07 a pager goes off. The on-call engineer wakes up and asks:
+The pager goes off at 03:07. An on-call engineer who didn't write the agent opens the alert. They need three answers quickly.
 
 - Is this real?
 - How bad is it?
 - What do I do first?
 
-If the answers live only in someone's head, they get invented under stress. Two people respond in two different ways. The fix is boring and effective: write the answers down *before* the incident, and let the system do the safe parts by itself.
+A playbook puts those answers beside the alert. It tells the system which immediate action is safe to take and tells the person on call which evidence to check before deciding what happens next.
 
 ## The Concept
 
 ### Five incidents, five signals
 
-Agents fail in ways that ordinary services don't. Here are the five this lesson covers.
+Use a signal that points to the problem you can act on. The table covers five situations. The runnable example injects the first four, while Lesson 5 demonstrates the separate spending kill switch.
 
 | Incident | Signal | Automatic first action |
 |----------|--------|------------------------|
@@ -38,21 +38,21 @@ Agents fail in ways that ordinary services don't. Here are the five this lesson 
 | Slow dependency | One tool's latency jumps | Use a cache or a fallback tool |
 | Cost runaway | Spend per run or per tenant explodes | Kill switch (Lesson 5) |
 
-**One rule for automatic actions:** each must be *reversible* and *safe to take wrongly*. Failing over, blocking one tool and rolling back all qualify. If a detector fires by mistake, nobody is hurt. Deleting data or paging a customer would not qualify.
+Choose automatic actions you can reverse and whose impact you understand if the detector is wrong. Switching providers can change cost or answer quality, for example, and blocking external email can delay legitimate messages. Keep destructive actions and customer notifications under human review.
 
 ### Detectors compare "now" with "before"
 
-A detector compares the last 5 minutes with the first 15 minutes of the window. A raw number such as "20 errors" means little. "More than 3× baseline" means something.
+The demo establishes a baseline from the first 15 minutes and examines the most recent five minutes on each tick. “20 errors” is hard to interpret without traffic volume. A change in the error rate, compared with that baseline, gives the on-call engineer something to investigate.
 
 ### A detector must watch the right thing
 
-The first version used a single detector, **run latency**, to decide when to turn on the search cache. It went wrong in an instructive way: when release r7 started looping, runs became slow. The detector saw slow runs and enabled the search cache. But search was never the problem.
+An early search detector watched total run latency. When release r7 began looping, runs got slower and the detector enabled the search cache. The extra time came from additional agent steps, so that response addressed the wrong cause.
 
-The fix was to watch the **search tool's own span latency**. A symptom that many causes share (slow runs) is a bad trigger. A signal that points at one cause (slow search) is a good one.
+Measure the search tool's own span duration. That isolates the part of a run the cache can speed up. A separate step-count detector can then handle the looping release.
 
 ### What a playbook contains
 
-Each playbook has the same five fields. Same shape every time means the on-call person knows where to look.
+Use the same five fields for each playbook so the person reading a new alert can find the first action and exit condition quickly.
 
 | Field | Example |
 |-------|---------|
@@ -62,7 +62,7 @@ Each playbook has the same five fields. Same shape every time means the on-call 
 | Human checklist | What to verify, in order |
 | Exit condition | When the incident is over |
 
-In code, a detector is a small function and a playbook is a small dict:
+In the example, a small function checks the evidence and a dictionary holds the response. Here is the intended relationship between the search check and its playbook.
 
 ```python
 search_latency = lambda w: p95(w.search_spans) > 3 * baseline(w.search_spans)
@@ -85,15 +85,15 @@ python3 main.py
 
 ### Step 1: a timeline with injected incidents
 
-Why: you need ground truth to check the detectors. The demo injects four incidents at known minutes and runs the detectors over the log.
+Generate a timeline where you know when the four simulated incidents begin. That gives you something to compare with the time each detector first raised its alert.
 
 ### Step 2: detectors and automatic actions
 
-Why: each detector fires once its threshold is crossed, and its playbook's first action runs at once.
+On each simulated minute, evaluate the current window. If a detector first crosses its threshold, open an incident, save its evidence and apply the playbook's first action. Once the signal clears, record the resolution time.
 
 ### Step 3: the postmortem draft
 
-Why: the event log already holds the timeline. Writing a draft from it takes seconds and keeps humans working on *what to fix*, not on reconstructing the order of events.
+Use the saved evidence, actions and timestamps to draft a postmortem. The people who handled the incident can then add its cause, customer impact and follow-up work.
 
 ### Output
 
@@ -105,20 +105,20 @@ runaway_steps     SEV2     80        80       85  p95 steps 29 vs 7, cost/run 0.
 search_latency    SEV3    105       105      110  p95 4.7s vs 0.7s, run p95 21s -> enabled the read-only search cache
 ```
 
-How to read it:
+Look for the measured signal that justified each action in the timeline.
 
-1. **One row per incident.** Times are minutes from the start of the run.
-2. **`provider_errors`** (SEV2). An 11% error rate triggered a switch to the fallback provider.
-3. **`external_email`** (SEV1). Five attempts to email external domains in five minutes. The tool was blocked for external targets.
-4. **`runaway_steps`** (SEV2). The p95 step count was 29 against a baseline of 7, and each run cost 0.095. The system rolled r7 back to r6.
-5. **`search_latency`** (SEV3). Search p95 was 4.7s against 0.7s. The system turned on the read-only search cache.
+1. Each row describes one incident. Its times are minutes from the beginning of the simulation.
+2. An 11% provider error rate triggers `provider_errors` (SEV2) and switches traffic to the fallback provider.
+3. Five external email attempts in five minutes trigger `external_email` (SEV1). The service blocks email to external domains.
+4. On release r7, p95 steps reach 29 against a baseline of seven and average cost per run reaches 0.095. The `runaway_steps` playbook (SEV2) restores r6.
+5. Search p95 rises from 0.7s to 4.7s. The `search_latency` playbook (SEV3) enables the read-only search cache.
 
-Two notes on honesty:
+The timeline distinguishes observations from facts supplied by the simulation.
 
-- **"Began" is known only because the incidents were injected.** In production you never know the true start. You only know when the detector fired.
-- **The exfiltration detector stayed open until minute 64.** The attempts continued until minute 59, so it only cleared once the 5-minute window was quiet again.
+- “Began” comes from the known injection time. During a real incident, record the earliest evidence and any uncertainty about the onset.
+- Blocking external sends didn't stop attempts immediately. They continued until minute 59. The detector cleared at minute 64, once its five-minute window no longer included those attempts.
 
-The draft postmortem:
+Read the generated draft for the external-email incident.
 
 ```text
 Timeline
@@ -134,15 +134,15 @@ Follow-ups
   - Pull traces of affected runs; find the injected content (Phase 12)
 ```
 
-How to read it:
+Notice which timestamps the draft can explain on its own and where a human investigation still matters.
 
-1. **Time to detect is 0** because the detector is automatic and the demo's clock is exact. A real system has a gap, and the postmortem should show it.
-2. **Time to first mitigation is 0 (automatic).** That is the point of an automatic first action: the harm stops before a human wakes up.
-3. **The follow-ups** are for humans. The system stopped the bleeding; people work out where the injected content came from.
+1. The simulated onset and first detection share the same minute, so the draft reports zero time to detect. Use actual timestamps or an explicitly estimated onset when reconstructing a production incident.
+2. The detector and the first mitigation also share a tick. Blocking future external sends doesn't tell you whether an earlier send succeeded.
+3. The follow-ups assign that investigation to people. They can inspect the affected traces and audit logs, establish the impact and decide what repair or notification is needed.
 
 ### The test that matters
 
-One test checks that each injected incident fires **only its own detector**. Without it, a noisy detector could hide behind a real one. Four incidents should produce exactly four incident rows, each from the matching detector.
+Check that each injected incident triggers only its matching detector. Counting four alerts alone could hide one missed incident and an unrelated false alarm.
 
 ### Run the tests
 
@@ -162,7 +162,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-incident-playbook.md` is a skill for writing an incident playbook for an agent service: the incident types, a detector and threshold for each, a safe automatic first action, a human checklist and an exit condition.
+Use `outputs/skill-agent-incident-playbook.md` to write a response for your own service. Name the incident, the signal and threshold, the automatic first action, the human checks and the condition for closing it.
 
 ## Exercises
 
