@@ -1,6 +1,6 @@
 # Choosing (or Skipping) a Framework
 
-> A framework is worth it when it does something hard that you need: durable state, permissions, retrieval plumbing, validated output. It isn't worth it for a loop you can write in 100 lines. Write your needs down, score the options against them with numbers you can argue with, and keep the framework in one corner of your codebase so the choice stays reversible.
+> Score frameworks against the work your agent actually needs, including the effort of maintaining the dependency or moving away later.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,14 +16,9 @@
 
 ## The Problem
 
-Framework choices are usually made by popularity, or by whoever wrote the first prototype. Six months later one of two things happens:
+Suppose your agent extracts one typed object per request. Another team's agent waits for approval and resumes hours later. A framework that saves the second team weeks of persistence work might add mostly dependencies for the first.
 
-- The team debugs a framework abstraction it never needed.
-- The team rewrites a hand-rolled loop to add durable state it did need.
-
-Either way, the decision was never written down, so nobody can revisit it.
-
-You have now built the core of seven frameworks by hand. You know what each one adds. This lesson turns that knowledge into a repeatable decision. It also shows how to keep a change of mind cheap.
+Write down what each project needs, what those features are worth and what you could implement in a plain loop. Keep that record with the code so you can revisit it when the project changes.
 
 ## The Concept
 
@@ -48,9 +43,9 @@ Every framework adds:
 - its own vocabulary
 - a layer between you and the prompts
 
-Lessons 3, 5, 7 and 8 each had a surprise. It only showed up when we read the real prompts or ran the real library. That cost is real, and it belongs in the score.
+The real-library examples in Lessons 3, 5, 7 and 8 exposed behavior that the quick versions didn't show. Include the time needed to understand generated prompts and package defaults in your comparison.
 
-**The rule this lesson encodes:** pick a framework only if it beats a hand-rolled loop by a clear margin on *your* needs. Otherwise, write the loop.
+The scorer uses a margin. A framework must beat the team's hand-written option by enough to justify adopting it. You can change that threshold as your requirements change.
 
 ### Keep it reversible
 
@@ -80,9 +75,7 @@ CAPABILITIES = {
 }
 ```
 
-These numbers come from what we built and ran in Lessons 2–8. They are deliberately coarse, and they will age.
-
-The point isn't that they are right. The point is that they are **written down**. Your team can then disagree with a specific number instead of a vibe.
+Treat the scores from Lessons 2–8 as estimates. Write down which capability or dependency cost led to each number. A teammate can then challenge a specific assumption and rerun the comparison.
 
 ### Step 2: score, with "no framework" as the baseline
 
@@ -120,11 +113,11 @@ automation that edits a repo and runs tests
   -> use Claude Agent SDK: +3 over a hand-rolled loop
 ```
 
-The middle case is the important one. It is a single typed extraction with a strict dependency budget. Pydantic AI is good at typed output. But Lesson 8's roughly 150-line `Agent` already does validate-and-retry. Skipping is a legitimate answer, and the tool says so.
+Study the typed-extraction case. Pydantic AI provides validation, but the project has a strict dependency budget and Lesson 8 implemented validation and retry in a roughly 150-line `Agent`. Given those assumptions, the scorer keeps the local loop.
 
 ### Step 4: audit lock-in
 
-`audit()` parses every `.py` file with `ast`. It never imports or runs them. It finds framework imports and counts every use of an imported name:
+To estimate the work of switching, `audit()` parses Python source with `ast`. It counts framework imports and uses of the names they introduce without importing or executing the files.
 
 ```text
 lock-in audit of sample_app/: 3 Python files
@@ -146,7 +139,7 @@ Read it file by file:
 - `agent.py` is where the framework should be.
 - `api.py` is a problem. It imports `END` and builds LangGraph's `{"configurable": {"thread_id": ...}}` config itself. The framework has leaked into the HTTP layer.
 
-Switching frameworks now means editing two files instead of one. That leak is what the audit is for.
+One framework reference outside the adapter raises the number of files a port must touch from one to two. The audit gives you the location so you can decide whether to move it.
 
 ### Run the tests
 
@@ -156,7 +149,7 @@ python3 -m unittest -v
 
 ## Use It
 
-Paste a decision record like this into your repo:
+Keep a short decision record in the repository. Include enough detail for a teammate to repeat the comparison with new scores.
 
 | Field | Example |
 |-------|---------|

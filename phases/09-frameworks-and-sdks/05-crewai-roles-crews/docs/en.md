@@ -1,6 +1,6 @@
 # CrewAI Roles & Crews
 
-> CrewAI turns three strings into a system prompt: "You are {role}. {backstory} Your personal goal is: {goal}". A task adds what to do, what a good answer looks like, and the previous task's output. A crew runs tasks in order, or lets a manager assign them. Read the prompts it actually sends and you know exactly what you're paying for.
+> Inspect the messages a CrewAI crew sends to see how a role, a task and earlier findings shape the next agent's work.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_crewai.py` needs `crewai`)
@@ -16,21 +16,13 @@
 
 ## The Problem
 
-A role-based crew demos beautifully. A "Senior Researcher" with a rich backstory hands findings to an "Award-winning Writer", and out comes a report.
+A researcher hands a report to a writer, but the draft misses half the findings. Before changing the writer's backstory, inspect what the writer actually received. Were the research notes included? Did the task describe the deliverable? Was a manager involved in assigning it?
 
-Then it goes wrong in production:
-
-- The writer ignores half the research.
-- The researcher loops on a tool.
-- Nobody can say why, because the framework assembled the prompts and nobody has read them.
-
-Every framework turns your configuration into prompts. If you can't see the prompt, you can't debug the agent.
-
-This lesson rebuilds CrewAI's core. More importantly, it puts the real prompts from a real CrewAI run on the page.
+You'll rebuild the crew's prompt construction, then compare the result with messages captured from CrewAI. That gives you a place to look when changing a role has an unexpected effect.
 
 ## The Concept
 
-CrewAI has three objects, and each one becomes part of a prompt.
+The agent, task and crew supply different parts of the conversation. Trace one writer task through the table.
 
 | CrewAI object | Fields that matter | Becomes |
 |---------------|--------------------|---------|
@@ -39,7 +31,7 @@ CrewAI has three objects, and each one becomes part of a prompt.
 | `Crew` | `agents`, `tasks`, `process` | The order tasks run in and who does them |
 | `kickoff(inputs)` | `{"topic": ...}` | Fills `{topic}` placeholders in goals and descriptions |
 
-A crew runs in one of two processes:
+A sequential crew follows a list of tasks. A hierarchical crew adds a manager to decide who should do the work.
 
 | Process | Who picks the agent | Context passed | Cost |
 |---------|---------------------|----------------|------|
@@ -48,7 +40,7 @@ A crew runs in one of two processes:
 
 ### What the prompts look like
 
-This is captured from a real `crewai` 1.15.44 run (Step 6). It shows the Writer's system and user messages:
+Read the Writer's two messages from the original `crewai` 1.15.44 run (Step 6). Find the standing instructions first, then the research supplied for this task.
 
 ```text
 [system]
@@ -99,11 +91,11 @@ if self.context:
     prompt += "\nThis is the context you're working with:\n" + "\n\n".join(t.output for t in self.context) + "\n"
 ```
 
-A placeholder with no matching input fails with `KeyError: 'topic'`. Our tests hit exactly that while being written. CrewAI also needs every placeholder filled by `kickoff(inputs=...)`.
+Check the placeholders against the dictionary passed to `kickoff(inputs=...)`. For example, omitting `topic` leaves the template unfilled and the local implementation raises `KeyError: 'topic'`.
 
 ### Step 3: each task is a small tool loop
 
-`execute()` is the Phase 3 loop, bounded by `max_iter`. It adds `final_answer()`, which keeps only the text after `Final Answer:`. Models often answer in ReAct style, so this step cleans the reply.
+Inside `execute()`, `max_iter` bounds the Phase 3 loop. If a reply uses the ReAct convention `Final Answer:`, `final_answer()` extracts the text that follows for the next task.
 
 ### Step 4: the crew
 
@@ -115,7 +107,7 @@ for i, task in enumerate(self.tasks):
     task.output = execute(agent, task, llm, inputs, self.log)
 ```
 
-In hierarchical mode, `_assign` asks a manager model for JSON like `{"coworker": "<role>"}`. If the pick is invalid, it falls back to the first agent.
+In hierarchical mode, inspect the manager's choice before dispatching it. The demo's `_assign` expects JSON such as `{"coworker": "<role>"}` and uses the first agent if the response doesn't name a valid role.
 
 ### Step 5: run it
 
@@ -133,7 +125,7 @@ final answer:
 Prototype role-based teams in CrewAI; move to LangGraph when you need explicit control flow and durable state.
 ```
 
-`main.py` then prints the Writer's prompt, built by our code. It is the same text as the real one above.
+Compare the Writer prompt printed by `main.py` with the captured library prompt above. Both carry the same instructions and context for this task.
 
 ### Step 6: the real library, with a recording model
 
@@ -144,7 +136,7 @@ Prototype role-based teams in CrewAI; move to LangGraph when you need explicit c
 - the same Writer prompt
 - 3 model calls in total
 
-When an agent has tools and the model doesn't support native function calling, CrewAI switches to a text ReAct format. This is the start of the Researcher's real system prompt:
+For a model without native function calls, a tool-using CrewAI agent describes actions in text. The captured Researcher prompt starts by specifying this ReAct format.
 
 ```text
 You are Researcher. You check sources and never guess.
@@ -163,7 +155,7 @@ Action Input: the input to the action, just a simple JSON object, enclosed in cu
 Observation: the result of the action
 ```
 
-That is Phase 3 · ReAct, generated for you. Small local models often break this format. It is a common source of "CrewAI is flaky" reports.
+If a local model produces an unreadable action, compare its reply with that format. The framework generated the Phase 3 ReAct instructions, but the model still has to follow them.
 
 ### Run the tests
 
