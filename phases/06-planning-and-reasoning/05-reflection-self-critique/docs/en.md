@@ -1,6 +1,6 @@
 # Reflection & Self-Critique
 
-> "Review your answer and improve it" works when the review has something to check against. Without it, a model mostly approves its own work. Give the critic a rubric, make code check what code can check, and watch for fixes that break something else.
+> Give the reviewer the original brief and check every requirement again after each revision.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,20 @@
 
 ## The Problem
 
-Say you ask for a product blurb with hard requirements:
+You're writing a short product description for a kettle. The editor has given you this brief.
 
 - at most 40 words
 - mention the capacity, keep-warm mode, two-year warranty and price
 - no hype words like "best" and "revolutionary"
 
-The first draft misses two facts and uses three banned words.
+The first version leaves out two required facts and uses three words the editor asked you to avoid.
 
-The popular fix is a second prompt: "Review your answer and improve it." It sounds like it should work. Often it doesn't:
+A second prompt could simply ask for a better draft. The question is what the reviewer can use to judge “better”.
 
 - Huang et al. (2023) found that, without external feedback, models asked to self-correct their reasoning rarely improved. Sometimes they changed right answers to wrong ones.
 - Self-Refine (Madaan et al., 2023) reported real gains on many tasks. The difference is largely in what the feedback is grounded in.
 
-There is a second, quieter problem. A reviser that fixes the listed issues can break things that were fine. Add the warranty and the price to a 38-word blurb, and it is now 45 words.
+A fix can also introduce another error. Add the price and warranty to a 38-word draft and it might reach 45 words. That repairs two omissions while breaking the 40-word limit.
 
 ## The Concept
 
@@ -50,13 +50,13 @@ There is a second, quieter problem. A reviser that fixes the listed issues can b
 | **Self, unchecked** | The model's own judgement of its own work | Approves, or suggests style changes that don't address the requirements |
 | **Rubric in code** | The brief, turned into checks | Specific, complete problems that nobody can argue with |
 
-Some requirements can't be checked in code, like tone or clarity. For those, the next best thing is a model critic with an explicit rubric. A separate model (or the same model with a different prompt) critiquing against a checklist is much better than "is this good?".
+A word counter can enforce length. For a softer judgement such as tone, give a model critic an explicit checklist. The critic can be a separate model or the writer using a different prompt. Ask which criterion needs work so the writer receives specific feedback.
 
 ### Regressions
 
-A regression is a problem that appears after a revision and wasn't there before. It shows that the reviser fixes items one at a time without re-reading the whole brief.
+A regression is a requirement that a previous draft passed and the revised draft now fails. Compare the old and new issue lists to spot it.
 
-The loop handles regressions by checking again. Your metrics should still show them, because each one costs a round.
+Recheck the whole brief after each edit. Track newly introduced problems as well as total problems so you can see when a revision needs another round to repair its own change.
 
 ## Build It
 
@@ -99,7 +99,7 @@ It turns the brief into code. It looks for:
 - banned words, matched as whole words ("bestow" is fine)
 - a word limit
 
-Each failure is a line the reviser can act on.
+Return one actionable line per failed requirement. A missing price and an excessive word count call for different edits.
 
 `kind()` treats "too long: 43 words" and "too long: 45 words" as the same problem. So a blurb that stays too long isn't counted as a new regression every round.
 
@@ -113,7 +113,7 @@ It drafts, then loops:
 4. Count regressions.
 5. Stop when the rubric passes or the round cap is hit.
 
-The main output is the history of scores per round. It shows whether each round of critique bought anything.
+Read the per-round scores in order. They tell you whether the critique helped the next draft and whether the improvement lasted.
 
 ### Step 3: With a real model
 
@@ -123,7 +123,7 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-All three steps become model calls at temperature 0.7. The rubric still scores every version. So you see how much unchecked self-critique really fixes for your model.
+The live draft, self-review and revision use model calls at temperature 0.7. Keep the rubric fixed across rounds to measure what changed in the text.
 
 Run it several times, and ask:
 

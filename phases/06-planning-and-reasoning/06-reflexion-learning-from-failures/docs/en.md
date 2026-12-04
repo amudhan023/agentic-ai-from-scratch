@@ -1,6 +1,6 @@
 # Reflexion: Learning from Failures
 
-> Try, get a verdict from something outside the model, write down what to do differently, and try again with every lesson written so far. Retrying with only the latest error forgets the earlier ones.
+> Save a short lesson from each failed test run so the next coding attempt can keep earlier fixes as well as address the newest failure.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,17 @@
 
 ## The Problem
 
-An agent writes `parse_duration("1h30m")`. The unit tests say it fails on minutes, on spaces, and on invalid input.
+You're implementing a duration parser that should understand `parse_duration("1h30m")`, tolerate spaces and reject invalid input. The first candidate fails tests in all three areas.
 
-The obvious loop is "show it the error and retry". Here is what happens:
+Give the coder only its newest failure and follow what it remembers between attempts.
 
 1. The retry fixes minutes.
 2. The next run fails on invalid input. The agent fixes that.
 3. It forgets minutes, because the prompt now only mentions invalid input.
 
-That is two steps forward and one back.
+The tests haven't changed, but the prompt has lost the earlier reminder about minutes.
 
-Reflexion (Shinn et al., 2023) gives the agent a memory of its own lessons within a task. After each failed attempt, it writes a short reflection ("I didn't handle minutes"). Every later attempt sees all of them. On coding benchmarks, the paper reported large gains over single attempts, with unit tests as the evaluator.
+Reflexion (Shinn et al., 2023) gives each task a small memory. After a failed attempt, the agent records a concrete lesson, such as “handle minutes as well as hours”. Include all accumulated lessons in the next attempt. The paper reported gains over single attempts on coding benchmarks using unit tests for feedback.
 
 Two conditions make it work:
 
@@ -55,15 +55,15 @@ Two conditions make it work:
 
 ### Running generated code
 
-Generated code is untrusted. So `evaluate()` does this:
+The evaluator runs the candidate separately from the agent. Follow how it handles a bad candidate.
 
 1. Writes the code to a temporary directory.
 2. Runs a test harness in a new interpreter with `-I`. Isolated mode means no user site-packages and no current directory on the path.
 3. Kills the process after 5 seconds.
 
-A crash or an infinite loop becomes a test result. It does not crash your agent.
+A syntax error or a timeout can then become feedback for the next attempt without ending the agent's loop.
 
-This is the minimum. Phase 10 covers real sandboxes: containers, no network, resource limits.
+A temporary directory, a timeout and Python's isolated mode help with test hygiene. They don't restrict the candidate's file or network access. Phase 10 covers stronger isolation, including containers, network controls and resource limits.
 
 ### Reflexion versus episodic memory
 
@@ -91,7 +91,7 @@ reflexion tests passed per attempt: 2/7 -> 5/7 -> 6/7 -> 7/7   solved=True
           reflection: Test 'space between parts' failed (raised ValueError, expected 5400); next time handle spaces.
 ```
 
-The offline coder is a stand-in. `write_code()` generates a parser that handles exactly the cases named in its lessons (minutes, spaces, validation). The offline reflection names one thing, the first failing test, as real reflections usually do. Every candidate really runs against the tests, in a separate interpreter.
+Given a list of lessons, the offline `write_code()` emits a parser with the corresponding features. The scripted reflection names the first failing test. The candidates are fixtures, but each really runs against the tests in a separate interpreter.
 
 What the output shows:
 
@@ -111,7 +111,7 @@ The harness returns a JSON verdict per test: pass, wrong value, or wrong excepti
 
 ### Step 2: `run()`
 
-All three strategies use the same loop. Only what the next attempt sees differs:
+Look at what the next attempt can see. The three policies share the same evaluator and differ in the feedback they keep.
 
 - `reflexion` appends every lesson.
 - `retry` keeps only the newest.
@@ -127,7 +127,7 @@ python3 main.py --live
 
 The model writes the code and the reflections. Its code runs in the same isolated harness.
 
-Read the reflections it writes. Are they specific ("strip spaces before matching") or vague ("be more careful")? Vague reflections are the most common reason Reflexion doesn't help.
+Compare “strip spaces before matching” with “be more careful”. The first gives the coder a change it can try and a test it can run. Inspect the recorded lessons if later attempts keep making the same mistake.
 
 A capable model may solve the task on the first attempt. That is a fine result too. Try a harder spec (Exercise 3).
 
