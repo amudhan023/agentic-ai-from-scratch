@@ -1,6 +1,6 @@
 # Role Design and Specialization
 
-> A role is a contract: what this agent receives, what it must hand back, which tools it may use, and when it's done. Write roles as specs instead of personas, and you can lint a team for gaps and overlaps before running it, generate the prompts, and catch a role that breaks its contract at the handoff.
+> Define what each agent receives, produces and may change so you can check a handoff before the next agent acts.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,14 @@
 
 ## The Problem
 
-Multi-agent frameworks make it easy to declare a team: "You are a world-class researcher", "You are a meticulous editor".
-
-Personas like that describe a mood, not a job. They don't say what the researcher must hand over, who uses it, or when the editor should stop editing. So teams drift:
+If you call one agent a researcher and another an editor, who owns the draft? Who approves it for publication? Neither title tells the runner what to wait for. Here are the kinds of mistakes that can follow.
 
 - The editor rewrites the draft itself, and now two agents own the same document.
 - The researcher produces SEO keywords nobody reads.
 - The writer can publish, because it was given the publishing tool "just in case".
 - The writer and editor send drafts back and forth forever.
 
-All of these are design bugs. You can see them on paper before any model runs, and they're cheap to find if roles are written down in a form code can check.
+Write each job down as data. Then you can catch a missing input or two agents claiming the same output before you spend a model call.
 
 ## The Concept
 
@@ -38,7 +36,7 @@ All of these are design bugs. You can see them on paper before any model runs, a
                                                                    publisher ──► published
 ```
 
-Each role is a small spec. Every field answers one question, and every field can be linted:
+Read the role spec as a set of questions you'd ask a new teammate. The answers also give the linter something concrete to check.
 
 | Spec field | Answers | Linted for |
 |------------|---------|------------|
@@ -51,7 +49,7 @@ Each role is a small spec. Every field answers one question, and every field can
 
 Two design rules sit behind the table.
 
-**One owner per artifact.** If two roles can produce the draft, nobody knows which version is current, and each will undo the other. The editor's job is to return `edit_notes`. The writer owns the draft.
+**Give each artifact one owner.** The writer produces the draft. The editor returns `edit_notes`, so a second draft can't silently replace the one the writer is still revising.
 
 **Specialize by information and permission, not by adjective.** A good specialist has three things a generalist lacks (Lesson 1):
 
@@ -59,7 +57,7 @@ Two design rules sit behind the table.
 2. A narrower tool set.
 3. A checkable output.
 
-Being told it's an expert is not on the list.
+Calling someone an expert gives the runner no way to check any of those limits.
 
 ## Build It
 
@@ -68,7 +66,7 @@ cd code
 python3 main.py
 ```
 
-No model is needed. Specs, the linter and the prompt generator are plain code. The pipeline run uses scripted outputs, two of which break their contracts on purpose.
+Run the linter and prompt generator offline. A scripted pipeline then produces two deliberately invalid outputs so you can see which checks belong at runtime.
 
 ### Step 1: roles as data
 
@@ -94,9 +92,7 @@ Lint: first draft of the team
   - loop: editor <-> writer with no revision limit
 ```
 
-Eight problems, and each one is a real failure mode. The most interesting is the missing `approval`. Left alone, the publisher either waits forever or someone hacks around it, which usually means publishing unchecked.
-
-The fix was a new role, `fact_checker`, that owns `approval`. It was not more instructions to the publisher. After the fix:
+Follow the missing `approval`. The publisher needs it, but nobody produces it. Adding another sentence to the publisher's instructions would leave that dependency unresolved. The fixed team adds a `fact_checker` that owns the approval.
 
 ```text
 Lint: revised team
@@ -145,7 +141,7 @@ The specs pass lint, but a model can still ignore them. Here:
 - The editor rewrote the draft anyway.
 - The fact-checker approved without listing what it checked.
 
-Checking each output against its spec (Phase 1 · Lesson 7) catches both at the handoff. The pipeline then stops before the side effect, so nothing gets published.
+The runner checks each handoff against the role's output spec (Phase 1 · Lesson 7). Both unexpected outputs fail before the publisher can act.
 
 ### Step 5: permissions follow the spec
 
@@ -158,7 +154,7 @@ Permissions by role
   publisher     tools=['publish_post']  side effects=['publish_post']
 ```
 
-Exactly one role can change the outside world, and it only runs on a passing approval.
+The publisher is the team's only role with permission to act outside the pipeline, and it needs a passing approval before it runs.
 
 ### Run the tests
 
@@ -175,7 +171,7 @@ python3 -m unittest -v
 | LangGraph | Node functions with typed state in and out |
 | Your own | A YAML or JSON file per team, linted in CI like any other config |
 
-Whatever the framework, keep the contract fields (inputs, outputs, tools, done) in data, not only inside prompt prose.
+Store inputs, outputs, tools and completion conditions as data. Then the runner can enforce the same role contract that the prompt explains to the model.
 
 ## Ship It
 

@@ -1,6 +1,6 @@
 # Handoffs Between Agents
 
-> A handoff passes the conversation, not a subtask: the next agent takes over talking to the user. The transfer itself is easy, a tool call. The hard part is choosing what travels with it, because the next agent knows only what you give it.
+> A handoff moves an ongoing conversation to another agent, along with the facts that agent needs to help the user.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,23 +16,9 @@
 
 ## The Problem
 
-Lesson 2's workers never talked to the user. They got a subtask, did it, and reported back to the orchestrator.
+A customer asks about a duplicate charge and an app crash. Triage sends them to billing, billing issues a refund, and tech support takes over the crash report. Unlike a worker returning a result to a manager, tech support now speaks directly to the customer.
 
-Customer support doesn't fit that shape. Picture the flow:
-
-1. A person writes in.
-2. Triage works out it's billing.
-3. Billing fixes the charge, then notices the app crash.
-4. Billing passes the person to tech support.
-
-Each step is a specialist taking over the *same conversation*.
-
-Anyone who has been transferred between departments knows how this fails. There are two ways, and agents have both:
-
-- **Too little context.** "Can I have your account number again?" The second agent didn't get what the first one learned.
-- **Too much context.** They got a 40-minute transcript and missed the one line that mattered.
-
-Agents also have a third failure that humans rarely manage: two agents passing the customer back and forth forever.
+What should travel with that transfer? Missing the account number means asking the customer again. Sending forty minutes of unrelated chat can bury the app version. The runner also needs a way to stop billing and tech support from sending the same customer back and forth.
 
 ## The Concept
 
@@ -62,18 +48,13 @@ Agents also have a third failure that humans rarely manage: two agents passing t
 
 ### Guards
 
-A handoff is a tool call, so you can validate it like one (Phase 2 · Lesson 3):
+Validate the proposed transfer just as you would another tool call (Phase 2 · Lesson 3). Before changing the active agent, check the following.
 
 - Is this transition allowed?
 - Is there a reason?
 - Does the payload have the required fields?
 
-Then add the conversation-level guards:
-
-- a limit on total handoffs
-- detection of A → B → A → B ping-pong
-
-When a guard trips, hand the conversation to a human along with the history. Don't keep guessing.
+Track the route as well as the current transfer. Set a limit on handoffs and look for repeated transitions such as A → B → A → B. If either guard trips, give a human the conversation and its history.
 
 ## Build It
 
@@ -82,9 +63,7 @@ cd code
 python3 main.py
 ```
 
-Each agent's "model" is a scripted policy: a few lines that decide, from what the agent can see, whether to ask the user, call a tool, transfer, or answer.
-
-The policies are identical in every run. Only the context each agent receives changes, and that is the variable this lesson is about.
+The demo uses a small scripted policy for each specialist. From the messages it sees, the policy can ask the user a question, call a tool, transfer, or reply. The policies stay fixed across all three runs so you can isolate the effect of changing the handoff context.
 
 ### Step 1: the transfer is a tool call
 
@@ -95,7 +74,7 @@ return {"handoff": "tech", "reason": "billing resolved; app crash remains",
                     "app_version": ...}}
 ```
 
-In a model-driven system this is a function the model calls, `transfer_to_tech(reason, ...)`. The runner checks it, records it, and switches `convo.active`.
+With a live model the transfer looks like a function call, such as `transfer_to_tech(reason, ...)`. The runner validates and logs the request before changing `convo.active`.
 
 ### Step 2: what the next agent sees
 
@@ -110,7 +89,7 @@ def context_for(convo, policy, incoming, since):
     return head + convo.history[since:]
 ```
 
-`since` is where the agent took over. After a handoff the agent always sees its own tool results and the user's replies.
+The `since` index marks the turn where this agent took over. Its view includes the incoming handoff plus the user's replies and its own tool results from that point forward.
 
 ### Step 3: run the same conversation three ways
 
@@ -140,12 +119,7 @@ Handoff carries: structured
   refunds: [('C-1042', 49.0)]; questions back to the user: 0
 ```
 
-What happened in the summary run:
-
-- The summaries were reasonable sentences. They still lost the customer ID and the app version, so the user had to repeat them three times.
-- The tech agent also never learned the refund was done.
-
-The structured payload carried exactly what the next agent needed.
+Read the summary run from the customer's point of view. The summaries sound reasonable, yet the customer has to repeat information three times because the customer ID and app version fell out. Tech support also misses the completed refund. The structured handoff includes fields for those facts.
 
 ### Step 4: what it costs as conversations grow
 
@@ -180,7 +154,7 @@ A handoff without the required payload
   [triage] handoff to billing blocked: payload missing ['customer_id', 'done']; escalating to a human
 ```
 
-An "invoice page shows an error" really is both billing and tech. Two agents that each think it's the other's problem will bounce it forever. The guard turns that into an escalation after one round trip.
+An invoice page that shows an error plausibly belongs to either team. Here the repeated route triggers escalation after one round trip, so the customer reaches someone who can resolve ownership.
 
 ### Run the tests
 

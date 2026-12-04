@@ -1,6 +1,6 @@
 # Agent-to-Agent (A2A) Protocol
 
-> MCP connects an agent to tools. A2A connects an agent to another agent it doesn't control: built by another team or company, running elsewhere, with its own model and data. You see its card, send it messages, and track a task through states until it hands back artifacts. What happens inside stays inside.
+> With Agent2Agent (A2A), your agent can discover a remote agent's skills, ask it to do a job, and track the result.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,22 +16,9 @@
 
 ## The Problem
 
-Everything in this phase so far used agents you wrote, in one process, sharing your code and your model. Real organisations don't look like that:
+Suppose another team owns the hotel booking service. You can ask for a reservation without importing its code or seeing its prompts, model or private data. The same arrangement works with a finance team's expense agent or a partner's logistics agent.
 
-- The travel team has a booking agent.
-- The finance team has an expense agent.
-- A partner company offers a logistics agent.
-
-Your agent wants to delegate to them. But it can't import their code, doesn't know which model they use, and shouldn't see their prompts or internal data.
-
-You could wrap each one as an MCP tool. For a simple request and response, that works. But an agent isn't a function:
-
-- A booking can take minutes.
-- It may need to ask a follow-up ("what's your budget?").
-- It produces documents, not one return value.
-- It might be cancelled halfway.
-
-That needs a protocol built around tasks and conversations between peers. That protocol is A2A.
+A booking might take minutes, pause for a nightly budget, produce a confirmation document, or be cancelled before it finishes. A2A gives both sides a task ID and a common way to exchange messages about that work.
 
 ## The Concept
 
@@ -54,7 +41,7 @@ That needs a protocol built around tasks and conversations between peers. That p
 | Multi-turn | `input_required` round trips (Phase 7 · Lesson 8) | `TASK_STATE_INPUT_REQUIRED` and follow-up messages on the same task |
 | Discovery | `server/discover`, `tools/list` | The Agent Card |
 
-They compose. A remote A2A agent probably uses MCP servers internally. Your host might expose "delegate to the hotel agent" to its model as a tool.
+You can use both protocols in one trip. Your model might see “delegate to the hotel agent” as a tool. Behind that tool, the host uses A2A to contact the agent, which can use MCP to reach its own tools.
 
 ### Core objects in v1.0
 
@@ -88,7 +75,7 @@ cd code
 python3 main.py
 ```
 
-Both agents run on localhost. The remote hotel agent is scripted, standing in for whatever model or system sits behind a real A2A endpoint. A client never sees it anyway.
+The hotel agent and its client both run on localhost. The hotel replies follow a script. From the client's side, the interface looks the same whether the hotel uses a model or ordinary code.
 
 ### Step 1: the card
 
@@ -106,10 +93,7 @@ Both agents run on localhost. The remote hotel agent is scripted, standing in fo
    skills: [('book-hotel', ['travel', 'hotel', 'booking'])]
 ```
 
-The client does two things with the card:
-
-1. It picks the interface whose binding and version it speaks.
-2. It reads the skills' descriptions, tags and examples the way a host reads tool descriptions, to decide whether this agent fits the job.
+Read the card before sending the booking. Select an interface whose binding and version the client supports. Then read the advertised skill descriptions, tags and examples to decide whether this agent handles hotel requests.
 
 ### Step 2: a multi-turn task
 
@@ -129,7 +113,7 @@ task = client.call("SendMessage", {"message": reply})["task"]
    artifact 'booking': {"hotel": "Casa Azul", "city": "Lisbon", "nightly_eur": 128, "nights": 2, "confirmation": "HB-C23CCF"}
 ```
 
-Two things to notice:
+The follow-up has to supply a budget and identify the booking it belongs to. Check both in the exchange above.
 
 - The answer went back as a `data` part: structured JSON, not prose. The remote agent doesn't have to parse "about a hundred and fifty".
 - The artifact has both kinds of part: a text part for a person, a data part for code.
@@ -142,14 +126,14 @@ Two things to notice:
 | Poll | `configuration.returnImmediately`, then `GetTask` | Medium tasks |
 | Stream | `SendStreamingMessage`, if the card says `streaming: true` | You want progress as it happens |
 
-Polling:
+If the client only needs occasional updates, it can ask for the current task state by polling.
 
 ```text
 3. returnImmediately, then poll GetTask
    states seen: TASK_STATE_WORKING -> TASK_STATE_COMPLETED; result: Booked Alfama Rooms, 96 EUR/night, 2 nights.
 ```
 
-Streaming:
+For incremental updates, keep the connection open and read the server-sent events (SSE).
 
 ```text
 4. SendStreamingMessage: events as they happen
@@ -158,9 +142,9 @@ Streaming:
    statusUpdate: TASK_STATE_COMPLETED
 ```
 
-Each SSE event's `result` holds one of `task`, `message`, `statusUpdate` or `artifactUpdate`.
+Inspect `result` in each event. Its field tells you whether the event carries a `task`, `message`, `statusUpdate` or `artifactUpdate`.
 
-For tasks that take hours, A2A also defines push notifications to a client webhook. This server doesn't offer them (`pushNotifications: false`).
+A client handling a task that takes hours might prefer a webhook notification. This card advertises `pushNotifications: false`, so use one of the other options here.
 
 ### Step 4: cancel and errors
 

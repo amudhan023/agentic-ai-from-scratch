@@ -1,6 +1,6 @@
 # When One Agent Is Not Enough
 
-> Split an agent when you can name the pressure: too many tools to choose between, more context than one window holds, independent work that could run in parallel, or parts that need different permissions. Splitting without one of those just adds calls, handoffs and new ways to fail.
+> A second agent can help when a task has too many similar tools, too much context, independent work, or steps that need different permissions.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,9 @@
 
 ## The Problem
 
-Multi-agent systems are easy to draw: a planner box, three worker boxes, arrows between them.
+A support agent sees four tools named `search`. A request to find an incident belongs in the ticket system, but the agent searches the calendar. Would giving each domain its own agent help? First try giving the tools clearer descriptions.
 
-They are expensive to run and hard to debug. Every arrow is a model call, a context handoff and a place for information to get lost (Phase 8 · Lessons 11 and 12). Most tasks that seem to need a team are handled better by one agent with good tools.
-
-Some tasks really are different:
-
-- An agent given every tool in the company picks the wrong `search`.
-- An agent researching three vendors drags all three vendors' pages through every later call, until the window overflows.
-- An agent that reads untrusted email shouldn't hold the payment tool.
-
-So the question is not "would more agents be cool?" Ask two things instead:
-
-1. Which of these pressures do I have?
-2. Is splitting the cheapest fix?
+Look for the same choice elsewhere. Three researchers can read vendor reports in separate windows. An email reader can pass a limited record to a payment service without having payment privileges itself. For each split, identify the problem it solves and compare it with the simplest change you could make to one agent. Phase 8 · Lessons 11 and 12 cover the extra failure modes and cost.
 
 ## The Concept
 
@@ -40,13 +29,7 @@ So the question is not "would more agents be cool?" Ask two things instead:
 | Parallelism | Long sequential runs of independent work | Parallel tool calls in one agent (Phase 2 · Lesson 4) | Each part needs its own multi-step loop |
 | Separation of trust | Untrusted input and dangerous tools in one context | Approval gates (Phase 2 · Lesson 8) | One part must never be steerable by another's input (Phase 12) |
 
-Every split has a price:
-
-- a **routing or delegation step that can itself be wrong**
-- more model calls
-- a handoff where details get lost
-
-A router is a new classifier with its own error rate. The chance of getting the right tool is roughly the router's accuracy times the specialist's.
+Routing introduces another decision. First the router must pick the right domain. Then the specialist must pick the right tool within that domain. Multiply the chance of correct routing by the chance of a correct choice *given* correct routing. Allow for the extra call and for details that might disappear in the handoff.
 
 ## Build It
 
@@ -55,20 +38,11 @@ cd code
 python3 main.py
 ```
 
-The tool picker here is a stand-in:
-
-- It chooses the option whose name and description share the most words with the request. Ties go to the first option.
-- It confuses similar tools for the same reason models do: overlapping names and descriptions.
-- Its numbers describe this toy, not any real model.
-- `--live` asks a real model to pick instead.
+The offline picker compares words in the request with words in each tool's name and description. It picks the closest match, breaking ties in list order. This gives you a repeatable way to study overlapping descriptions. Use `--live` to compare the same requests with a model.
 
 ### Step 1: 24 tools, four of them called `search`
 
-The setup:
-
-- Four domains: docs, tickets, CRM, calendar.
-- Six tools each, with the same verbs in every domain: `search`, `get`, `create`, `update`.
-- 24 requests, each with a known right answer.
+The test has 24 labelled requests and four domains (docs, tickets, CRM and calendar). Each domain offers six tools. Verbs including `search`, `get`, `create` and `update` appear in multiple domains.
 
 ### Step 2: one agent versus a router
 
@@ -91,10 +65,9 @@ Tool choice with 24 tools (word-overlap stand-in)
   router (specific domains) + specialist   20/24 right, 48 calls, ~194 tokens of options per request
 ```
 
-What the numbers say:
+Compare the first two rows. Shortening the specialist's list reduced the number of tokens per request, but vague descriptions sent five requests to the wrong domain. A specialist can't select a tool outside its own list.
 
-- **Vague domain descriptions made things worse.** The router sent five requests to the wrong specialist, and no specialist can recover from that.
-- **Specific descriptions helped a little.** With domain text in the words requests actually use (ids like `INC-311`, verbs like "report a bug"), routing fixed the cross-domain confusion. It beat one agent by one request, at twice the calls.
+Next look at the specific router. Descriptions that mention phrases like “report a bug” and IDs like `INC-311` helped it finish one request ahead of the single agent. That extra success took twice as many calls.
 
 ### Step 3: read the misses
 
@@ -115,15 +88,11 @@ What the numbers say:
     'Show event EVT-3': picked calendar.search, wanted calendar.get
 ```
 
-Only one of the single agent's misses crossed domains: "set up a meeting" went to the CRM's `log_call`.
-
-The rest are `get` versus `search` inside one domain. That is a tool-description problem, and splitting can't fix it. "Get a document by its id" never says "open".
-
-Improve the descriptions and both designs improve, for no extra calls.
+Look at “Open document DOC-88.” Both designs chose document search. The tool for getting a document by ID never mentions “open.” Adding that word can help either design without an extra call. Of the single agent's five misses, only “Set up a meeting” went to the wrong domain. It landed on the CRM's `log_call`.
 
 ### Step 4: context pressure
 
-Three independent research threads each produce tool results of a few thousand tokens.
+For the context experiment, follow three researchers who study pricing, security and integrations. Each brings back several thousand tokens of material.
 
 ```text
 Context: three research threads (16000-token window)
@@ -136,13 +105,9 @@ Context: three research threads (16000-token window)
   (each call re-reads its own context; workers never re-read each other's results)
 ```
 
-Why the split is cheaper per unit of work:
+Compare peak size with total reading. A single window holds 31,100 tokens at its largest. The pricing, security and integrations workers each fit within 16,000. A worker rereads only its own thread, and the lead receives three 400-token summaries.
 
-1. Each model call re-reads the whole context. One agent pays for the pricing pages again while it researches integrations.
-2. Separate windows avoid that.
-3. The lead only reads three 400-token summaries.
-
-Don't over-read the total. In practice, teams of agents do more work than one agent (more searches, more checking). Anthropic reported that its multi-agent research system used about 15 times the tokens of a chat, against about 4 times for a single agent. The split saves tokens per unit of work, then usually does more work.
+This comparison holds the work fixed. Anthropic reported about 15 times a chat's token use for its multi-agent research system and about four times for a single agent. Extra searches and checks can use up the savings from smaller windows.
 
 ### Step 5: the decision
 
@@ -168,10 +133,7 @@ Decisions
     -> one agent: fits one agent: small tool set, one window
 ```
 
-The thresholds (12 tools, a 16,000-token window) are placeholders. Set yours from your own traces:
-
-- the tool count where choice errors start to climb
-- your model's effective window
+Treat 12 tools and 16,000 tokens as starting values for this example. In your own traces, find where tool-choice errors rise and where earlier material starts getting lost.
 
 ### Run the tests
 

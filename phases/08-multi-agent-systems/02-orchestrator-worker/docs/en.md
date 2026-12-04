@@ -1,6 +1,6 @@
 # Orchestrator–Worker
 
-> One agent plans, several agents work in parallel, one agent writes the answer. It's the most useful multi-agent pattern, and the easiest to overuse.
+> An orchestrator splits a task into independent jobs, sends each to a worker, and combines the results into one answer.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,9 @@
 
 ## The Problem
 
-A single agent with a long task does everything in sequence, in one ever-growing context window.
+Suppose you need a comparison of two frameworks and a list of risks. In one conversation the second investigation has to wait for the first, and its context already contains the first framework's research.
 
-Ask it to research two frameworks, compare them, and list the risks. You get three jobs in one transcript:
-
-- The early research crowds out room for the analysis.
-- Nothing runs in parallel.
-
-The obvious fix is several agents. But "several agents" without structure becomes a group chat. Agents talk past each other, repeat work and burn tokens.
-
-You need a shape. The most reliable one has three roles:
-
-1. A **manager** who plans and delegates.
-2. **Specialists** who work independently.
-3. An **editor** who merges the results.
+Give one agent the job of planning, let specialists investigate in separate windows, then have an editor assemble what they found. The plan tells each specialist what to cover so both workers don't spend their time answering the same question.
 
 ## The Concept
 
@@ -43,40 +32,25 @@ You need a shape. The most reliable one has three roles:
 | **Work** | Workers, in parallel | One subtask each, in a fresh context | Findings |
 | **Synthesize** | Synthesizer | Task + every worker's findings (and failures) | The final answer |
 
-Workers don't talk to each other. That's the point. Each gets a small, focused context, and they can run at the same time.
+Give each worker just its assignment and enough background to complete it. Because workers never wait for one another's messages, they can run concurrently.
 
 ### The plan is a contract
 
-Code parses the orchestrator's output, so it must be structured and **validated**:
+A model writes the plan, but code dispatches the jobs. Check these conditions before starting any worker.
 
 - JSON only, shaped like `{"subtasks": [{"role": ..., "task": ...}]}`
 - every role comes from a fixed list (`researcher`, `analyst`, `critic`)
 - between 1 and `max_workers` subtasks
 
-What happens when validation fails:
-
-1. The *reason* goes back to the orchestrator as feedback for one retry ("unknown role 'poet'").
-2. If that fails too, degrade gracefully to a single worker.
-
-A bad plan should never crash the run.
+If the plan fails a check, send the reason back to the planner. For example, “unknown role 'poet'” tells it which field to fix. Allow one repair attempt. After a second invalid plan, send the task to one worker so the run can continue.
 
 ### Failures are findings
 
-A worker can crash, time out, or return garbage.
-
-- The orchestrator records the error and passes it to the synthesizer as `FAILED: …`.
-- A good synthesizer then says what's missing. It doesn't quietly pretend the analysis happened.
+If a worker crashes, times out or produces unusable output, mark its contribution as missing. The orchestrator passes an error such as `FAILED: …` to the synthesizer. The final answer should tell the reader which part of the analysis is missing.
 
 ### Coordination has a price
 
-A single call costs 1 model call. Orchestrator–worker with 3 workers costs **5**: plan + 3 workers + synthesis. Each worker also re-reads instructions, and the synthesizer re-reads everything.
-
-Use the pattern when both of these hold:
-
-- the subtasks are genuinely independent
-- parallel speed or focused context pays for the overhead
-
-Otherwise, one good agent wins.
+For three workers, budget five model calls. One writes the plan, three do the work and one combines the findings. The workers also read instructions, and the final call reads their reports. Pay this cost when the jobs can proceed independently and a shorter wait or a smaller context helps.
 
 ## Build It
 
@@ -87,11 +61,7 @@ python3 main.py
 
 ### Step 1: Parse and validate the plan
 
-`parse_plan` does three things:
-
-1. It finds the JSON object even when the model wraps it in prose ("Here is the plan: {…}").
-2. It checks every role and task.
-3. It raises `PlanError` with a reason precise enough to send back to the model.
+Start at `parse_plan`. It extracts the JSON object even if the response begins with “Here is the plan.” It then checks each role and task. On failure it raises `PlanError` with the reason the planner needs for its retry.
 
 ### Step 2: Orchestrate
 
@@ -112,7 +82,7 @@ answer = call(SYNTHESIZER, f"Task: {task}\n\nFindings:\n{findings}")   # 3. fan 
 
 ### Step 3: Count the cost
 
-Every model call goes through one `call()` wrapper that counts calls and characters. Characters ÷ 4 is a rough token estimate, good enough to compare patterns. The demo prints:
+Follow the calls through `call()`. The wrapper counts calls and characters. Dividing the character count by four gives a rough token estimate for comparing these runs.
 
 ```text
 cost: 5 model calls, ~598 tokens (1 plan + 3 workers + 1 synthesis)
@@ -124,7 +94,7 @@ cost: 5 model calls, ~598 tokens (1 plan + 3 workers + 1 synthesis)
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 main.py
 ```
 
-Here's an actual run from building this lesson, on a laptop with Ollama:
+The following output comes from the original lesson's laptop run with Ollama.
 
 ```text
 workers:
@@ -135,11 +105,9 @@ workers:
 cost: 5 model calls, ~4151 tokens (1 plan + 3 workers + 1 synthesis)
 ```
 
-Three lessons are in that output:
+The thread pool submitted three jobs concurrently, but Ollama served them one at a time on this machine. The analyst timed out in the queue. The synthesizer still returned the findings it had and explained the gap.
 
-1. **"Parallel" depended on the server.** Ollama processed the three workers one at a time on this machine, so the queued analyst blew through its timeout. Parallelism is a property of your inference backend, not your thread pool.
-2. **Isolation worked.** The run still finished. The synthesizer's answer said the analyst had timed out and that more research was needed. That's honest degradation.
-3. **The cost was real.** About 4,150 tokens, against a few hundred for one direct question. The small model's answer was also vaguer than the scripted one. More agents did not mean a better answer.
+Check the cost alongside the answer. The run used about 4,150 tokens, compared with a few hundred for a direct question, and the small model's answer was vaguer than the scripted one.
 
 ### Run the tests
 
@@ -166,7 +134,7 @@ Seven tests cover:
 | Claude Agent SDK | A lead agent delegates to subagents, each with its own context window |
 | CrewAI | `Process.hierarchical` with a manager LLM assigning tasks to the crew |
 
-Anthropic's multi-agent research system uses this shape. Their write-up reports large gains on broad research questions and much higher token use than single-agent chat. That's the same trade-off you just measured.
+Anthropic describes using this pattern for broad research questions. It reports gains on those questions along with substantially higher token use. Compare both measures when you try it on your own workload.
 
 ## Ship It
 

@@ -1,6 +1,6 @@
 # The Cost of Coordination
 
-> Every extra agent re-reads instructions, receives a handoff, and writes something another agent must read. That coordination is paid for in tokens and seconds. Whether it pays off depends on prices, on prompt caching, and on how much better the multi-agent design really is on your task. This lesson builds the bill so you can check.
+> Compare the cost, wait time and success rate of agent designs on the same task before adding another worker or supervisor.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,18 +16,13 @@
 
 ## The Problem
 
-Anthropic reported that agents use about 4x the tokens of a chat, and multi-agent systems about 15x. Their multi-agent research system also did much better on breadth-first questions. Both facts are true at once.
+Would you pay more for a better vendor comparison? You need two numbers to decide how much more is reasonable. Measure the cost of each design and the extra chance that it finishes successfully.
 
-So "is multi-agent worth it?" has no general answer. You need two things for your own task:
-
-1. The bill for each design.
-2. Your own measured success rate for each design.
-
-This lesson builds the first. It leaves a clear place to plug in the second.
+Anthropic reported about four times a chat's token use for agents and about 15 times for multi-agent systems, along with better results on broad research questions. Those findings motivate the comparison. Here you'll calculate costs and see where your own success measurements go.
 
 ## The Concept
 
-Three formulas drive everything:
+Build the estimate one call at a time. Use these formulas to distinguish the bill from the time the user waits.
 
 ```text
 cost    = (input − cached) × price_in  +  cached × price_cached  +  output × price_out
@@ -45,7 +40,7 @@ Coordination tokens come from four places:
 | Results passed up | Each worker's summary goes back into the lead's context |
 | Agents reading each other | Debate: every agent reads every other agent's answer |
 
-Then the decision rule. If a multi-agent design succeeds with probability p₂ and costs Δ more than a single agent with probability p₁, it pays off for a task of value V when:
+Let p₁ be the single agent's success rate and p₂ the team's. For a task worth V, multiply the improvement in success probability by V. Compare that expected gain with the extra cost Δ.
 
 ```text
 V × (p₂ − p₁) > Δ        that is:        V > Δ / (p₂ − p₁)
@@ -59,11 +54,11 @@ python3 main.py
 python3 main.py --prices 1.0 5.0 0.1    # your $/1M input, output, cached input
 ```
 
-**Every price, latency and success rate in this lesson is an assumption**, stated at the top of `main.py`. The numbers show how the patterns compare. They are not measurements of any real model or provider.
+Look at the assumptions near the top of `main.py` before reading the totals. The prices, latencies and success rates are inputs you can vary. They don't come from measurements of a provider.
 
 ### Step 1: model each pattern as a list of calls
 
-Each call records its input tokens (split into work and coordination), its output, how much of the input is cacheable, and which stage it runs in. Here is the orchestrator–worker pattern:
+For each call, record input and output tokens, how much input can be cached, and which input pays for coordination. The stage number tells you which calls can run together. Here's how that looks for the orchestrator and its workers.
 
 ```python
 def orchestrator_worker():
@@ -83,11 +78,11 @@ def orchestrator_worker():
     return r
 ```
 
-The three vendors run in parallel, so each step number is shared. That is why latency can drop.
+The three vendor workers share stage numbers because they can run together. You still pay for each worker, but that stage takes only as long as its slowest worker in this model.
 
 ### Step 2: the bill
 
-The task is to compare 3 vendors. Assumed prices: $3.0 per million input tokens, $15.0 output, $0.3 cached input.
+The comparison covers three vendors. Per million tokens, the example charges $3.0 for ordinary input, $15.0 for output and $0.3 for cached input.
 
 | Pattern | Calls | Tokens in | Out | Overhead | Cost | Cost with caching | Latency |
 |---------|-------|-----------|-----|----------|------|-------------------|---------|
@@ -129,7 +124,7 @@ lead     2 calls:  1,500 work tokens,  1,500 coordination tokens
 worker   9 calls: 15,750 work tokens,  6,300 coordination tokens
 ```
 
-Most of the workers' coordination cost is the 600-token system prompt, re-read on all nine calls. So the cheapest optimisation is to trim the shared instructions, or cache them.
+Look for repeated text first. Each of nine worker calls includes the same 600-token system prompt. Trimming it removes tokens every time. Caching it lowers the price of repeated input if your provider supports it.
 
 ### Run the tests
 
