@@ -1,6 +1,6 @@
 # Retrieval as a Tool
 
-> A pipeline searches once, with the user's words, every time. An agent with a search tool decides whether to search, searches again with what it learned, and says "not documented" when the tool says nothing matched.
+> Let the model search when it needs evidence, use a result to guide another search, and report when the documents don't answer the question.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Lesson 1's pipeline has one fixed shape: search with the question, answer from the top chunk. That shape is wrong for much of what a real assistant hears.
+A single search works well for a direct handbook question. Consider what happens if you run exactly that same search-and-answer sequence for every message a user sends.
 
 | User says | Pipeline does | Should do |
 |-----------|---------------|-----------|
@@ -24,20 +24,20 @@ Lesson 1's pipeline has one fixed shape: search with the question, answer from t
 | "Who would stand in for the payments escalation contact?" | One search; finds Dana, never Dana's deputy | Search, read the name, search again |
 | "Is there a student discount on kettles?" | Answers with the kettle warranty | Say it isn't documented |
 
-Lesson 5 fixed some of this with query transformations, but still inside a fixed pipeline. The more general fix is to stop deciding the retrieval steps in code. Give the model retrieval as one of its tools, and let it decide. This is what people usually mean by **agentic RAG**.
+Lesson 5 changes the query inside a predefined workflow. Here you give the model a search tool and a document reader. The model chooses whether either tool is needed and can use what it learns to plan a second lookup. This is one form of **agentic RAG**.
 
 ## The Concept
 
 ### Retrieval in the loop
 
-This is the agent loop from Phase 3, with two tools:
+The Phase 3 loop stays the same. These are the two actions the model can request.
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
 | `search_docs` | `query`, optional `k` | `[id] (score) text` lines, or "No results above 0.35 (best was 0.26)..." |
 | `read_doc` | `doc` | The whole document, for when a chunk isn't enough |
 
-The model chooses the query (its own rewrite, as in Lesson 5) and reads the results. Then it picks one of four moves:
+After each search the model sees the text and scores. It can use those observations to decide what to do next.
 
 1. Answer.
 2. Search again with new words.
@@ -92,7 +92,7 @@ python3 main.py
            calls: search_docs('Is there a student discount on kettles')
 ```
 
-The offline agent is `scripted()`, a deterministic policy. It reads the messages the way a tool-using model would:
+The offline run uses `scripted()` to make each decision repeatable. Follow its choices in the conversation history.
 
 1. Skip search for small talk.
 2. Search with the question.
@@ -100,13 +100,13 @@ The offline agent is `scripted()`, a deterministic policy. It reads the messages
 4. Say "not documented" when the tool reports no results.
 5. Otherwise, answer from the top result.
 
-Know its limits. The follow-up rule is written for this kind of question. Deciding *when* a follow-up search is needed is exactly the judgement a real model has to make, and the live run tests it.
+The script recognizes the example that needs a follow-up. With a live model, check whether the model recognizes that need on its own.
 
-Look at the context sizes too. The agent reads less on the single-hop and undocumented questions, because the threshold dropped weak results. It read one line instead of three.
+Also compare the characters read. For the single-hop and undocumented questions, filtering weak matches leaves the agent one line to read instead of three.
 
 ### Step 1: `search_docs()`
 
-It scores every chunk and keeps the top `k` with a score of at least `min_score`. Then it formats them for a model.
+`search_docs()` scores the chunks, takes up to `k` that reach `min_score`, and formats each match with its ID and text.
 
 When nothing passes, it says so and reports the best score. That way the model, and you in the logs, can see how close it was.
 
@@ -122,7 +122,7 @@ Unknown tools come back as error strings. The loop records every call and how ma
 
 ### Step 3: `pipeline()`
 
-This is Lesson 1 in four lines. It uses the same `search_docs` without a threshold, so the comparison is only about who decides.
+The baseline calls the same search function with its threshold disabled. Differences in the results can therefore come from both the agent's search decisions and the threshold.
 
 ### Step 4: With a real model
 
@@ -139,7 +139,7 @@ Check four things in the `calls` line:
 3. On the multi-hop question, does it search a second time with the name, or just answer "Dana Okafor"?
 4. On the discount question, does it trust "No results", or answer from general knowledge?
 
-Small models often fail the second search and the "no results" case. That is the new failure mode from the table above.
+If the model stops after the first search, inspect that result for the name needed by the next query. If it guesses after an empty result, inspect how the tool reported that gap.
 
 ### Run the tests
 

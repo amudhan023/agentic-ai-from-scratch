@@ -1,6 +1,6 @@
 # Self-Correcting RAG
 
-> Retrieval being right doesn't make the answer right. Check every sentence against the chunk it cites, send the failures back for revision, and when it still can't be verified, say so instead of shipping it.
+> Check each claim against its cited passage, give the writer specific feedback, and return a partial answer when a revision still lacks support.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,13 +16,13 @@
 
 ## The Problem
 
-Lesson 1 split failures into retrieval failures and reading failures. This lesson is about the second kind. The right chunks are in the prompt, and the answer is still wrong. Three examples:
+Suppose a reply cites the right refund policy but changes the number of days. The reader had the right document in front of it. How can you catch that mistake before the reply reaches the customer? Consider three cases.
 
 1. "Refunds take **3** business days", when the chunk says 5.
 2. "It is free for loyalty members [shipping#3]", citing a chunk that was never retrieved.
 3. "Loyalty members get it at a discount [shipping#2]", citing a real chunk that says nothing about loyalty members.
 
-These are the errors users screenshot. They are also checkable. A changed number, an invented citation and an unsupported claim can all be caught before the answer leaves your system, often without another model call.
+Each case leaves something you can check against the retrieved text. Start with inexpensive checks for an unknown citation, a changed number or words that the cited passage doesn't contain.
 
 ## The Concept
 
@@ -36,7 +36,7 @@ These are the errors users screenshot. They are also checkable. A changed number
 | Stop | Code | All sentences pass, or the revision cap is reached |
 | Degrade | Code | Keeps only verified sentences; tells the user something was left out |
 
-This is the core idea of Self-RAG (Asai et al., 2023). There, a model is trained to emit reflection tokens that grade its own retrieval and generations. Here the grading is plain code. That makes it cheaper, deterministic and testable. It also makes it narrower.
+Self-RAG (Asai et al., 2023) trains a model to produce reflection tokens that grade retrieval and generation. This example borrows the idea of checking a draft but implements a few explicit rules in code. Each rule is easy to test, and each catches only a limited class of mistakes.
 
 ### The checks, in order
 
@@ -48,13 +48,13 @@ This is the core idea of Self-RAG (Asai et al., 2023). There, a model is trained
 | Under 60% of the sentence's content words are in the cited chunk | Claims the source doesn't make | Free |
 | (Optional) a model judges "does this chunk support this sentence?" | Paraphrases the word check misses | One call per sentence |
 
-Numbers get their own check because they matter most and paraphrase least. "Five" versus "5" is a formatting problem to handle. "3" versus "5" is never a paraphrase.
+Check figures separately from word overlap. Two sentences can share almost every word and still disagree about a price or a deadline. Normalizing “five” and “5” is a formatting decision. Replacing 3 with 5 changes the claim.
 
 ### When to give up
 
-A model told "this sentence isn't supported" sometimes fixes it. Sometimes it rewords it into another unsupported sentence. Sometimes it repeats it.
+Feedback lets a writer correct a claim, but another draft may repeat the error or introduce a new one. A passing word-overlap check also can't prove that a sentence follows from a source.
 
-So cap the revisions (two here). Then return what you *can* verify, and say plainly that you left something out. A shorter true answer beats a longer one with an invented discount in it.
+Allow two revisions. If the last draft still fails a check, return the sentences that pass and tell the reader why part of the answer is missing.
 
 ## Build It
 
@@ -84,7 +84,7 @@ Q: Is a dropped kettle covered?
   -> verified: No. Damage from dropping the appliance is not covered by the two-year warranty [warranty#1].
 ```
 
-The offline drafts in `DRAFTS` are hand-written. They show three common mistakes and what revisions of them might look like. They are not recorded model output. The checks are real code, and they would judge a live model's drafts exactly the same way.
+Read `DRAFTS` as fixtures. Someone wrote the drafts and their revisions to exercise the checks. When you run with a live model, the same checking code receives the model's actual output.
 
 What happened in each case:
 
@@ -101,11 +101,11 @@ What happened in each case:
 
 It splits the answer into sentences and runs the checks in order. It stops at the first failure for each sentence, so every problem message names one specific reason.
 
-The citation pattern is stripped before counting numbers and words, so `refunds#2` doesn't count as the number 2.
+Before comparing words or numbers, the checker removes the citation. The 2 in `refunds#2` identifies a chunk and provides no evidence about a refund amount.
 
 ### Step 2: `answer_with_checks()`
 
-It drafts, checks, and passes the list of problems back as `feedback` on the next attempt. `max_revisions=2` means at most three drafts. If none passes, `strip_unsupported()` keeps the sentences that pass on their own.
+`answer_with_checks()` passes the checker’s reasons to the writer as `feedback`. With `max_revisions=2`, the first draft and two retries give it three chances. At the limit, `strip_unsupported()` checks individual sentences to decide what to keep.
 
 ### Step 3: Run it with a real model
 
