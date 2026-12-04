@@ -1,6 +1,6 @@
 # Shared Blackboards
 
-> Instead of a manager telling agents what to do, every agent watches a shared board and acts when it sees something it can use. The order of work emerges from the data. That makes it easy to add a new specialist and harder to predict what will happen, so the board needs structure, provenance and a control loop.
+> A shared blackboard lets specialists add findings when the evidence they need appears, even if you can't plan the investigation in advance.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,18 +16,14 @@
 
 ## The Problem
 
-An orchestrator (Lesson 2) has to know the plan up front: who does what, in which order. That works for "research these three vendors". It's awkward for an investigation, where nobody knows in advance what will turn up.
-
-Here is how an incident can unfold:
+A vendor comparison has predictable steps. An incident investigation can change direction with every finding. Consider the sequence below. Which specialist should work next depends on what the previous one discovered.
 
 1. Logs show pool exhaustion.
 2. That suggests a hypothesis.
 3. The hypothesis needs a test.
 4. The test result calls for a deploy check that nobody planned.
 
-You could model this as a growing chain of handoffs, or as a supervisor that re-plans after every result. Or you can do what incident rooms do. Put everything on one shared board, and let each specialist step in when they see something in their area.
-
-This is an old idea. It comes from 1970s AI research (the Hearsay-II speech system), and it fits agents surprisingly well.
+Give the specialists a shared board. Someone who can interpret a new entry adds a finding that others can use. You can bring in another specialist without teaching a supervisor a new sequence. This idea goes back to the Hearsay-II speech system in 1970s AI research.
 
 ## The Concept
 
@@ -50,17 +46,11 @@ This is an old idea. It comes from 1970s AI research (the Hearsay-II speech syst
 | Predictability | High | Lower |
 | Stopping | Built in (the plan ends) | You must design it |
 
-The costs are real:
-
-- You have to design entry types carefully. They are the interface between agents.
-- The order of work is harder to predict.
-- Termination isn't automatic. A loop with no stop condition will happily keep posting.
+Entry types are an agreement between writers and readers. If you change what a symptom entry means, check every specialist that reads it. The control loop also needs to know when work has stopped, and the board needs a record of where each claim came from.
 
 ### Concurrent writes
 
-Two agents can read the same entry, change it, and write it back. The second write then silently erases the first. This is a **lost update**.
-
-Versioned writes fix it:
+Two testers might both read version 1 of a hypothesis. If each saves a replacement, the second can erase the first tester's notes. This is called a **lost update**. Include the version in the write so the board can detect it.
 
 1. Each write states the version it read.
 2. The write fails if the entry has moved on.
@@ -73,7 +63,7 @@ cd code
 python3 main.py
 ```
 
-The agents are scripted functions, so the run is deterministic. In a real system each would be a model call or a tool-using agent. The board, triggers, loop, provenance and versioning work the same either way.
+In the demo, scripted functions take the place of agents. That makes it easy to reproduce the order of findings. A model-backed worker would still need the same triggers, provenance links, version checks and stopping rule.
 
 ### Step 1: the board
 
@@ -121,7 +111,7 @@ Incident: checkout is slow. Sources: log_reader, metrics_agent, hypothesizer, te
   conclusion: database connection pool exhausted
 ```
 
-Nobody wrote "read logs, then metrics, then hypothesise". The order came from the board:
+Look at the entry types as they accumulate. The next worker can act as soon as the evidence it needs appears.
 
 - The hypothesizer ran once there were symptoms.
 - The tester ran while there were untested hypotheses.
@@ -141,15 +131,13 @@ Add one source (deploy_watcher). Nothing else changes.
   conclusion: bad deploy v3.18 leaks connections
 ```
 
-The first run's answer, "pool exhausted", was true but shallow. It's a symptom.
-
-With a deploy on the board:
+“Pool exhausted” explains the immediate failure. A recent deployment record gives the team a possible cause to investigate. Follow what changes when the new specialist adds that record.
 
 1. The hypothesizer could propose a deeper cause.
 2. The tester confirmed it.
 3. The decider chose it, because it explains the pool exhaustion.
 
-No other agent's code changed. That's the blackboard's main selling point.
+The other specialists already know how to read the board. Only the specialist contributing the deployment record had to be added.
 
 ### Step 5: why do we believe it?
 
@@ -165,7 +153,7 @@ No other agent's code changed. That's the blackboard's main selling point.
         H10 (above)
 ```
 
-With many agents writing to one place, "where did this come from?" is the most important question you can answer. A conclusion without a chain back to observed facts is a hallucination with extra steps (Lesson 11).
+Trace a conclusion backward through `based_on`. At each step, check whether the earlier entry actually supports the claim. A chain of references makes unsupported claims visible, but the links alone don't establish that a claim is true (Lesson 11).
 
 ### Step 6: lost updates
 
@@ -175,7 +163,7 @@ Two testers add a note to the same hypothesis at the same time
   versioned writes: notes kept ['a', 'b'], conflicts retried: 1
 ```
 
-Both testers read version 1. Here is what happened next:
+Track both writes from the same starting point. Each tester read version 1 before submitting a note.
 
 - **Blind writes:** tester b's write replaced tester a's note.
 - **Versioned writes:** b's write failed with a conflict. b re-read version 2 and added its note to it.

@@ -1,6 +1,6 @@
 # Debate and Critique
 
-> Asking a second agent to check the first sounds like it must help. It helps when the second agent brings something new: a different model's different mistakes, or a tool that can actually check. Copies of one model arguing with each other mostly agree on the same wrong answer, and a critic with opinions but no evidence breaks right answers too.
+> A second opinion helps when it brings independent evidence or catches mistakes that the first agent tends to miss.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,9 @@
 
 ## The Problem
 
-Phase 6 · Lesson 5 had an agent critique its own work. Lesson 7 used a verifier. Multi-agent systems push the idea further:
+An agent gives the wrong total for an order. Would a vote catch it? That depends on whether the other agents made the same arithmetic mistake. A critic could flag the answer, but a false alarm could also send a correct answer back for a worse revision. A calculator can check the arithmetic directly.
 
-- Three agents answer and vote.
-- Agents debate for a few rounds.
-- One agent proposes and another critiques.
-
-Papers report gains from all of these. Teams also report runs where three agents confidently agreed on something false, or a critic talked the proposer out of a correct answer.
-
-Both are true. The difference is what each extra agent adds:
-
-- A vote helps when the voters' mistakes are independent.
-- A debate helps when an agent can be persuaded by a better argument, which requires that one exists in the room.
-- A critique helps when the critic catches more errors than it invents.
-
-A small simulation lets you reason about all three.
+Phase 6 introduced self-critique (Lesson 5) and verification (Lesson 7). Here you can compare voting, debate, critique and a tool check on the same set of initial answers.
 
 ## The Concept
 
@@ -41,7 +29,7 @@ A small simulation lets you reason about all three.
 | Critic without tools | A second opinion | It catches far more errors than it raises false alarms | False alarms make the proposer change right answers |
 | Checker with a tool | Evidence: recompute, run tests, look up the source | The answer can be checked | Nothing can be checked |
 
-**Correlated errors.** Three copies of the same model, prompted the same way, tend to make the same mistake on the same question. When two of them are wrong, they're often wrong identically, and then they outvote the one that's right. Different models, different prompts or different tools break that correlation.
+**Correlated errors** are mistakes that tend to happen together. If two voters make the same wrong calculation, they can outvote the one who got it right. Different prompts, models or tools may change the pattern. Measure whether they actually do on your tasks.
 
 ## Build It
 
@@ -50,7 +38,7 @@ cd code
 python3 main.py
 ```
 
-**This lesson is a simulation.** Every number below comes from seeded random draws under the assumptions here. They show how the strategies behave. They don't show how any real model performs.
+The demo draws answers from a seeded simulation. Use its numbers to study how the stated assumptions affect the strategies. To evaluate a model, you'll need results from that model.
 
 The setup:
 
@@ -69,9 +57,7 @@ def solve(profile, q, key):
     ...
 ```
 
-Agent `a`'s first answer to question `i` is always drawn with key `(i, a, 0)`. So every strategy starts from exactly the same first answers. That's what "common random numbers" means: differences in the results come from the strategy, not from luck.
-
-The same-model and diverse teams are even right on exactly the same questions. They differ only in what they say when wrong.
+The key `(i, a, 0)` gives agent `a` the same starting answer to question `i` across strategies. This technique is called *common random numbers*. Both teams even get the same questions right. When they miss, what differs is how often they give the same wrong answer.
 
 ### Step 2: the strategies
 
@@ -117,9 +103,7 @@ Why the same-model team gains less: how often are two wrong answers identical?
   diverse   : 0/62 times (0%)
 ```
 
-When two same-model agents are both wrong, they're usually wrong in the same way, so they form a wrong majority.
-
-The diverse team's wrong answers never matched. So the vote fell back on the first agent instead of locking in an error.
+Watch what happens when two voters miss. On the same-model team their wrong answers often match, giving the error a majority. On the diverse team in this run, the wrong answers never match. A tie leaves the first agent's answer in place.
 
 ### Step 5: debate without new information
 
@@ -130,9 +114,7 @@ Debate vs vote, same first answers (same-model team)
   lone dissenters conform with p=1.0: 68.5%  (vote: 68.5%)
 ```
 
-In this simulation, agents can only adopt each other's answers. Nobody can produce a better argument than "the others said so". So the debate ends where a vote would have, at three times the calls. Conformity occasionally makes it worse.
-
-Published debate gains come from rounds where agents bring real reasoning or evidence and actually revise. Test that on your own tasks before paying for it.
+The simulated debaters can adopt an answer they've heard. They can't supply a new derivation or check a price. They spend three times the calls on a result much like voting, and sometimes copy an error. If you're evaluating real debate, look for rounds where new reasoning or evidence changes a decision.
 
 ### Step 6: what a critic breaks
 
@@ -143,9 +125,7 @@ A critic without tools, and what it breaks
   catches 90% of errors, objects to 5% of right answers: fixed 72, broke 5
 ```
 
-Every objection to a right answer is a chance to turn it wrong. The proposer answers again, and it is only right 60% of the time.
-
-So a picky critic (40% false alarms) breaks more than it fixes. Measure your critic's catch rate and false-alarm rate on labelled examples before you put it in a loop. Phase 6 · Lesson 5's regression check is the same idea.
+Every false objection gives the proposer another chance to miss. It answers correctly only 60% of the time in this setup. With a 40% false-alarm rate the critic spoils more answers than it repairs. On labelled examples, count both genuine catches and correct answers sent back unnecessarily (Phase 6 · Lesson 5).
 
 ### Run the tests
 

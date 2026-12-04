@@ -1,6 +1,6 @@
 # Message Passing and Mailboxes
 
-> Give each agent a mailbox and let it handle one message at a time, sharing nothing. That's the actor model, and it makes concurrency easy to reason about. It also brings the network's problems with it: messages get lost, duplicated, piled up or stuck, and each one needs a deliberate answer.
+> An actor owns its state and handles one message at a time, while its mailbox holds requests that arrive before it's ready.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,9 @@
 
 ## The Problem
 
-Lesson 5's blackboard shared one store between agents, so it needed locks and versioned writes. The alternative is to share nothing:
+In Lesson 5, multiple specialists could write to the same blackboard entry. Here the billing agent owns the charge records. Other agents must send it a message and wait their turn. Because one handler changes that private state at a time, two handlers can't overwrite the same in-memory update.
 
-- Each agent owns its state.
-- The only way to affect it is to send it a message.
-- Each agent handles its messages in order, so its own code never runs concurrently with itself.
-
-No locks. No lost updates.
-
-The price shows up once agents run in different processes or machines, which is where production multi-agent systems end up:
-
-- **No reply.** Was the request lost, or the reply? If you resend, the receiver might do the work twice: charge the customer twice, send the email twice.
-- **A burst.** Work arrives faster than an agent can process it, and its queue grows without limit.
-- **A poison message.** One malformed message crashes the handler every time it's retried.
-
-None of these are model problems, and a better model doesn't fix them.
+A different problem appears when a reply goes missing. Did the billing agent receive the request? If the planner retries and billing charges again, one job costs the customer twice. A full queue or a message that always fails also needs explicit handling.
 
 ## The Concept
 
@@ -51,7 +39,7 @@ None of these are model problems, and a better model doesn't fix them.
 | A message that always fails | Retry a few times, then move it to a dead-letter queue for a human or a repair job |
 | A message for an agent that doesn't exist | Dead-letter it with the reason, instead of losing it |
 
-A network can't promise "exactly once" delivery. What you can build is an **exactly-once effect**: at-least-once delivery plus idempotent handling.
+To give a charge exactly one effect, make retries recognizable and handle them idempotently. The network can deliver a message more than once.
 
 ## Build It
 
@@ -60,7 +48,7 @@ cd code
 python3 main.py
 ```
 
-Agents here are plain handlers with no model, so the run is deterministic. The unreliable network is simulated: a hash of the message id and attempt decides whether a delivery is dropped or duplicated, so every run is identical.
+The demo uses plain handlers and a simulated network. A hash of the message ID and attempt number determines drops and duplicates, so rerunning it gives you the same delivery history.
 
 ### Step 1: actors
 
@@ -80,7 +68,7 @@ class Actor:
                     self.mailbox.put(env)
 ```
 
-One thread per actor, one message at a time. A real agent's `handle` calls a model or tools. That's slow, which is exactly why it gets its own queue.
+Each actor's thread takes one message off its queue and finishes handling it before starting another. A slow tool or model call holds up that actor while other actors can continue.
 
 ### Step 2: request/reply over a lossy bus
 
@@ -103,12 +91,7 @@ The planner asks billing to charge for 40 research jobs, over a bus that drops 1
   billing dedupes by message id: 40 jobs, 40 answered, 40 charges for 40 jobs (sends 107, dropped 15, duplicated 8)
 ```
 
-Resending got every job an answer. But without deduplication, 13 jobs were charged twice. There were two causes:
-
-- The network duplicated the request.
-- Billing charged, the reply was lost, and the planner resent.
-
-Billing had no way to tell the second request was the same as the first, except by its id.
+Resending recovered the missing replies, but 13 jobs were charged twice without deduplication. Sometimes the bus copied the original request. Sometimes billing charged once, the reply went missing, and the planner sent the request again. Billing needs a stable ID to recognize either case.
 
 ### Step 3: backpressure
 
@@ -136,9 +119,7 @@ A burst of 30 messages arrives while the consumer is busy:
   dead letter: summarise to translator: no such recipient
 ```
 
-The garbage message failed three times and was set aside. The normal message behind it still got processed.
-
-Without a dead-letter queue, a poison message either blocks its mailbox forever or disappears without a trace.
+After three failures the receiver moves the bad message to a dead-letter queue. The next message can run, and an operator still has the failed one to inspect.
 
 ### Run the tests
 
@@ -155,7 +136,7 @@ python3 -m unittest -v
 | Message brokers (RabbitMQ, SQS, Kafka, NATS) | Durable queues with acks, redelivery, dead-letter queues, consumer limits |
 | Agent frameworks' event-driven runtimes | Agents subscribing to topics and publishing messages (for example AutoGen's actor-based core) |
 
-Brokers give you durable mailboxes and redelivery for free. They don't give you idempotent handlers. That's always your code.
+A durable broker can store and redeliver messages. Your billing handler still has to remember which jobs it has charged and return the earlier result when a job comes back.
 
 ## Ship It
 

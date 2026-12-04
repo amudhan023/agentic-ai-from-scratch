@@ -1,6 +1,6 @@
 # Parallel Fan-Out, Fan-In
 
-> Sending 24 independent subtasks to workers at once should take as long as the slowest one, not the sum. In practice the slowest one is very slow, the provider caps how many requests you can have in flight, and the results don't fit in one context. Fan-out needs limits and a plan for the tail; fan-in needs a plan for size.
+> To process a batch in parallel, limit how many workers run at once and decide how to combine missing, late and oversized results.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,7 @@
 
 ## The Problem
 
-Lesson 2's orchestrator fanned out to three workers. Real batches are bigger: summarise 24 documents, check 50 suppliers, review 200 pull requests.
-
-The obvious code starts everything and waits for everything. It breaks in four ways:
+Summarizing 24 documents looks much like sending three jobs to workers in Lesson 2. At this size, though, one slow document can delay the whole answer. Starting all 24 jobs together also puts pressure on the provider and on the final model call. Watch for four failure modes.
 
 - **Rate limits.** Your API key allows a fixed number of concurrent requests. Starting 24 at once turns most of them into `429 Too Many Requests`, and naive retries hammer the API further.
 - **Tail latency.** Most model calls take a few seconds. Some take thirty. Waiting for all of them means waiting for the worst one, every time.
@@ -38,13 +36,13 @@ The obvious code starts everything and waits for everything. It breaks in four w
 | Per-item error isolation | One failure stays one failure | You must report what's missing |
 | Tree reduce | Any number of results fits the window | Extra calls and another level of summarising |
 
-A **hedged request** comes from large-scale web systems (Dean and Barroso, "The Tail at Scale"):
+Dean and Barroso describe **hedged requests** in “The Tail at Scale.” If you have capacity to spare, you can give an unusually slow request a second chance to finish.
 
 1. A request hasn't returned by the time most requests have.
 2. Send the same request again.
 3. Take whichever answer comes first.
 
-Slowness is usually about the moment (a busy server, a long queue), not the request. So the duplicate usually returns quickly.
+A duplicate can finish first when the original is stuck behind other jobs. If the task itself is slow or the same bottleneck handles both requests, the duplicate may only add cost.
 
 ## Build It
 
@@ -53,9 +51,7 @@ cd code
 python3 main.py
 ```
 
-Worker latencies are simulated: seeded, with a heavy tail like real model APIs. A small discrete-event simulation schedules them, so the timings are exact and reproducible.
-
-`fan_out()` is the real threaded implementation. The tests run it with short sleeps.
+The simulator schedules seeded worker times, including a few long ones. Its timings are reproducible. For the threaded implementation, look at `fan_out()`. The tests exercise that code with short sleeps.
 
 ### Step 1: the workload
 
@@ -100,7 +96,7 @@ What to take from it:
 | Hedge after 8 s | 24.4s | 24/24 | 3 extra calls |
 | Quorum of 80% | 16.7s | 20/24 | Last calls cancelled or ignored |
 
-Which is right depends on the task. Missing 3 of 24 search results is fine. Missing 3 of 24 contract clauses isn't.
+For a search, the user might accept 21 of 24 results now. If each result corresponds to a contract clause, skipping the last three could change the conclusion. Choose the completion rule before launching the batch.
 
 ### Step 3: the real fan-out
 
@@ -117,7 +113,7 @@ def fan_out(fn, items, max_workers, timeout=None):
         ... errors[i] = "timed out"
 ```
 
-The pool size is the concurrency bound. Results and errors come back keyed by item, so the synthesiser can be told exactly what's missing (Lesson 2's "failures are findings").
+The pool size sets the maximum number of workers running together. Each result or error keeps its item's key, so the synthesizer can name exactly which items are missing.
 
 ### Step 4: fan-in that fits
 
@@ -138,12 +134,12 @@ Fan-in: 24 summaries x 600 tokens into an 8000-token synthesiser
   100 results: tree, 2 levels     9 reduce call(s), final input  4000 tokens
 ```
 
-Up to 13 summaries fit and are concatenated. Beyond that:
+Up to 13 summaries fit directly in this example's final window. When you have more, combine them in stages.
 
 1. Groups of 13 are summarised first.
 2. The group summaries are then combined.
 
-Each level is another chance to drop a detail. Keep the number of levels low, and tell intermediate reducers what the final answer needs.
+Every extra round of summarizing can drop a fact. Tell each reducer what the final answer needs and use as few rounds as the window allows.
 
 ### Run the tests
 

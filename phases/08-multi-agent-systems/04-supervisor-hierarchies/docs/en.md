@@ -1,6 +1,6 @@
 # Supervisor Hierarchies
 
-> When one supervisor manages too many workers, its context fills with their reports. Team leads in between absorb the detail and pass up summaries. You pay for that in extra calls and latency, so a hierarchy has to earn it: by keeping the top supervisor's context small, and by giving budgets and escalations a place to go.
+> Team leads can shrink the top supervisor's reading list and handle local decisions, but each level adds calls and time.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,9 @@
 
 ## The Problem
 
-Lesson 2's orchestrator handled three workers. Now scale the project up: research, engineering and operations, with three specialists each.
+Your project has three research, three engineering and three operations specialists. With one supervisor, all nine reports compete for space in the same window. With leads, each team reads its own detail and sends one summary upward.
 
-One supervisor now plans for nine workers and reads nine reports before it writes anything. At a few hundred to a thousand tokens per report, plus its own plan and instructions, its context is mostly other agents' output. The important line in report seven competes with everything else.
-
-Budgets and failures get worse too:
-
-- A flat supervisor holds one budget for everything. When the test suite needs reruns, nobody but the top can decide whether to spend more.
-- When the deploy keeps failing, the worker either retries forever or gives up quietly.
-
-Human organisations solved this with teams and leads. Agent systems borrow the shape for the same reasons, and inherit its costs.
+Look at what happens when tests need another run or a deployment keeps failing. A lead needs enough budget to handle routine work and a route to someone who can spend more or hold the release.
 
 ## The Concept
 
@@ -42,7 +35,7 @@ Human organisations solved this with teams and leads. Agent systems borrow the s
 
 ### Depth is latency
 
-Workers in parallel cost one call of wall-clock time. Levels don't run in parallel with each other:
+If workers take the same amount of time and can all start together, their stage takes roughly one worker call. Decisions at different levels still have to happen in order.
 
 1. The top plans.
 2. The leads plan.
@@ -50,17 +43,17 @@ Workers in parallel cost one call of wall-clock time. Levels don't run in parall
 4. The leads summarise.
 5. The top writes.
 
-Each level adds two sequential calls.
+Adding a level puts one planning call on the way down and one reporting call on the way up.
 
 ### The escalation rule
 
-Each level handles what it can decide within its budget and authority. It passes up what it can't:
+A lead decides within its own authority and budget. It sends the top supervisor a short escalation when it needs a decision such as one of these.
 
 - a request for more budget
 - a failure it can't route around
 - a conflict between teams
 
-Each escalation carries a short summary, not the full transcript.
+Include enough evidence for the supervisor to make the decision without rereading the whole worker transcript.
 
 ## Build It
 
@@ -69,7 +62,7 @@ cd code
 python3 main.py
 ```
 
-Routing uses Lesson 1's word-overlap stand-in for a model choosing among descriptions. Worker results are scripted. Latency is arithmetic with an assumed 2 seconds per model call, not a measurement.
+The router scores word overlap just as it did in Lesson 1. Worker reports come from a script. To compare delays, the demo assumes two seconds per model call and adds the stages that must wait on one another.
 
 ### Step 1: flat versus two levels
 
@@ -109,7 +102,7 @@ if lead.spent + cost > lead.budget:
         lead.budget += need
 ```
 
-The top splits 45 calls across teams and keeps 6 back. A lead that would exceed its allocation asks the top. The top either grants from the reserve or decides to cut scope.
+Follow the 45-call budget. The supervisor holds back six calls and divides the rest among the teams. When a lead requests more, the supervisor can draw on that reserve or reduce the scope.
 
 ### Step 3: problems escalate up
 
@@ -154,9 +147,7 @@ The same run without a reserve
   top: spent 27 of 45 calls; unused reserve 0
 ```
 
-Same total budget, worse outcome. The tests never ran, while 12 operations calls sat unused because they were allocated up front.
-
-Allocating everything at the start is the classic mistake. Keep a reserve, or let leads return unused budget so the top can move it.
+Look at the unused operations allocation. Twelve calls remained there while engineering couldn't rerun its tests. A reserve gives the supervisor room to move. Another option is to let leads return unused calls.
 
 ### Run the tests
 
@@ -173,7 +164,7 @@ python3 -m unittest -v
 | AutoGen / AG2 | Nested group chats, with a chat manager per group |
 | Claude Code and similar | A main agent spawning sub-agents, which return summaries to it |
 
-Most production systems stay at one or two levels. Each extra level adds latency and another place to lose information in summaries.
+Keep an eye on each extra level. Summarizing again creates another chance to omit a finding, and another pair of sequential calls makes the user wait longer. Many systems stop at one or two levels.
 
 ## Ship It
 
