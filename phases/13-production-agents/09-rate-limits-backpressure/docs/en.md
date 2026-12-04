@@ -1,6 +1,6 @@
 # Rate Limits & Backpressure
 
-> You can't go faster than your provider's limits. You can stop wasting calls hitting them, and you can tell your own callers "not now" while that's still a useful answer.
+> Check your request and token allowances before calling the provider, and tell callers when the queue has no room for more work.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,29 +16,29 @@
 
 ## The Problem
 
-A customer imports 300 support tickets. Your agent makes one model call per ticket. Your provider allows 60 requests and 40,000 tokens per minute.
+A customer imports 300 support tickets in 30 seconds. Each ticket needs one model call. Your provider allows 60 requests and 40,000 tokens per minute. What happens to the last ticket?
 
-You can do the maths on a napkin: 300 requests at 60 a minute is five minutes, at best. But the code that fires all 300 at once does not take five minutes. It takes longer, and it burns a huge number of failed calls on the way.
+The answer depends on the burst allowance as well as the refill rate. This simulator starts with room for 60 requests. After that it earns one more request per second. Sending all 300 as quickly as possible creates many rejected calls without bringing that last slot any closer.
 
-Two separate questions come out of this:
+You have two decisions to make for each ticket.
 
 1. **Toward the provider:** how do you stay inside the limits without wasting calls?
 2. **Toward your own callers:** what do you say when the work can't start for minutes?
 
-The first is rate limiting. The second is backpressure. This lesson builds both, and measures them.
+Rate limiting decides when your client may call the provider. Backpressure lets the client pass a capacity problem back to whoever is sending it work.
 
 ## The Concept
 
 ### Limits are buckets that refill
 
-Providers usually enforce two limits at once, and you must respect both.
+A single call can fit within the request allowance and still exceed the token allowance. Check both.
 
 | Limit | What it counts | In this lesson |
 |-------|----------------|----------------|
 | RPM | Requests per minute | 60 |
 | TPM | Tokens per minute | 40,000 |
 
-Each limit behaves like a **token bucket**. The bucket holds a maximum amount. It refills at a steady rate. A call takes from it. If the bucket is empty, the call is refused.
+Picture two buckets of credits, each with a maximum capacity and a steady refill rate. A request needs one credit from the request bucket and enough credits from the token bucket for its token count.
 
 | Bucket | Capacity | Refill |
 |--------|----------|--------|
@@ -46,33 +46,33 @@ Each limit behaves like a **token bucket**. The bucket holds a maximum amount. I
 | Provider token bucket | 40,000 | ~667 per second |
 | Client-side bucket | Mirrors both | Mirrors both |
 
-When the provider refuses, it returns `429 Too Many Requests`, often with a `Retry-After` header that says how long to wait.
+If either bucket is short, the simulated provider returns `429 Too Many Requests` and a `Retry-After` delay. A real provider may also include that header.
 
-The idea behind the best client: keep a copy of the provider's buckets *on your side*. Check them before you call. Then you never send a request that was going to fail.
+The client can model the same buckets and wait locally for enough credits. In this example it knows both limits and every request's token count and has exclusive use of the quota. Those assumptions explain why it can avoid every 429 in the simulation.
 
 ### Adaptive concurrency (AIMD)
 
-What if you don't know the limits exactly, or other clients share them? Then you can *learn* a safe rate. The rule is called **AIMD**: additive increase, multiplicative decrease.
+When limits are uncertain or shared with other callers, adjust concurrency in response to what you observe. The example uses additive increase, multiplicative decrease (AIMD).
 
 - On success, raise concurrency a little.
 - On a `429`, cut it in half.
 
-It is the same idea TCP uses to share a network link.
+TCP congestion control uses the same idea. Grow the sending window gradually while things work and shrink it quickly when the recipient signals trouble.
 
 ### Backpressure
 
-Rate limiting protects the provider. **Backpressure** protects *you* and your callers.
+Your outgoing rate limiter controls calls to the provider. Your incoming queue determines what happens to users when work arrives faster than that.
 
-If the work arrives faster than the limits allow, a queue grows. An unbounded queue just hides the problem. Callers wait minutes and then time out anyway.
+If each new request joins an unlimited queue, the server can keep saying “accepted” long after it can offer a reasonable completion time.
 
-A bounded queue changes the answer:
+Set a capacity for the waiting queue and make its two outcomes explicit.
 
 | Queue | What the caller sees |
 |-------|----------------------|
 | Unbounded | Waits for minutes, maybe forever |
 | Bounded (here: 20) | A fast answer in seconds, or an immediate `429` from your own API when the queue is full |
 
-An immediate "not now, try again in a minute" is more useful than a silent wait that ends in a timeout.
+A caller that gets a prompt refusal can retry later, reduce its batch or tell the user when to return.
 
 ## Build It
 
@@ -83,9 +83,9 @@ python3 main.py
 
 ### Step 1: a bucket
 
-Why: both the provider and your client need the same small tool. Build it once.
+The provider and the local limiter both need a small object that represents remaining capacity.
 
-The `Bucket` class has four methods:
+Read the four operations on `Bucket` together.
 
 - `can(n)`: is there room for `n` units?
 - `take(n)`: remove `n` units.
@@ -94,11 +94,11 @@ The `Bucket` class has four methods:
 
 ### Step 2: the token-bucket client
 
-Why: it checks *both* buckets before it sends. If either is short, it waits instead of calling. No call is wasted on a `429`.
+The token-bucket client checks the first waiting request against both buckets. If one lacks credits, it leaves the request in the queue until capacity returns. Only eligible requests reach the provider.
 
 ### Step 3: the adaptive client
 
-Why: when you can't see the limits, learn them from the responses.
+The adaptive client doesn't keep an exact copy of the provider's balances. It uses success and rejection to adjust how many requests may be in flight together.
 
 ```python
 # on 429: cut concurrency in half
@@ -109,15 +109,15 @@ concurrency = min(concurrency + 1 / concurrency, 50)
 
 ### Step 4: a queue with a limit
 
-Why: so callers get a quick "no" instead of a long wait.
+Keep this admission check near the caller so a busy service can reply while a retry is still useful.
 
-The queue accepts work up to a fixed size. Anything past that is **shed**: refused at once.
+If the waiting queue has room, accept the job. If it's full, refuse the new arrival immediately. The refusal is called *load shedding*.
 
 ### Output
 
-The time steps are 100 ms. Everything is simulated; the provider is a model of the limits above.
+The simulator advances its clock in 100 ms increments. Each strategy sees the same arrivals and the same provider limits.
 
-First, the four client strategies on the same 300 calls.
+First compare the strategies with a queue large enough for all 300 tickets.
 
 ```text
 strategy       done   calls    429s  shed  p50 wait  p95 wait  all done
@@ -129,19 +129,15 @@ adaptive        300     356      56     0     77.5s    199.2s    242.1s
 lower bound: requests 240s, tokens 209s, so ~240s
 ```
 
-(In the first 30 seconds the clients sent 179,479 tokens' worth of calls.)
+The arriving workload contains 179,479 tokens in total over the first 30 seconds. It takes longer for the provider to accept and finish those calls.
 
-How to read it:
+Compare the total calls and completion time separately.
 
-1. **Everyone finishes at about 242s.** All four complete all 300 tickets, and none beats the lower bound. The limits decide the speed.
-2. **The waste is very different.**
-   - `naive` made 223,882 calls. 223,582 of them were `429`s.
-   - `backoff` made 24,980 calls. Still 24,680 failures.
-   - `token bucket` made exactly 300 calls. No `429`s.
-   - `adaptive` made 356 calls. 56 were `429`s while it learned the rate.
-3. **The lower bound** is the larger of two numbers: 240s to fit 300 requests at 60 a minute, and 209s to fit the tokens. Requests are the tight limit, so ~240s.
+1. All four strategies complete 300 tickets in about 242 seconds. Sending more calls couldn't make the buckets refill faster.
+2. The naive client makes 223,882 calls, of which 223,582 get a 429. Backoff cuts that to 24,980 calls and 24,680 rejections. The token-bucket client makes 300 calls with no rejections. The adaptive client gets 56 rejections across 356 calls while adjusting its concurrency.
+3. Subtract the initial burst credit when calculating the lower bound. After the first 60 requests, the remaining 240 need 240 seconds of refill. The tokens beyond the initial 40,000 need about 209 seconds. Both limits must hold, so the larger bound applies, before the last call's two-second service time.
 
-Now the same token-bucket client, with a bounded queue in front.
+Keep the outgoing token buckets the same and change only how many jobs may wait.
 
 ```text
 setup          done   calls    429s  shed   p50 wait  p95 wait  all done
@@ -150,16 +146,16 @@ queue ≤ 60      149     149       0   151       9.6s     61.9s     91.1s
 queue ≤ 20      109     109       0   191       2.0s     21.9s     51.1s
 ```
 
-How to read it:
+Read the lower wait times alongside the number of refused tickets.
 
-1. **Backpressure doesn't make the provider faster.** It changes who waits.
-2. **With a queue of 20,** 109 tickets are accepted and finish with a median wait of 2.0s. The other 191 get an immediate refusal.
-3. **The unbounded client** accepts all 300, but the median caller waits 77s and the slowest waits over 199s.
-4. Which is better depends on the caller. For an interactive user, a fast "busy" wins. For a batch import, a long queue is fine, so use a larger limit or none.
+1. Bounding the queue changes which callers wait and which get an immediate refusal. The provider's capacity stays the same.
+2. With room for 20 waiting tickets, 109 tickets finish with a median wait of 2.0s. The other 191 are refused on arrival.
+3. An unbounded queue finishes all 300, but the median caller waits 77s and the longest wait exceeds 199s.
+4. Choose a queue size that fits your caller. An interactive user may prefer a prompt busy response. A batch import can often tolerate a longer wait if the caller can track its progress.
 
 ### A bug worth remembering
 
-The first version of this demo claimed that *tokens* were the binding limit. The numbers say otherwise: requests need 240s, tokens only 209s. Always compute both limits before you decide which one is the bottleneck.
+The first version attributed the delay to the token limit. Calculating both bounds shows why the request limit dominates for this workload. A batch of longer tickets could change which bucket empties first.
 
 ### Run the tests
 
@@ -176,11 +172,11 @@ python3 -m unittest -v
 | Retry timing | Simulated `Retry-After` | Honour the header; add jitter so clients don't retry together |
 | Backpressure | Bounded queue | Queue length limit plus `429` or `503` with `Retry-After` from your own API |
 
-The shared bucket matters most. Ten workers that each keep a private bucket will together send ten times the limit. The limit belongs to the *account*, not to one process.
+Ten workers that each assume they own the entire quota can collectively oversubscribe the account by a factor of ten. Share the accounting or allocate a share of the budget to each worker.
 
 ## Ship It
 
-`outputs/skill-rate-limit-plan.md` is a skill for planning an agent's rate-limit handling: the limits to respect, where the shared bucket lives, the retry policy, the queue bound and what callers see when it's full.
+Use `outputs/skill-rate-limit-plan.md` to record the account limits, where the shared budget lives, your retry policy, the queue capacity and the answer a caller receives when it's full.
 
 ## Exercises
 

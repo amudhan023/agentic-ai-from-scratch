@@ -1,6 +1,6 @@
 # Model Routing & Fallbacks
 
-> Retrying a provider that's down only waits for the outage more slowly. Fail over to a different one, stop calling the broken one for a while, and send easy work to a cheaper model.
+> When a model call fails, its error helps you decide whether to wait, try another provider or fix the request.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,14 +16,14 @@
 
 ## The Problem
 
-Your agent calls one model at one provider. Provider A has a three-minute outage.
+Your agent depends on provider A. For three minutes, every model call to A gets an error. Consider what a user sees when the agent keeps trying.
 
-- Every request in those three minutes fails.
-- The ones you retry fail more slowly.
+- A request with no retry fails immediately.
+- A request that uses all its retries during the outage fails after a longer wait.
 
-Outside the outage, things are fine, with one exception. About 60% of your requests are simple lookups, and you pay the large-model price for every one.
+On a healthy day, about 60% of requests are simple lookups. They still go to the large model, even when a cheaper one could answer them.
 
-These are two different problems, and each needs its own tool:
+Separate the decisions you want the agent to make.
 
 - **Availability** needs fallbacks and circuit breakers.
 - **Cost** needs routing, plus a check that routing didn't make answers worse.
@@ -32,7 +32,7 @@ These are two different problems, and each needs its own tool:
 
 ### Retry, fail over, or give up
 
-The error code tells you what to do.
+Start with the response from the provider. A retry can help when capacity becomes available. Sending the same malformed request again rarely helps.
 
 | Error | Meaning | Action |
 |-------|---------|--------|
@@ -43,7 +43,7 @@ The error code tells you what to do.
 
 ### Circuit breaker
 
-A circuit breaker stops you from calling a provider that is known to be broken. It has three states.
+A circuit breaker remembers recent failures for a provider. Once they reach a threshold, it temporarily diverts traffic away from that provider. These names describe the usual states.
 
 ```text
 closed ──3 failures in a row──▶ open (skip the provider for 30 s) ──timer──▶ half-open (one probe)
@@ -51,24 +51,24 @@ closed ──3 failures in a row──▶ open (skip the provider for 30 s) ─�
    └──────────────────────────────── probe succeeds ──────────────────────────────┘
 ```
 
-- **Closed:** normal. Calls go through.
-- **Open:** the provider is skipped for 30 seconds.
-- **Half-open:** one probe call goes out. If it works, the breaker closes again.
+- **Closed.** Send traffic normally and count consecutive failures.
+- **Open.** For the next 30 seconds, skip this provider.
+- **Half-open.** Try the provider again after the cooldown to see whether it has recovered.
 
-While a breaker is open, requests go straight to the fallback. No retries or backoff are spent on a provider that is known to be down.
+While the breaker is open, the next request can go straight to a fallback. The demo processes requests sequentially. A production implementation with concurrent callers needs to coordinate which request may probe after the cooldown.
 
 ### Routing and cascades
 
-Both save money. They decide at different moments.
+A router makes a choice before the first model call. A cascade makes another choice after seeing the small model's answer.
 
 | Technique | Decides from | Risk |
 |-----------|--------------|------|
 | Router | The task, before calling: length, keywords, a classifier, the user's plan | Sends a hard task to a weak model |
 | Cascade | The answer, after calling: schema check, citations present, self-consistency, a verifier | Costs an extra call when it escalates |
 
-The router here is deliberately crude: a short task with no risky words goes to the small model. It misroutes some hard tasks that *look* easy.
+The example sends a task to the small model when it is short and lacks listed words such as “refund” or “contract.” A short request can still require careful reasoning, so this rule sometimes chooses poorly.
 
-The cascade fixes part of that. Its validator catches 75% of the small model's wrong answers and escalates them.
+After a small-model response, the simulated validator catches 75% of wrong answers and escalates them. That rate is an input to the experiment. A real validator needs to be measured on your tasks.
 
 ## Build It
 
@@ -79,7 +79,7 @@ python3 main.py
 
 ### Step 1: retries that know which errors are worth retrying
 
-Why this matters: a retry of a 400 can never work, and a retry of a 401 hides a real problem.
+Count retries separately from the first attempt. A temporary provider failure can justify a short wait. A bad request or an authorization failure needs attention before you send it again.
 
 ```python
 except CallError as e:
@@ -90,11 +90,11 @@ except CallError as e:
         w.now += max(e.retry_after_ms, 250 * 2 ** attempt)
 ```
 
-The wait is the larger of two values: the server's `Retry-After` and an exponential backoff.
+Compare the provider's requested delay with the client's exponential backoff and take the longer wait. The code stops retrying the *current provider* for 400, 401 and 403. Its outer chain treats an empty result as a reason to try the next entry. To enforce the table's terminal-error policy across the whole chain, carry that reason back to the caller.
 
 ### Step 2: the chain
 
-The chain is the ordered list of models to try. Routing puts the small model first. Each failure moves on to the next.
+Read the chain from left to right. The default begins with the large model at A. A fallback adds the large model at B, and routing can prepend A's small model for an easy-looking task.
 
 ```python
 chain = ["a-large"] + (["b-large"] if self.fallback else [])
@@ -111,7 +111,7 @@ for model in chain:
 
 ### Output
 
-Every number is simulated, and the models are made up. The point is the *shape* of the results.
+Read this as a comparison on one seeded simulation. The providers, prices, accuracy rates and three-minute outage are all part of the example.
 
 ```text
 300 requests, 10 simulated minutes, provider A down from 3:00 to 6:00 (all numbers simulated)
@@ -126,13 +126,13 @@ Every number is simulated, and the models are made up. The point is the *shape* 
   circuit breaker trips in strategy 3: {'A': 6, 'B': 0}
 ```
 
-How to read it, row by row:
+Follow what changes each time the strategy adds another decision.
 
-1. **One provider.** The outage costs a third of all requests.
-2. **Retries.** 197 extra calls buy 5 points of success. During an outage, retries mostly just wait.
-3. **Fallback and a breaker.** 100% success. Cost rises because B is pricier, and p50 latency rises because B is slower. The breaker tripped 6 times on A, so only 32 extra calls were made instead of hundreds of doomed retries.
-4. **Routing.** Cost falls by about a third. Correctness drops a point: misrouted hard tasks that the small model got wrong.
-5. **The cascade.** Correctness goes back above row 3. The price is 4 extra calls and about 1% more cost than row 4.
+1. With one provider, roughly a third of requests fail over the simulated workload.
+2. Retrying buys five percentage points of success at the cost of 197 extra calls. Many retries take place while A is still down.
+3. The fallback and breaker produce a response for every request. B costs more and takes longer. The breaker trips six times on A, and the strategy needs 32 extra calls.
+4. Routing easy-looking work to the small model cuts cost by about a third. Accuracy falls by one percentage point because some of those tasks needed the larger model.
+5. Checking the small model's answers recovers accuracy in this run. The cascade adds four calls and about 1% to the cost of routing alone.
 
 ### Run the tests
 
@@ -149,11 +149,11 @@ python3 -m unittest -v
 | Routing | `looks_easy` | A trained classifier on your own traffic; RouteLLM-style routers; per-plan model choice |
 | Cascades | `validate` + escalate | Schema validation (Phase 1), verifiers (Phase 6), LLM-as-judge checks (Phase 11) |
 
-**Fallbacks change behaviour.** Provider B's model formats tool calls differently, refuses different things, and needs its own prompt testing. Run your eval suite (Phase 11) against every model in every chain before you rely on it.
+Test each route with the Phase 11 eval suite before you depend on it in an outage. A fallback model may format tool calls differently or refuse a request that the primary model accepts.
 
 ## Ship It
 
-`outputs/skill-model-routing-plan.md` is a skill for designing a routing and fallback plan for an agent: the error policy, the chain, breaker settings, the routing rule, the cascade check, and the evals each path needs.
+Use `outputs/skill-model-routing-plan.md` to specify the error policy, provider order, breaker settings, routing criteria, answer check and evals for each path.
 
 ## Exercises
 

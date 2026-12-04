@@ -1,6 +1,6 @@
 # Durable Execution
 
-> A process can die between any two lines. Write the agent so that dying is boring: the next process picks up the journal and carries on, and nothing in the world happens twice.
+> Save each completed step so a restarted agent can resume, and give repeatable payment requests a stable key to prevent duplicate refunds.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,36 +16,36 @@
 
 ## The Problem
 
-Picture an agent that refunds an order and then emails the customer. Halfway through, the container is evicted. Maybe the deploy from Lesson 1 ran past its grace period. Maybe the machine ran out of memory.
+Your agent refunds an order, then emails the customer. The container stops halfway through. The platform can start a replacement process, but how does that process know whether the money already moved?
 
-The orchestrator restarts the job from the beginning. Now:
+Consider what happens if the replacement starts from the original request with no saved history.
 
-1. The agent looks up the order.
-2. It sees the order still needs a refund. (Either it doesn't check, or the model decides differently this time.)
-3. It refunds again.
+1. It looks up the order again.
+2. Its conversation contains no tool result for the earlier payment.
+3. The model asks for a refund, and the payment tool can issue it a second time.
 
-Long agent runs make this likely, not rare. They take minutes. They call many slow external APIs. They run on infrastructure that restarts things on purpose.
+A longer run spends more time waiting on external services and has more places where it can be interrupted. Even a routine deploy can restart the process.
 
-Retrying the whole run is only safe if every step is safe to repeat. "Refund 40 EUR" is not.
+Reading an order twice is usually harmless. Sending 40 EUR twice is a different outcome. Plan recovery at the step that changes the outside world.
 
 ## The Concept
 
 ### The journal
 
-The idea is simple: write down each step's result as you go. After a restart, don't redo what is already written down. Read it back.
+Keep a *journal*, a persistent record of step results. Before calling a function, look up that step in the run's journal. When a matching result already exists, return it to the caller.
 
 | Step | Recorded | On replay |
 |------|----------|-----------|
 | Model call | The decision (tool + args, or answer) | Returned from the journal: no new model call, and the same decision as last time |
 | Tool call | The result | Returned from the journal: the tool isn't called |
 
-Recording the model's decisions matters as much as recording tool results. A fresh model call after a restart can choose differently. Then the journal no longer matches the path the code takes.
+Journal the model decision too. If you call the model again after a restart, it can choose a different tool or amount, even when the earlier tool results were saved.
 
-So replay means this: return recorded answers until the journal runs out, then continue live.
+Replay the recorded part of the run first. The first step without a saved result is where live execution resumes.
 
 ### The gap
 
-The journal has one weak spot. Look at the order of events:
+A payment service and a local journal can each succeed at a different moment. Consider a crash between these lines.
 
 ```text
 fn(...)            <- the payment API has charged
@@ -53,22 +53,22 @@ fn(...)            <- the payment API has charged
 journal.write(...) <- never happens
 ```
 
-The side effect happened, but the journal never heard about it. After a restart the journal doesn't have the step, so it runs again.
+The customer already has the money. The empty journal entry tells the replacement worker only that it lacks a recorded result. It can't tell whether the payment service received the request.
 
-Two protections cover this, and each one covers a different case.
+Look at what each of these mechanisms can recover.
 
 | Protection | Covers |
 |------------|--------|
 | Journal | Every completed, recorded step |
 | Idempotency key = `run_id:step_number`, passed to the external API | The gap: the API sees the same key again and returns the first result |
 
-If the external API doesn't accept a key (the email API in this lesson doesn't), you only get **at-least-once** delivery for that step. The demo shows exactly that. It is also why you should prefer APIs that accept idempotency keys for anything that matters.
+The example payment API recognizes duplicate keys. The email service ignores them. After a crash in that gap the worker may send the email again. That's *at-least-once* delivery, and it matters when choosing a provider for an irreversible action.
 
 ### Determinism
 
-On replay, the step at position *n* must have the same name and the same inputs as when it was recorded.
+On replay, check the requested step name and recorded inputs at position *n* before using the old result.
 
-Suppose someone changes the code between the crash and the restart. Now the journal and the code disagree. Continuing would mix two different programs. So the journal raises `NonDeterminism` and stops. Temporal and other workflow engines enforce the same rule.
+If the workflow changed after the crash, the old result may belong to a different operation. The journal raises `NonDeterminism` when its recorded checks differ. This demo represents model inputs with the message count, so it won't catch every possible prompt edit. Workflow engines such as Temporal also require replay-compatible workflow changes.
 
 ## Build It
 
@@ -79,7 +79,7 @@ python3 main.py
 
 ### Step 1: `Journal.step`
 
-Every call goes through one function. It either replays from the journal or runs live and records the result.
+`Journal.step` advances the sequence number and looks for a saved row. A matching row supplies the result immediately. Otherwise the wrapper calls the function and writes its result.
 
 ```python
 def step(self, name, fn, inputs):
@@ -95,7 +95,7 @@ def step(self, name, fn, inputs):
     return out
 ```
 
-Notice the key. It is built from the run id and the step number, so a retry of the same step always sends the same key.
+The run ID and step number form the idempotency key. Even if two different worker processes execute step four, the payment service sees the same identifier for that refund.
 
 ### Step 2: wrap the loop's two kinds of call
 
@@ -105,13 +105,13 @@ decision = journal.step("model", lambda key: model(messages), {"n": len(messages
 out = journal.step(decision["tool"], lambda key: tool(**args, key=key), args)
 ```
 
-The agent loop is the same loop as before. Only the two kinds of call are wrapped.
+Both the model decision and the selected tool go through the wrapper. The loop can build its messages from returned results in exactly the same way during replay and during a new run.
 
 ### Step 3: crash for real
 
-To test crash safety, you have to actually crash. `crash_point(label)` calls `os._exit(137)` when the `CRASH_AT` variable matches. That is no exception and no `finally`, just like a `SIGKILL`.
+`crash_point(label)` calls `os._exit(137)` when its label matches `CRASH_AT`. The worker stops without running cleanup. That exposes a failure an ordinary caught exception could hide.
 
-Each attempt runs as a separate Python process. They all share one SQLite file. That file holds the journal and also the stand-ins for the payment and email systems, so the demo can count what really happened "in the world".
+Each attempt starts a fresh Python process. They share a SQLite file containing the journal and the simulated payment and email records. After a restart you can count what happened outside the worker's memory.
 
 ### Output
 
@@ -145,14 +145,14 @@ DURABLE: crash in the gap after the email (email API has no idempotency keys)
   in the world: {'refunds': 1, 'emails': 2, 'model_calls': 4}
 ```
 
-Read the four scenarios in order:
+Compare the side-effect counts for the same task at four different crash points.
 
 1. **Naive.** Two refunds, and 6 model calls for a task that needs 4. The restart did everything again.
 2. **Durable, crash after the journal write.** One refund, one email, and 4 model calls in total across both processes. The restart did not call the model again for steps it had already done.
 3. **Durable, crash in the gap.** The refund step ran again. But it used the same key (`run-991:4`), so the payment API returned the first refund. Still one refund.
 4. **Durable, gap after the email.** Two emails. The email API ignores keys, so the journal can't help in the gap. This is at-least-once delivery, made visible.
 
-One honest note about how the demo was fixed. The first version of the naive scenario showed no crash at all, because the crash point was only called inside the journal. The demo now calls it in both paths.
+The naive path includes its own crash point. Without that, the unjournaled example would finish normally and the comparison wouldn't test recovery at all.
 
 ### Run the tests
 
@@ -160,7 +160,7 @@ One honest note about how the demo was fixed. The first version of the naive sce
 python3 -m unittest -v
 ```
 
-The last test runs all four scenarios as real subprocesses.
+The last test launches all four cases in subprocesses, so a clean result doesn't depend on an old worker retaining state in memory.
 
 ## Use It
 
@@ -171,11 +171,11 @@ The last test runs all four scenarios as real subprocesses.
 | Side effects | Idempotency key `run:seq` | Stripe-style `Idempotency-Key`, outbox pattern |
 | Agent frameworks | Wrap model and tool calls | LangGraph checkpointers, OpenAI Agents SDK with Temporal, Pydantic AI durable execution |
 
-One check before you rely on a framework: find out how it records model calls. If it records only tool results, a restart calls the model again, and the model may take a different path.
+When choosing a workflow engine, follow a model call across a restart. Find out whether it returns the saved decision or calls the model again. A different decision can change which tool the agent calls next.
 
 ## Ship It
 
-`outputs/skill-durable-agent-review.md` is a skill for reviewing an agent for crash safety. For every side-effecting tool it asks what happens if the process dies before, during and after the call, and it lists which steps are at-least-once.
+Use `outputs/skill-durable-agent-review.md` to walk through each side-effecting tool. Check a crash before the call, during it and after it returns. Mark the steps where a retry can still repeat the effect.
 
 ## Exercises
 

@@ -1,6 +1,6 @@
 # Versioning Prompts and Tools
 
-> A prompt is code that ships without a compiler. Give it a version, pin it in a release, and don't promote it until yesterday's real traffic and your eval suite both say it still works.
+> Record the exact prompt, model and tool versions for a release so you can test a change and restore the combination that worked.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -9,22 +9,22 @@
 
 ## Learning Objectives
 
-- Store prompts and tool schemas by content hash, and compute a tool's version (major, minor, patch) from a diff of its schema.
-- Define an agent **release**: a manifest pinning the model, prompt and tool versions, recorded on every run.
-- Gate promotion on two checks: recorded production tool calls must still validate, and the eval suite must not regress.
-- Roll back by moving one pointer.
+- Identify prompts by content hash and assign tool schemas a major, minor or patch version from their differences.
+- Define a release manifest that pins the model, prompt and tool versions and can identify a run.
+- Check that recorded tool calls still validate and that the candidate passes the eval comparison.
+- Roll back by pointing new runs to a previous release.
 
 ## The Problem
 
-Here is a normal week.
+A support engineer is trying to explain two regressions from the same week.
 
-1. **Tuesday.** Someone tidies the refunds prompt. "Be concise" replaces "Always cite the policy clause you rely on".
-2. **Wednesday.** Someone changes the `refund` tool to take integer cents instead of euros.
-3. **Thursday.** Support asks two questions. Why did refunds stop citing policy? Why did a few in-flight runs crash with "missing argument"?
+1. On Tuesday, someone changed “Always cite the policy clause you rely on” to “Be concise” in the refund prompt.
+2. On Wednesday, the `refund` tool switched from euros to integer cents.
+3. On Thursday, support sees replies with no policy citation and in-flight runs failing with “missing argument.”
 
-Nobody can say which prompt and which tool schema a given run used. Neither had a version. The prompt lived in a Python string, and the schema in a decorator.
+The prompt lives in a Python string and the schema lives in a decorator. Neither has a version attached to the affected runs. Looking at today's source doesn't reveal which combination an earlier request used.
 
-An agent has more moving parts than a normal service: the model, the prompt, every tool schema, the sampling settings. Any one of them can change behaviour. For every run, you need to know exactly which combination produced it.
+Give a run enough identifying information to reconstruct its behavior. Start with the model, prompt and tool schemas. If your service changes sampling settings too, include those in its release records.
 
 ## The Concept
 
@@ -37,11 +37,11 @@ An agent has more moving parts than a normal service: the model, the prompt, eve
 | Model | Provider's dated model id | Pinned; never "latest" in production |
 | Release | Hash of model + prompt + tool versions | `rel-e9c7c8552b`; every run records it |
 
-A **release** is the unit you deploy and roll back. It is just a manifest that pins the other three.
+The release manifest lists the exact versions that go together. Promoting or rolling back that manifest changes the combination as a unit.
 
 ### Schema diffs become semver
 
-Semver means major.minor.patch. The rule is simple: a bump is *major* when calls that worked before now fail. The lesson computes the bump from the schema diff, so nobody has to guess.
+Read a semantic version as major.minor.patch. To choose the bump, start with an old call. Would the proposed schema still accept its arguments? Requiring a new argument, for example, breaks a caller that had no reason to send it.
 
 | Change | Bump | Why |
 |--------|------|-----|
@@ -49,11 +49,11 @@ Semver means major.minor.patch. The rule is simple: a bump is *major* when calls
 | New optional parameter, enum widened, parameter became optional | minor | Old calls still work; new ones can do more |
 | Description changed | patch | Calls still validate, but the model may behave differently: still run evals |
 
-Description changes are only "patch" for the schema. For the *model*, a description is part of the prompt, and it can change which tool the model picks.
+A description edit earns a patch bump because old arguments still validate. The model reads that description when choosing a tool, though, so run the behavior tests even for this small schema change.
 
 ### Two gates before promotion
 
-Each gate catches a problem the other can't see.
+Validate examples of yesterday's calls, then evaluate the behavior of the candidate agent. These checks answer different release questions.
 
 | Gate | Catches |
 |------|---------|
@@ -69,7 +69,7 @@ python3 main.py
 
 ### Step 1: diff a schema
 
-Compare the old and new parameters. Every difference gets a level. The biggest level wins.
+Compare the parameter names, types, required fields and allowed values. Collect the reason for each change. If one edit is minor and another is major, the major change determines the new version.
 
 ```python
 for name in op.keys() - np_.keys():
@@ -82,7 +82,7 @@ bump = max(levels, key={"none": 0, "patch": 1, "minor": 2, "major": 3}.get)
 
 ### Step 2: releases are manifests
 
-A release id is a hash of the manifest. Same contents give the same id. Notes don't count.
+Hash the model ID, prompt ID and sorted tool-version mapping to identify the release. Two manifests that differ only in their notes get the same release ID.
 
 ```python
 manifest = {"model": "model-x-2026-06", "prompt": "p-714f6d4137", "tools": {"refund": "1.1.0"}}
@@ -91,12 +91,12 @@ rid = "rel-" + digest(manifest)          # same contents, same id; notes don't c
 
 ### Step 3: gate, promote, roll back
 
-The demo's eval suite uses a stand-in model that follows the prompt literally:
+A scripted stand-in makes the prompt comparison easy to inspect. Its behavior depends on two instructions in the prompt.
 
 - It cites a clause only if told to.
 - It promises delivery dates unless told not to.
 
-That keeps prompt edits deterministic for the demo. Your real gate runs your real eval suite against the real model (Phase 11, Phase 15).
+The script makes that relationship repeatable. For a live release, test the pinned model against your own eval suite as in Phases 11 and 15.
 
 ### Output
 
@@ -125,20 +125,20 @@ live now: rel-e9c7c8552b  manifest: {"model": "model-x-2026-06", "prompt": "p-71
 rollback -> live: rel-228266b7f9
 ```
 
-How to read it:
+Start at the live release, follow the three candidates, then look at the rollback.
 
-1. **The three tool changes** get 1.0.1, 1.1.0 and 2.0.0. Each is computed from the diff, with the reasons listed.
-2. **`rel-e9c7c8552b`** passes both gates, so it is promoted.
-3. **`rel-ce4cf34d6f`** is blocked by replay (0 of 3 calls valid).
-4. **`rel-5d72cbae83`** is blocked by the evals (33%).
-5. **Rollback** moves the pointer back to `rel-228266b7f9`. Nothing is rebuilt.
+1. The schema differences produce versions 1.0.1, 1.1.0 and 2.0.0. The report lists a reason for each bump.
+2. Candidate `rel-e9c7c8552b` passes both checks and becomes live.
+3. None of the three recorded calls validates for `rel-ce4cf34d6f`, so promotion stops.
+4. The eval score for `rel-5d72cbae83` drops to 33%, so promotion stops there too.
+5. Rollback points new runs back to `rel-228266b7f9` using the existing manifest.
 
-Each gate caught what the other couldn't:
+Compare the two blocked releases to see why one check wouldn't have been enough.
 
-- **The 2.0.0 tool passed every eval,** because the eval tasks never call `refund` with the old arguments. Replay caught it: none of yesterday's three real calls would validate.
-- **The "be concise" prompt passed replay,** because the schemas didn't change. The evals caught it: no more clause citations, and a promised delivery date.
+- Tool version 2.0.0 passes the eval tasks, which don't exercise the old refund arguments. Replay catches all three incompatible calls without executing them.
+- The “be concise” prompt keeps the old schemas, so replay accepts the recorded calls. The behavior tests catch the missing clause citations and the promised delivery date.
 
-A first run of this demo scored the *original* prompt at 67%. The stand-in model checked for "never promise" case-sensitively, but the prompt says "Never promise". It is a good reminder: check your evals against a known-good baseline before you trust them as a gate.
+An early baseline scored 67% because the scripted model looked for lowercase “never promise” while the prompt used “Never promise.” Run a known-good release through the gate first so you can distinguish a broken grader from a broken release.
 
 ### Run the tests
 
@@ -156,11 +156,11 @@ python3 -m unittest -v
 | Replay | Recorded calls | Sampled production traces (Phase 11 · Replay and regression) |
 | Rollback | Pointer | Flip the flag or redeploy the previous manifest; in-flight runs keep their pinned release |
 
-**In-flight runs keep their release.** A durable run (Lesson 2) that started on `rel-228266b7f9` must finish on it, or be migrated on purpose. Otherwise replay meets a different schema halfway through.
+Record the release ID when a durable run begins. On restart, load its original manifest, or migrate it explicitly. If you silently switch schemas halfway through, replay may interpret a saved call differently.
 
 ## Ship It
 
-`outputs/skill-agent-release-gate.md` is a skill for reviewing an agent change before release: what was versioned, the semver of each schema change, replay against recorded calls, the eval comparison, and the rollback plan.
+Use `outputs/skill-agent-release-gate.md` to review a change. Record its versions, replay results, eval comparison and the manifest to restore if the release causes trouble.
 
 ## Exercises
 
