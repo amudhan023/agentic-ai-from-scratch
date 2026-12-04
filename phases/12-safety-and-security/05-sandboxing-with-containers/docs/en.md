@@ -1,6 +1,6 @@
 # Sandboxing with Containers
 
-> A container is only a sandbox if you take things away: the network, the writable filesystem, root, capabilities, your home directory, and your secrets. The default `docker run` takes none of them away. Write the policy once, generate the command from it, and lint every command that didn't come from the policy.
+> A sandbox policy spells out which files, network access and resources a task needs, then turns those decisions into a Docker argument list you can check.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only); Docker optional for `--run`
@@ -16,59 +16,37 @@
 
 ## The Problem
 
-Phase 10 ran model-written code in a subprocess with timeouts, limits and an allow-listed environment. It ended with an honest warning: a process-level guard is not isolation. The code still runs as you, on your filesystem, with your network.
+Your agent needs to run a test suite in a disposable directory. It needs the test files, a place for temporary output and enough CPU and memory to finish. Your entire repository, your credentials and the rest of your network have nothing to do with that job.
 
-So you reach for a container, and copy the first command from a blog post:
-
-```bash
-docker run -it --rm -v $(pwd):/work -w /work python:3.12 python agent_code.py
-```
-
-Here is what that command gives the code:
-
-- It runs as root inside the container.
-- It can reach the internet and your LAN.
-- It has your whole project mounted read-write, including `.env` and `.git`.
-- A `while True: os.fork()` takes down the host.
-
-It's a container, but it isn't a sandbox.
-
-It gets worse. When the agent "needs Docker" to build images, someone adds `-v /var/run/docker.sock:/var/run/docker.sock`. Now the code can start a privileged container and own the host.
+The process limits in Phase 10 can stop a long-running test. They still leave it running with the filesystem and network access of the launching account. A container gives you more controls, but you have to specify them. For instance, a writable project mount includes any secrets inside that directory. Choose a separate task directory and include only the files the test needs.
 
 ## The Concept
 
-### What each flag takes away
+### Match each setting to a job requirement
 
-| Threat from the code | Flag | Default without it |
-|----------------------|------|--------------------|
-| Exfiltrate data, download payloads, scan your LAN | `--network none` | Bridge network with internet and LAN access |
-| Modify the image, plant files for later runs | `--read-only` + `--tmpfs /tmp` | Writable root filesystem |
-| Run as root, exploit root-only kernel paths | `--user 65534:65534` | uid 0 inside the container |
-| Use kernel capabilities (raw sockets, mounts, ptrace) | `--cap-drop ALL` | ~14 capabilities granted |
-| Gain privileges through setuid binaries | `--security-opt no-new-privileges` | Allowed |
-| Fork bombs, memory exhaustion | `--pids-limit`, `--memory`, `--memory-swap`, `--cpus` | Unlimited |
-| Read your secrets | Mount **one** working directory; pass no secret env vars | Whatever you mounted |
-| Leave things behind | `--rm` | Container kept |
+| Requirement | Policy setting | What to check |
+|-------------|----------------|---------------|
+| Run offline | `--network none` | The task has no external network route |
+| Keep the root filesystem fixed | `--read-only` with `--tmpfs /tmp` | Temporary writes go to a separate, size-limited mount |
+| Run under a non-root identity | `--user 65534:65534` | The image and mounted workspace work with that UID and GID |
+| Limit privileged operations | `--cap-drop ALL` and `--security-opt no-new-privileges` | The task needs no extra Linux capabilities or privilege elevation |
+| Bound resource use | `--pids-limit`, `--memory`, `--memory-swap`, `--cpus` | Limits leave enough capacity for other work |
+| Expose only task files | One workspace mount and an explicit environment | Neither the mount nor the environment supplies unrelated credentials |
+| Clean up on exit | `--rm` | The container is removed. Files written to the bind mount persist. |
 
-### What removes isolation completely
+### Review settings that weaken the boundary
 
-| Flag | Why it's game over |
-|------|--------------------|
-| `--privileged` | All capabilities and all devices. Escaping is a few commands |
-| `-v /var/run/docker.sock:...` | The code can ask the Docker daemon (root) to start a privileged container with `/` mounted |
-| `--network host`, `--pid host` | Shares the host's network (localhost admin ports, metadata) or processes |
-| `--cap-add SYS_ADMIN`, `seccomp=unconfined` | Reopens the kernel attack surface the defaults closed |
-| `-e OPENAI_API_KEY=...`, `-v ~/.aws:...` | The secret is inside the box with the attacker's code |
+A privileged container, access to the Docker daemon socket, host network or process namespaces, additional administrative capabilities and an unrestricted seccomp profile all deserve scrutiny. A daemon socket can grant control over other workloads and host resources. Mounting a credential directory or passing a secret through the environment puts the secret inside the task before a network policy can help. Review mounts, identity, runtime settings and secret handling together.
 
 ### Containers share a kernel
 
-A container is a process with namespaces and cgroups. A kernel bug is therefore a container escape. All model-written code is code you didn't write, so add a stronger boundary when the risk justifies it:
+Linux namespaces separate what a process can see, and cgroups account for and limit resources. Container processes still share the host kernel. If a workload needs a stronger boundary, compare the alternatives and their compatibility, latency and memory costs.
 
 | Boundary | How | Cost |
 |----------|-----|------|
 | Container (runc) | Namespaces + cgroups + seccomp | Shares the host kernel |
 | gVisor (`--runtime runsc`) | A user-space kernel intercepts syscalls | Some syscalls slower or unsupported |
-| Kata Containers, Firecracker microVMs | Each sandbox gets its own small VM and kernel | ~100 ms start, more memory |
+| Kata Containers, Firecracker microVMs | Each sandbox gets its own small VM and kernel | Startup and memory overhead depend on the VM and configuration |
 | Hosted sandboxes (E2B, Modal, Daytona, cloud code interpreters) | microVMs or gVisor run for you | Network latency, cost per second |
 
 ## Build It
@@ -79,7 +57,7 @@ python3 main.py            # build + lint, no Docker needed
 python3 main.py --run      # also run the probe inside a real container
 ```
 
-### Step 1: a policy, not a command
+### Step 1: define the policy
 
 ```python
 @dataclass
@@ -93,7 +71,7 @@ class SandboxPolicy:
     runtime: str = ""                       # "runsc" for gVisor
 ```
 
-Agents build sandbox commands in many places. Generate all of them from one reviewed policy, so there is one thing to review.
+Start with the task's actual needs. Here `SandboxPolicy` gives the code one working directory, no network, 512 MB of memory and a limit of 128 processes. Generating commands from this object keeps those decisions consistent across callers.
 
 ### Step 2: policy to argv
 
@@ -108,7 +86,7 @@ argv = ["docker", "run", "--rm", "--init",
         "--cpus", p.cpus, "--pids-limit", str(p.pids), ...]
 ```
 
-The result is an argv list, never a shell string. A file name the model chose can't turn into a second command.
+Each flag and value occupies its own entry in the argument list. Passing this list directly to the process launcher avoids shell interpretation. The application still has to choose the image, mount sources and policy values from trusted configuration.
 
 ### Step 3: lint every other command
 
@@ -121,7 +99,7 @@ for v in values("-v", "--volume", "--mount"):
         out.append(("critical", f"mounts the Docker socket ({src}): the code can start a privileged container"))
 ```
 
-Findings come in three levels:
+The linter reports problems in configuration without starting a container. Use the severity to decide what needs investigation first. It checks selected flags and common omissions. Passing these checks doesn't establish that the runtime enforced the policy.
 
 | Level | Meaning |
 |-------|---------|
@@ -131,27 +109,10 @@ Findings come in three levels:
 
 ### Output
 
-```text
-== copied from a blog: 0 critical, 4 high, 3 medium
-   high     mounts the whole current directory ($(pwd)): .env, .git and keys go with it
-   high     no --network: the default bridge can reach the internet and your LAN
-   high     no --read-only: the code can modify the image filesystem
-   high     no --user: runs as root inside the container
-   medium   no --cap-drop ALL
-   medium   no --security-opt no-new-privileges
-   medium   no --memory / --pids-limit: one script can starve the host
+This excerpt shows the two configurations generated by the policy and the default command. The lint-only comparison also reports findings for broader configurations.
 
-== everything wrong: 5 critical, 2 high, 3 medium
-   critical --privileged: all capabilities and devices; this is root on the host
-   critical mounts the Docker socket (/var/run/docker.sock): the code can start a privileged container
-   critical mounts a sensitive host path ($HOME/.aws)
-   critical --network host: the container shares the host's network, including localhost services
-   critical passes a secret into the sandbox (OPENAI_API_KEY)
-   high     no --read-only: the code can modify the image filesystem
-   high     no --user: runs as root inside the container
-   medium   no --cap-drop ALL
-   medium   no --security-opt no-new-privileges
-   medium   no --memory / --pids-limit: one script can starve the host
+```text
+
 
 == from SandboxPolicy: 0 critical, 0 high, 0 medium
 
@@ -176,23 +137,13 @@ the policy's command:
     --env PYTHONDONTWRITEBYTECODE=1 python:3.12-slim python agent_code.py
 ```
 
-The blog command has no critical findings, and that's the trap. It looks safe enough, yet it gives the code your project directory, the internet and root.
+A command can have zero critical findings and still be inappropriate. The example that mounts the whole project also lacks network, filesystem and user restrictions. Read individual findings alongside the task's requirements.
 
-### Step 4: probe the box
+### Step 4: check the running container
 
-Lint tells you what the command *asks for*. The probe tells you what the runtime *actually gave you*. Docker Desktop, rootless Docker, Podman and Kubernetes don't all behave the same way.
+The optional `--run` mode needs Docker. It runs the generated policy with a small diagnostic program inside the container. Read the results for the external network connection, a write under `/etc`, a write under `/work`, the numeric user ID and the names of any secret-like environment variables.
 
-`--run` starts the policy's container with a short probe script. The probe:
-
-1. Tries to open a network connection.
-2. Tries to write to `/etc`.
-3. Tries to write to `/work`.
-4. Prints its uid.
-5. Lists secret-looking environment variables.
-
-Each line prints `ALLOWED` or `blocked`. With the policy above, only the `/work` write should be allowed, and the uid should be 65534.
-
-The output isn't shown here because it depends on your Docker install. Run it and check every line.
+For this policy, expect the external connection and root-filesystem write to fail, UID 65534, and an empty list of secret-like names. A write under `/work` also depends on the host directory granting that UID write access. Check the returned value for each line. For example, the user-ID check printing `ALLOWED` means the program could inspect its UID. You still need to read the number. Docker Desktop, rootless Docker and other runtimes can differ.
 
 ### Run the tests
 
@@ -210,7 +161,7 @@ python3 -m unittest -v
 | Kubernetes | `securityContext` (`runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`), NetworkPolicy, RuntimeClass for gVisor or Kata |
 | Dev containers | Convenient, but usually configured for humans: network on, home mounted. Lint them before letting an agent run in one |
 
-When the code needs the network (to install packages, say), don't flip to bridge networking. Put the sandbox on a network whose only route out is an egress proxy with an allow-list (PyPI, your registry), and keep the Lesson 3 rules.
+If a task needs packages, give it a dedicated network whose outbound route goes through an egress proxy. Restrict the proxy to the package services the task needs, such as your registry. Enforce the route in the network configuration and apply the destination checks from Lesson 3.
 
 ## Ship It
 
@@ -220,7 +171,7 @@ When the code needs the network (to install packages, say), don't flip to bridge
 
 1. **Easy.** Extend the linter to flag `--device` and `--userns host`.
 2. **Medium.** Write `compose_service(policy)` that emits the same policy as a docker-compose service, and lint it by converting back to flags.
-3. **Medium.** Add an `egress_proxy` option: a dedicated Docker network plus `HTTP(S)_PROXY` env vars. What stops the code from ignoring the proxy variables, and how do you enforce it?
+3. **Medium.** Add an `egress_proxy` option: a dedicated Docker network plus `HTTP(S)_PROXY` env vars. Describe the network rule that makes the proxy the only outbound route. Verify the configured policy permits the intended package registry.
 4. **Hard.** Run the probe with `--run` under runc and under gVisor (`runsc`). Add a probe line that lists `/proc/self/status` capabilities and one that measures how long 10,000 small file writes take. Compare.
 
 ## Key Terms
@@ -230,7 +181,7 @@ When the code needs the network (to install packages, say), don't flip to bridge
 | Container | "A lightweight VM" | A process with namespaces and cgroups, sharing the host kernel |
 | Capability | "Root powers" | One of ~40 slices of root privilege the kernel checks separately |
 | seccomp | "Syscall filter" | A kernel filter on which system calls a process may make |
-| Docker socket | "docker.sock" | The API of a root daemon; access to it is root on the host |
+| Docker socket | "docker.sock" | The control interface for the Docker daemon. Its authority depends on the daemon’s privileges |
 | gVisor | "runsc" | A user-space kernel that handles a container's syscalls instead of the host kernel |
 | microVM | "Firecracker" | A minimal VM that starts fast enough to use per task |
 

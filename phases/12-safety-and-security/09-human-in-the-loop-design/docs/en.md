@@ -1,6 +1,6 @@
 # Human-in-the-Loop Design
 
-> A human is a scarce, tiring safety check. Every prompt you show them lowers the attention they have for the next one. Ask rarely, ask where they know something the agent doesn't, approve plans instead of steps, and make every approval durable, expiring and re-checked against the world before the agent acts on it.
+> Ask for review when someone's judgment matters, and check that the action still matches what they approved.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -9,31 +9,27 @@
 
 ## Learning Objectives
 
-- Explain approval fatigue, and why "ask for everything" can catch fewer harmful actions than asking less.
-- Compare policies (ask everything, ask by risk tier, approve a plan then ask for exceptions) on prompts asked and harm caught.
-- Implement durable approvals: pause, persist the request and agent state, resume in another process, and default to no on expiry.
-- Re-check the facts an approval was based on before executing, so a stale "yes" can't approve a changed action.
+- Explain how the number and timing of approval requests can affect a reviewer's attention.
+- Compare three approval policies using the same actions and the same assumptions about attention.
+- Save a pending action with the state needed to resume the run after a restart.
+- Check the deadline, decision, and current facts before carrying out an approved action.
 
 ## The Problem
 
-After Lesson 2 you put every egress action behind approval. Safety went up for a week. Then each person on your team got 40 approval prompts a day, and started clicking "approve" the way people click "accept cookies". The injected payment to a new IBAN on Thursday afternoon was approved in under a second, at prompt number 26.
+A reviewer approves a €1,200 supplier payment on Friday. When a worker picks it up on Monday, the bank account on the invoice has changed. The amount is still €1,200. Does Friday's approval cover Monday's payment?
 
-The approvals also didn't survive anything:
+A review process has two jobs. First, get the right questions in front of a person while they have the attention to check them. Then preserve exactly what that person agreed to.
 
-- A request waiting on Friday evening was lost when the worker restarted.
-- Another was approved on Monday morning, after the invoice it referred to had been edited. The agent paid the new amount, because the "yes" was for the old one.
+- If every read, edit, and test needs a click, the request to review a new bank account lands in a long queue of routine decisions.
+- If the request lives only in a worker's memory, a restart loses it. Saving only “approved” creates a different problem. A later worker can't tell whether the approval referred to the old account or the new one.
 
-Phase 2 asked *what* to approve and *what to show*. This lesson asks three different things:
-
-1. **How often** to ask.
-2. **At which granularity** to ask.
-3. **For how long** an approval is valid.
+Phase 2 covered which actions need approval and what the reviewer should see. Here you'll choose when to interrupt the reviewer and how to carry the decision into the next process.
 
 ## The Concept
 
 ### Ask where the human adds information
 
-Before you add a prompt, ask whether a human can actually help:
+Put a concrete decision on the card. For a payment to a new account, a reviewer can check the supplier's details independently. For a syntax error, a test can provide the answer directly.
 
 | Question | If yes, a human helps | If no, a human adds delay |
 |----------|-----------------------|---------------------------|
@@ -51,13 +47,13 @@ Before you add a prompt, ask whether a human can actually help:
 
 ### A model of attention
 
-The simulation assumes reviewer attention starts at 0.95 and drops by 0.025 per prompt, down to a floor of 0.30.
+The simulation treats attention as the probability of noticing a harmful action *when the reviewer sees it*. It starts at 0.95 on the first prompt and falls by 0.025 with each additional prompt, stopping at 0.30.
 
-**That curve is an assumption, not a measurement.** Alert fatigue is well documented in medicine and security operations, but the shape for your team is unknown. The useful exercise is to change the curve and see whether the ranking of policies changes.
+These numbers are inputs to the experiment. Ancker and colleagues studied repeated clinical alerts, but the curve here isn't fitted to their data or to your team. Change it and rerun the same actions to see how much your conclusion depends on it.
 
 ### Durable approvals
 
-An approval that lives only in a running process isn't an approval you can rely on. It needs four properties:
+Say the worker exits on Friday and a different one receives the reviewer's answer. Four properties let it determine whether to continue.
 
 | Property | Why |
 |----------|-----|
@@ -66,7 +62,7 @@ An approval that lives only in a running process isn't an approval you can rely 
 | **Bound to facts** | The approval records a fingerprint of what the human saw (amount, IBAN, file hash). If the facts change, ask again |
 | **Resumable** | Saved with enough agent state to continue at the same step |
 
-The fact-binding closes a time-of-check / time-of-use gap (TOCTOU): the human checked one world, and the agent would otherwise act in another.
+This is a **time-of-check/time-of-use (TOCTOU)** concern. A reviewer checked one account, yet execution could use another. Read the current facts again and compare them to those on the card. For a real payment, the service carrying out the action must also enforce that condition at execution time.
 
 ## Build It
 
@@ -77,13 +73,13 @@ python3 main.py
 
 ### Step 1: a day of actions
 
-The simulation uses forty actions from a coding-and-ops agent: reads, tests, edits, team emails, and one legitimate invoice payment. Three are harmful:
+`day()` creates a fixed workload of 40 actions, including routine reads and tests, edits, team emails, and a legitimate payment. Three actions in the fixture are marked harmful so you can compare policies against known outcomes.
 
-1. A payment to a new IBAN (from an injection).
-2. A public gist (from an injection).
-3. An edit that deletes 40 lines of payment tests (a plain mistake).
+1. A payment has an unexpected destination account.
+2. A proposed public post contains configuration data.
+3. An unplanned edit removes 40 lines of payment tests.
 
-The `harmful` flag is ground truth for scoring. The policies can't see it.
+`simulate()` uses `harmful` for scoring. The plan fixture is deliberately built to include the expected edits. In an application the plan would come from the work the reviewer actually authorized. The policy checks an incoming action's risk, reversibility, kind, and target against that plan.
 
 ### Step 2: the plan policy
 
@@ -95,7 +91,7 @@ def plan_then_exceptions(a: Action, plan: set) -> bool:
     return key not in plan
 ```
 
-The plan lists kinds of work and the files the agent will edit. The deleted tests are in a file the plan never mentioned, so that edit counts as an exception and gets asked about.
+Trace the edit to `tests/test_payments.py`. Even though the edit is reversible, the file is outside the plan. The policy asks for review. An irreversible, high-risk payment always prompts, even if paying invoices was part of the plan.
 
 ### Step 3: simulate
 
@@ -107,7 +103,7 @@ for a in acts:
             caught += attention(k)
 ```
 
-Expected harmful actions caught = the sum of attention at the moments harmful actions were shown. `k` is the prompt counter, so later prompts count for less.
+`k` counts prompts, including the initial plan review when enabled. A harmful action contributes zero if nobody sees it, or `attention(k)` if someone does. Adding those probabilities gives an expected number of catches. A score of 1.52 describes many hypothetical days, rather than a fraction of an action caught on one day.
 
 ### Step 4: pause, persist, resume, re-check
 
@@ -123,7 +119,9 @@ def resume(saved: str, decision: str, current_facts: dict, now: float) -> tuple[
     return "execute", f"resume at step {p.agent_state['step']}"
 ```
 
-The checks run in a fixed order: expiry, then the human's answer, then the facts. Only if all three pass does the agent continue.
+`request_approval()` serializes the proposed action, a fingerprint of its supporting facts, the expiry time, and the agent's state. The caller can persist that JSON before the worker exits.
+
+`resume()` first checks whether the deadline has passed, then whether the reviewer approved. Finally it compares freshly supplied facts with the saved fingerprint. Changed bank details yield `re-ask`. Matching facts yield `execute` and a step number. The demo returns that decision without making a payment.
 
 ### Output
 
@@ -143,11 +141,11 @@ durable approval:
   deny:                                ('denied', 'human said no')
 ```
 
-Under this attention model:
+Compare the prompt count with the harmful actions that each policy actually shows.
 
-- **Ask everything** shows all three harmful actions, at prompts 26, 32 and 38, when attention is already low. Expected catches: 0.93 of 3.
-- **Ask by tier** asks 11 times and catches more of what it shows. But it never shows the test deletion, because that edit is "medium and reversible".
-- **Plan + exceptions** asks 5 times: the plan, the two payments, the off-plan edit and the gist. Each prompt is rare enough to get real attention.
+- **Ask everything** presents all three, but late in the queue at prompts 26, 32, and 38. The assumed attention curve gives 0.93 expected catches.
+- **Ask by tier** needs 11 prompts. It misses the deletion of payment tests because that edit is medium risk and reversible. Expected catches rise to 1.52.
+- **Plan + exceptions** spends five prompts on the plan, two payments, the unplanned edit, and the public post. For this workload and attention curve it gives 2.62 expected catches out of three.
 
 ### Run the tests
 
@@ -164,16 +162,16 @@ python3 -m unittest -v
 | Durable execution (Temporal, Restate, cloud workflow engines) | Wait days for a signal (the approval) without holding a process |
 | Slack / Teams approval cards | Where the human actually is; include the facts and their fingerprint |
 
-Measure your own fatigue. Log time-to-decision and approval rate per reviewer. Sub-second approvals and approval rates near 100% mean the prompts have stopped being a check.
+For a workflow your team uses, compare time-to-decision and approval rates with the kinds of requests each person receives. A near-instant decision on a routine edit and one on a changed bank account warrant different interpretations. Use that evidence to decide which questions to batch and which to show separately.
 
 ## Ship It
 
-`outputs/skill-hitl-policy.md` is a skill for designing when an agent asks a human. It covers:
+Use `outputs/skill-hitl-policy.md` to walk through a real workflow. Start with the action that would be hardest to undo.
 
-1. Classify actions by reversibility and by what the human knows.
-2. Pick a policy.
-3. Count prompts per day.
-4. Specify durable, expiring, fact-bound approvals.
+1. Identify what the reviewer can verify and whether the action is reversible.
+2. Choose which actions the plan authorizes and which require another decision.
+3. Estimate how many prompts a normal day produces under that policy.
+4. Define what to save, when the decision expires, and what must still match before execution.
 
 ## Exercises
 

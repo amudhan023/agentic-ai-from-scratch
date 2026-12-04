@@ -1,6 +1,6 @@
 # Audit Logs
 
-> When an agent does something it shouldn't have, you will be asked three questions: what exactly happened, who allowed it, and what made the agent do it. A trace helps you debug. An audit log answers those questions in a way nobody, including the agent's own operators, could have quietly edited afterwards.
+> Link each sensitive action to the request, evidence, and approval behind it so someone can reconstruct the decision later.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -9,21 +9,21 @@
 
 ## Learning Objectives
 
-- Explain how an audit log differs from a trace: purpose, contents, retention, and who may change it.
-- Record agent events with actor, cause and decision, so "why did the agent do X?" is a walk up the cause links.
-- Make the log tamper-evident with an HMAC hash chain plus an external anchor, and detect edits, deletions, reordering and truncation.
-- Minimise what's stored: omit secrets, hash content, and still prove later which content was involved.
+- Choose what belongs in a debugging trace and what belongs in a security audit record.
+- Connect requests, tool calls, results, and approvals using actor IDs and cause links.
+- Verify an HMAC chain against a separately stored anchor to detect changes to the recorded history.
+- Keep the details an investigator needs while omitting credentials and minimizing stored content.
 
 ## The Problem
 
-Finance asks why the agent paid €8,400 to an IBAN nobody recognises. You open your traces, and four things go wrong:
+Finance asks who authorized an €8,400 payment and where the agent got the destination account. A latency trace tells you how long the payment took. Can you use it to answer those two questions?
 
-1. The tool call is there, but the spans from that hour were sampled out except one.
-2. The email the agent read was logged in full, including the supplier's bank details and a customer's address. The trace store is now a privacy problem of its own.
-3. The approval isn't in the trace at all. It lived in a Slack thread.
-4. The security team asks whether anyone could have edited these records. The honest answer is "anyone with write access to the log bucket".
+1. Sampling may have kept the payment span but dropped the call that supplied its inputs.
+2. A full email in a trace might expose a customer's address to everyone who can debug a request.
+3. The approval may live in a separate conversation with no link to the tool call.
+4. If operators can rewrite the records, a reviewer needs a way to check their integrity.
 
-You need a record built for investigations: complete, linked by cause, minimal in content, and tamper-evident.
+An audit record connects these pieces. It identifies who requested the action, what information reached the agent, which permission decision followed, and which result was recorded.
 
 ## The Concept
 
@@ -47,11 +47,11 @@ You need a record built for investigations: complete, linked by cause, minimal i
 | tool_result | Trust level (internal / untrusted), content hash and length |
 | decision | allow / ask / deny, the rule and layer (Lesson 6), the approver, a hash of what they were shown (Lesson 9) |
 
-The `cause` field is what makes investigations fast. The payment's cause is the untrusted email. The email's cause is the call that read it. And so on, up to the user's request.
+Read `cause` as the link to the earlier event the application says led to this one. In this example, the payment request points to an email result marked untrusted. Following links farther back takes you to the call that read the email and eventually to the original user message. The links record the application's account of events. They don't reveal a model's private reasoning.
 
 ### Tamper evidence
 
-Each entry stores the previous entry's MAC. Its own MAC is an HMAC over its contents, using a key the log service holds and the agent doesn't.
+Each entry carries a **message authentication code (MAC)** for the previous entry and a new MAC covering its own fields. Here the new value is HMAC-SHA256, a calculation that requires a shared secret key. In a deployment, give that key to a separate logging service. Someone who can write only to the log file can't generate fresh valid MACs for changed entries.
 
 | Change | How it's detected |
 |--------|-------------------|
@@ -61,16 +61,16 @@ Each entry stores the previous entry's MAC. Its own MAC is an HMAC over its cont
 | Truncate the tail | Invisible to the chain alone. Caught by an **anchor**: the head (count + last MAC) published somewhere else |
 | Rewrite everything | Needs the key; without it, every MAC fails |
 
-This is tamper-*evident*, not tamper-*proof*. Someone can still delete the file. So ship entries to append-only storage (object lock, a separate account) as they're written.
+Verification tells you whether the available records match the chain and the anchor you trust. It can't recover a deleted file or prove that an event reached the logger in the first place. Send security-relevant events to protected append-only storage and publish anchors independently of the agent.
 
 ### Minimise content
 
-Hash content instead of storing it: `{"hash": "sha256:...", "chars": 140}`.
+A short record such as `{"hash": "sha256:...", "chars": 140}` lets you compare content without keeping the entire email in the audit log.
 
-- You can't read the email from the log.
-- But given the email from the mail server, you can prove it's the one the agent read.
+- A reviewer can see that an email was involved without seeing its text.
+- If an authorized investigator retrieves the original email, they can hash it and compare both the digest and character count with the stored values.
 
-If you must keep full content, put it in a separate restricted store with shorter retention.
+The demo shortens the content digest to 16 hexadecimal characters. Treat it as a compact comparison value. When stronger collision resistance matters, store the full digest. Restrict access to any retained original content and give it a retention period appropriate to the investigation.
 
 ## Build It
 
@@ -88,7 +88,7 @@ body = {"seq": len(self.entries), "ts": ts, "event": event, "actor": actor,
 body["mac"] = hmac.new(self.key, canonical(body), hashlib.sha256).hexdigest()
 ```
 
-`canonical` serialises with sorted keys and fixed separators, so the same entry always produces the same bytes.
+`append()` records the event's position, its cause, and the previous MAC. `canonical()` sorts JSON keys and fixes the separators before the HMAC calculation. That way the writer and verifier agree on the bytes they authenticate even if dictionary keys were inserted in different orders.
 
 ### Step 2: minimise before writing
 
@@ -99,7 +99,7 @@ elif k in ("content", "body") and isinstance(v, str):
     out[k] = {"hash": digest(v), "chars": len(v)}
 ```
 
-Secrets are dropped, and bulky content becomes a hash plus a length. This happens before the entry is hashed into the chain, so nothing sensitive is ever written.
+`_minimise()` visits dictionary fields before `append()` computes the MAC. It replaces values under recognized credential names with `[omitted]` and represents string fields named `content` or `body` by their digest and length. Other values can remain visible. The example output still displays the payment account, so choose the fields and access controls for a real log deliberately.
 
 ### Step 3: verify
 
@@ -112,9 +112,11 @@ if not hmac.compare_digest(e["mac"], hmac.new(self.key, canonical(body), hashlib
     return False, f"entry {i}: contents changed after it was written"
 ```
 
-Each entry is checked three ways: its position, its link to the one before, and its own MAC.
+The sequence number checks the entry's position. The `prev` link ties it to the preceding entry, and its own MAC authenticates its recorded fields. After walking the chain, compare it with the published anchor, which contains an entry count and the MAC at that position. This checks whether the anchored prefix is still present and intact.
 
 ### Step 4: ask why
+
+An integrity link and a cause link answer different questions. Follow `prev` to verify the order of neighboring records. Follow `cause` to move from a result to the decision or request that produced it. Here the first user message has no earlier cause, so the walk ends there.
 
 ```python
 def why(self, seq: int) -> list[dict]:
@@ -162,13 +164,11 @@ is this the email that was read?   True
 api_key in the log:                [omitted]
 ```
 
-How to read it:
+Start at entry 5 to follow the proposed payment backward. Start at entry 7 to include its later approval and outcome.
 
-- **The investigation takes one call.** The payment's direct cause is an **untrusted** email (#4). The IBAN in the call is not one from the invoice list. The decision entry shows a human approved it under the org rule.
-- **That points at two fixes.**
-  1. Check the IBAN against the supplier record (Lesson 4).
-  2. Make the approval card show that the IBAN was new (Lesson 9).
-- **Every tampering attempt is caught**, with one exception. Look at the last two tampering lines: dropping the final entry passes the chain check on its own. Only the published anchor reveals it.
+- **Find the source.** Entry 5 names the requested payment. Its cause is entry 4, the untrusted email result. That result leads back through the email lookup and invoice list to entry 0. These links show where the destination came from. To validate it, compare it separately with a trusted supplier record (Lesson 4).
+- **Find the approval.** Entry 6 records the approval decision and the organization rule. It comes after the payment request, so following causes backward from entry 5 won't reach it. Include the destination change on the approval card so the reviewer can check it (Lesson 9).
+- **Check the saved copy.** Read the two lines about the shortened log together. Its seven entries still form a valid chain, but the external anchor records eight. That difference tells the investigator the available copy is incomplete.
 
 ### Run the tests
 
@@ -177,6 +177,8 @@ python3 -m unittest -v
 ```
 
 ## Use It
+
+Choose the pieces by starting with a specific investigation. You may need searchable events to find the run, protected storage to retain it, and an independently held anchor to verify it later. Decide separately which operators can read records and who controls the authentication key.
 
 | Tool or practice | What it gives you |
 |------------------|-------------------|
@@ -189,13 +191,13 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-audit-log.md` is a skill for designing an agent audit log. It covers:
+Use `outputs/skill-agent-audit-log.md` to design around the investigation you expect to perform. For a payment, try reconstructing both the source of its destination and the approval before deciding how much raw content to keep.
 
-1. The event list with required fields.
-2. Minimisation rules.
-3. The chain and anchoring scheme.
-4. Storage and retention.
-5. The "why" queries investigators will run.
+1. List the events and the fields needed to answer those questions.
+2. Decide which values to omit and which to represent by a digest.
+3. Specify how the chain is authenticated and where anchors are published.
+4. Set the storage permissions and retention policy.
+5. Follow the cause links on a sample run to check that an investigator can recover the decision.
 
 ## Exercises
 
