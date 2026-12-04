@@ -1,6 +1,6 @@
 # Replay and Regression
 
-> Record a run once (every model reply and every tool result) and you can re-run it forever: no API cost, no network, no refunds issued twice. Replay strictly and you'll know the moment anything you send the model changes. Replay leniently through a new version and you'll see the first step where it acts differently. That turns "I only refactored" into something you can check in CI.
+> Save the replies and tool results from a run, then replay them to see whether a code change handles the same inputs differently.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-You refactor the code between the model and your tools: tidy up argument handling, add a helper, rename a variable. The unit tests pass.
+You clean up the code that turns a model's arguments into a refund request. The unit tests pass. A week later, someone asks why a $25.50 order received a $26 refund.
 
-You can't run the full live eval on every commit. It costs money and takes 20 minutes. When you do run it, it's noisy (Lesson 1). So the refactor ships, and a week later finance notices refunds of $26 on $25.50 orders.
+A full live eval takes 20 minutes in this example, costs money and gets slightly different model replies each time. If the amount changes, you still have to find out whether it was the model or your rounding code.
 
-A live eval is the wrong tool for "did my refactor change behaviour?". The model's replies vary, so real differences hide in the noise. What you need is to hold the model's side *fixed* (exactly what it said last time) and check whether *your* code still does the same thing with it.
+Keep one side of that comparison fixed. Give the new code the same model replies as the old code and inspect the arguments it sends to the refund tool.
 
 ## The Concept
 
@@ -31,13 +31,13 @@ A live eval is the wrong tool for "did my refactor change behaviour?". The model
 | Lenient replay | recorded, in order | ignored | recorded, by (tool, args) | Code changes between model and tools |
 | Live eval (Lessons 1–5) | live | — | live or sandboxed | Prompt, model or behaviour changes |
 
-**What a cassette holds:**
+A recording, often called a *cassette*, stores enough of the run to repeat the interaction.
 
 - the task
 - for each model call: a hash of the exact request (messages + tool schemas), and the reply
 - for each tool call: the name, arguments and result
 
-**Tools are replayed by arguments, not by order.** Say the new code calls `issue_refund(amount=26)`, but the recording has `amount=25.5`. There's no recorded result, so the replay says so instead of running the real tool. That's both the safety property (nothing real happens) and the detection signal.
+During replay, a tool lookup uses its name and arguments. Calling `issue_refund(amount=26)` won't find the result saved for `amount=25.5`. A missing recording exposes the change, and the replay wrapper has no reason to issue another refund.
 
 ## Build It
 
@@ -46,7 +46,7 @@ cd code
 python3 main.py
 ```
 
-The demo records three tasks with version 1 of a small refund agent, then replays them through three versions.
+The demo records three tasks using version 1 of a small refund agent. It then feeds those recordings to the original agent and to two changed versions.
 
 ### Step 1: record
 
@@ -57,7 +57,7 @@ def rec_llm(messages, schemas):
     return reply
 ```
 
-Recording issues two real refunds. That is the reason to record once and replay ever after.
+Recording does call the underlying tools. In this offline demo that appends two refund entries to an in-memory list. A recorder wrapped around a production payment tool would perform its actual side effect.
 
 ### Step 2: replay
 
@@ -66,7 +66,7 @@ if strict and request_hash(messages, schemas) != rec["request"]:
     raise ReplayError(f"request drift at model call {i}: what we send the model changed since recording")
 ```
 
-Tool replay looks results up by `(name, sorted JSON args)`. An unrecorded call returns an error string, and the real function never runs.
+Model replies come back in their recorded order. Tool results use a different key, `(name, sorted JSON args)`. If that key is missing, the replay returns an error string without calling the underlying tool.
 
 ### Step 3: three versions
 
@@ -98,14 +98,12 @@ v3 refactor, lenient replay:
 real refunds issued during all replays: 0
 ```
 
-What each block teaches:
+Read the four comparisons in order.
 
-1. **v1 strict.** Replay is deterministic. Same code gives the same results, with zero side effects.
-2. **v2 strict.** One word added to the system prompt ("politely") is caught at the first model call. Strict replay is a tripwire for refactors that were never supposed to touch what the model sees.
-3. **v2 lenient.** "Same" doesn't mean the prompt change is safe. The model's replies are the recorded ones, so lenient replay *can't* show how the model reacts to the new prompt. Prompt changes need a live eval (Lessons 1–5).
-4. **v3 lenient.** The refactor's `round(amount)` is caught at step 2 of both refunds:
-   - **B-2002 is the real bug.** 25.5 became 26.
-   - **A-1001 is subtler.** 79.0 became the integer 79. The values are numerically equal, but the replay key is the JSON of the arguments, and `79` and `79.0` serialise differently. Whether that's a bug depends on your tool, since some APIs reject integers where they expect decimals. Either way, the replay key must normalise exactly as strictly as your tools do.
+1. **v1, strict.** The original version sends the same requests, receives the saved replies and reproduces its results. Replay adds no refund entries.
+2. **v2, strict.** Adding “politely” to the system prompt changes the first request hash. That difference matters if your refactor was supposed to leave the prompt alone.
+3. **v2, lenient.** The code can still process the saved replies. To find out whether the model would *give* different replies after the prompt edit, run a live eval as in Lessons 1–5.
+4. **v3, lenient.** At step 2, `round(amount)` changes 25.5 to 26 on order B-2002. It also changes 79.0 to 79 on A-1001. Those last two values are numerically equal but serialize to different JSON strings. Decide whether to normalize them based on what the real tool accepts.
 
 ### Run the tests
 
@@ -122,16 +120,16 @@ python3 -m unittest -v
 | Trace-based replay in observability platforms | Re-run a production trace's inputs against a new version |
 | Phase 9 · Porting between frameworks | The same idea applied to a framework port |
 
-A practical regression setup has four layers:
+Choose the comparison that matches the change under review.
 
-1. Record cassettes from 20–50 good runs. Production traces are ideal.
-2. Run strict replay on every commit that shouldn't touch prompts.
-3. Run lenient replay on every commit.
-4. Run a live eval nightly or before release.
+1. Start with cassettes from 20–50 representative good runs. Production traces can supply examples when they're appropriate to retain.
+2. Run strict replay on commits that should leave prompts and tool schemas unchanged.
+3. Run lenient replay to spot a change in an action or its arguments on each commit.
+4. Run live evaluations nightly or before release to see how the model responds to the current agent.
 
 ## Ship It
 
-`outputs/skill-replay-regression.md` is a skill for setting up record/replay regression tests for an agent. It covers:
+Use `outputs/skill-replay-regression.md` when adding replay to an agent's tests. It walks through the decisions below.
 
 - what to record
 - where cassettes live

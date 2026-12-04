@@ -1,6 +1,6 @@
 # Online Metrics & Feedback
 
-> Offline evals tell you whether an agent can do the tasks you wrote. Production tells you whether it does the tasks users bring. Users rarely rate anything, and the ones who do are mostly unhappy. So measure what they *do* (escalate, rephrase, abandon) alongside latency, cost and tool errors. Compare a canary against the baseline with a test that knows how much data it has, and put people on reading the right conversations.
+> Compare a small rollout with the existing version using what users do, how the service performs and how much traffic you've observed.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-You ship v2 of your support agent to 10% of traffic. The dashboard looks calm: thumbs-down rate unchanged at 55%, tool errors flat. Five days later you promote it to 100%, and the support team's queue fills with escalations.
+You give a new support agent 10% of traffic. After five days, about 55% of the ratings are still thumbs-down and the tool-error rate looks steady. When everyone moves to the new version, the human support queue fills up.
 
-v2 had been handing off twice as many conversations to humans the whole time. The signal was there, in a metric nobody alerted on, at a sample size too small to see.
+A handoff to support is a signal even if the user never leaves a rating. During the small rollout, you also need enough conversations to tell a change in that signal from ordinary variation.
 
 ## The Concept
 
@@ -31,12 +31,12 @@ v2 had been handing off twice as many conversations to humans the whole time. Th
 | p50 / p95 latency | Experience | Typical and worst-case wait | Averages hide the tail |
 | Cost per conversation | Business | Runaway loops show up here first | Compare per successful conversation |
 
-**Canary comparison.** Route a share of traffic to the new version and compare it to the baseline over the same period. Alert only when both of these hold:
+A *canary* is the share of traffic that tries the new version first. Compare it with users on the existing version over the same period. The example alerts when both conditions hold.
 
 1. The canary is worse by at least a meaningful amount (effect size).
 2. The difference is unlikely to be noise (a two-proportion z-test; p < 0.01 here).
 
-You need both. Effect size alone alarms on noise. Significance alone alarms on differences too small to care about once traffic is large.
+The first condition sets the smallest difference worth responding to. The second asks whether sampling variation could plausibly explain the observed difference. With very little traffic, a large apparent change can disappear on the next day.
 
 ## Build It
 
@@ -45,7 +45,7 @@ cd code
 python3 main.py
 ```
 
-The log is **simulated** (seeded): 4,000 conversations over 10 days, with v2 rolled out to 10% of traffic from day 6. v2 has a planted problem: about twice as many conversations go badly, and most of those escalate.
+The script creates 4,000 simulated conversations over ten days. From day six, about 10% of traffic goes to v2. The simulation gives v2 about twice the chance of a bad conversation, most of which escalate. A fixed seed lets you inspect the same rollout again.
 
 ### Step 1: metrics per version
 
@@ -62,10 +62,10 @@ p95_latency_ms                 2,979       3,681
 cost_per_conversation        $0.0119     $0.0115
 ```
 
-Two things to see:
+Check the denominators before interpreting the percentages.
 
-1. **Thumbs-down is useless here.** About 6–7% of users rated anything, and the raters are mostly unhappy ones (55% thumbs-down when only ~11% of conversations went badly). v2's 11 ratings can't distinguish anything.
-2. **The behavioural signals moved.** Escalation is up 3.5 points, rephrasing is up, and p95 latency is up 700 ms.
+1. Only about 6–7% of users left a rating. In this simulation unhappy users rate more often, so about 55% of ratings were negative even though roughly 11% of conversations went badly. Only 11 ratings came from v2.
+2. Behavioral signals cover more conversations. The escalation rate rose by 3.5 percentage points, more users rephrased their requests and the 95th-percentile latency rose by 700 ms.
 
 ### Step 2: when does the alarm fire?
 
@@ -85,9 +85,9 @@ when would the canary alarm have fired? (escalation, needs +3 points and p < 0.0
   through day 10: 197 v2 conversations -> no alert
 ```
 
-It never fires. v2 really is worse, but ~200 conversations can't separate 7.7% from 11.2% at p < 0.01.
+The rule stays quiet even though you know v2 is worse. With roughly 200 v2 conversations, the observed change from 7.7% to 11.2% doesn't meet the p < 0.01 threshold.
 
-This is the same lesson as Lesson 1, in production: **a canary has a detection limit**, and a quiet canary isn't evidence of a good one.
+A quiet alert tells you what this rollout could detect. It gives you much less information about smaller or rarer regressions.
 
 ### Step 3: size the canary for the regression you care about
 
@@ -98,7 +98,7 @@ how big must the canary be? first day the alert fires, by canary share:
    50% canary ( 987 v2 conversations in 5 days): alert on day 7
 ```
 
-At 30% the same problem is caught on the second day. Before a rollout:
+In this seeded example, giving v2 30% of traffic triggers the alert on the second day of the rollout. For a rollout of your own, work backwards from the difference you care about.
 
 1. Decide the smallest regression you must catch, and how fast.
 2. Size the canary and its duration to match.
@@ -110,12 +110,12 @@ At 30% the same problem is caught on the second day. Before a rollout:
 human review queue: 20 conversations (15 from the canary, 5 unrated)
 ```
 
-The queue is built in this order:
+The review budget is 20 conversations. The selection code uses it in two steps.
 
-1. Every canary thumbs-down and escalation.
-2. A random slice of *unrated* conversations.
+1. Reserve up to three quarters of the places for v2 conversations with a thumbs-down or an escalation.
+2. Fill the remaining places with a random sample of unrated, non-escalated conversations.
 
-Most bad conversations are never rated. A queue built only from thumbs-down shows you a biased sample of your failures.
+A queue made solely from complaints can help explain known failures. Sampling some quiet conversations also gives reviewers a chance to find failures that nobody reported.
 
 ### Run the tests
 
@@ -134,11 +134,11 @@ python3 -m unittest -v
 | Feed reviewed failures back into the golden dataset (Lesson 2) | Online failures become offline tests |
 | Tag traces with version, so every metric splits by version | Comparisons need clean cohorts |
 
-Observability platforms (Langfuse, LangSmith, Arize Phoenix, Braintrust, Datadog LLM Observability, Helicone) compute many of these from traces (Lesson 6), collect user feedback through their SDKs, and support online evaluators on sampled production traffic.
+In Langfuse, LangSmith, Arize Phoenix, Braintrust, Datadog LLM Observability or Helicone, use the trace from Lesson 6 to associate feedback and timing with the right conversation. Evaluate a sample of production traffic and compare the rollout windows for both versions.
 
 ## Ship It
 
-`outputs/skill-online-agent-metrics.md` is a skill for setting up production monitoring of an agent. It covers:
+Use `outputs/skill-online-agent-metrics.md` to work out what to watch during a rollout and which conversations someone should read.
 
 - choosing metrics per category
 - alert rules with effect size and significance

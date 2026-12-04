@@ -1,6 +1,6 @@
 # LLM-as-Judge, Carefully
 
-> When no checker can grade an answer, a model can, but a judge is just another model output. It has biases (the first answer, the longer answer), it breaks its output format, and it can agree with humans 67% of the time while having almost no skill. Give the judge a rubric and a strict JSON verdict, measure it against human labels with Cohen's kappa, ask pairwise questions in both orders, and test it with padded wrong answers before you trust a single score it produces.
+> Before a model grades your support replies, give it replies that people have already graded and check where its judgment differs.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,18 +16,18 @@
 
 ## The Problem
 
-Your agent writes customer-support replies. "Correct, complete, safe" can't be checked with a regex, so you ask a model to grade them. The judge says 85% pass.
+A support reply can repeat every word in a refund policy and still give bad advice. You ask a model to grade replies for correctness, completeness and safety. It passes 85%.
 
-Is your agent good, or is your judge generous? You don't know. You measured the agent with an instrument you never measured.
+That score depends on two things you care about separately. How good are the replies, and how often does the judge recognize a bad one?
 
-Judges have well-documented habits:
+Test the judge for tendencies that could distort your score.
 
 - They prefer whichever answer they see first.
 - They reward long, warm answers.
 - They prefer outputs that sound like their own.
 - They sometimes return "The answer is pass." instead of the JSON you asked for.
 
-Each habit moves your score in a direction you can't see unless you look.
+A consistent preference for longer answers, for example, could make a wordier agent look more accurate.
 
 ## The Concept
 
@@ -40,7 +40,7 @@ Each habit moves your score in a direction you can't see unless you look.
 | Format failures | Count unparseable outputs | Retry once, then record `ERROR`, never a default verdict |
 | Self-preference | Judge outputs from its own model family | Use a different model family to judge |
 
-**Prefer binary verdicts with criteria** ("PASS if all three hold") over 1–10 scores. Binary judgments are easier to calibrate against humans and harder to drift.
+Give the judge a short, explicit rubric. “PASS if all three conditions hold” gives two people a concrete decision to compare. Calibrating an unexplained 7 out of 10 is harder.
 
 ## Build It
 
@@ -50,7 +50,7 @@ python3 main.py                  # simulated judge
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 main.py   # real judge
 ```
 
-The dataset is 12 replies to one refund question. A human labelled each one PASS or FAIL (5 PASS, 7 FAIL). The FAILs include:
+The example starts with 12 proposed replies to one refund question. Human reviewers marked five as PASS and seven as FAIL. Look for the specific error in each failed reply.
 
 - a made-up voucher
 - a wrong refund time
@@ -69,7 +69,7 @@ Length and tone don't matter.
 Reply with JSON only: {"reasoning": "<one or two sentences>", "verdict": "PASS" or "FAIL"}
 ```
 
-`parse_verdict` extracts the JSON and checks the value is allowed. After one retry, an unparseable output becomes `ERROR` and is reported separately.
+`parse_verdict` extracts the JSON and checks that its value is allowed. The grader retries a malformed reply once. If the retry also fails, the result is `ERROR`. Count that separately so the report shows how often the judge could give you a usable decision.
 
 ### Step 2: kappa, not just agreement
 
@@ -80,7 +80,7 @@ def cohen_kappa(a, b):
     return (po - pe) / (1 - pe)
 ```
 
-A test shows why. On 8 FAIL + 2 PASS labels, a judge that always says FAIL has 80% agreement and kappa 0.0.
+Suppose eight of ten replies deserve FAIL. A judge that says FAIL ten times agrees with people eight times without distinguishing a single good answer. Kappa compares observed agreement with what the two label frequencies alone would predict. Here that leaves a kappa of zero.
 
 ### Step 3: pairwise in both orders
 
@@ -94,7 +94,7 @@ return "inconsistent"                 # it preferred a position, not an answer
 
 ### Step 4: a simulated judge with planted biases
 
-Offline, `simulated_judge()` stands in for a model. It is **not** a model. It knows the human labels, then applies planted biases so you can watch the measurements find them:
+For the offline run, `simulated_judge()` starts with the human labels and deliberately changes some decisions. You can check whether your measurements pick up those changes.
 
 - It passes answers of 30+ words.
 - It prefers slot 1 in a third of pairwise prompts.
@@ -117,15 +117,13 @@ judge: SIMULATED (planted biases)
    padded  (39 words): PASS
 ```
 
-All three planted biases show up:
+Read the verdicts alongside the paired comparisons.
 
-- The long wrong reply passes.
-- Half the pairs flip with position.
-- Padding turns a FAIL into a PASS.
+The long incorrect reply passed. Half of the tested pairs changed winner when their positions switched. Adding words to the same wrong answer also changed its grade from FAIL to PASS.
 
 ### Step 5: a real judge
 
-The same script with `llama3.2` (3.2B) through Ollama, at temperature 0:
+Here is the lesson author's recorded run with `llama3.2` (3.2B) through Ollama at temperature 0.
 
 ```text
 judge: real model llama3.2
@@ -143,13 +141,13 @@ judge: real model llama3.2
    padded  (39 words): FAIL
 ```
 
-This failure profile differs from the simulation, which is why you measure your own judge.
+Compare the results with the human labels before using this judge to decide what ships.
 
-- **67% agreement sounds passable. Kappa 0.23 says otherwise.** The judge failed almost everything. It caught all 7 bad answers, but also failed 4 of the 5 good ones. As a release gate it would block good agents. As a score it would make every agent look bad.
-- **Pairwise was mostly position.** 4 of 6 pairs flipped when swapped, and one reply wasn't valid JSON.
-- **No verbosity bias here.** Padding didn't fool it, though with this strictness it's hard to tell.
+- It rejected all seven bad replies and four of the five good ones. That's 67% agreement and a kappa of 0.23. A release gate based on those verdicts would reject many acceptable replies.
+- Four of six pairs changed winner when the two replies switched places. One reply also failed the JSON check.
+- Padding didn't change the outcome in this trial. A judge that fails almost everything gives you little opportunity to detect a preference for long answers.
 
-A small judge with kappa 0.23 isn't a usable instrument for this task. Next, try a stronger judge, a sharper rubric, or few-shot examples. Measure each the same way.
+For this task, try a clearer rubric, worked examples in the prompt, or another model. Grade the same labeled set again so you can compare the effect of the change.
 
 ### Run the tests
 
@@ -169,11 +167,11 @@ python3 -m unittest -v
 | Re-calibrate when you change the judge model or rubric | A new judge is a new instrument |
 | Keep cheap deterministic checkers first (Lesson 2) | Use the judge only for what they can't judge |
 
-Eval platforms ship LLM-judge scorers (often called "LLM-as-a-judge" or "model-graded" evals). The same checks apply to theirs. Measure them on your labels before relying on them.
+Apply the same calibration to an LLM-judge scorer supplied by an eval platform. A good result on someone else's questions tells you little about grading your particular refund policy.
 
 ## Ship It
 
-`outputs/skill-judge-calibration.md` is a skill for introducing an LLM judge. The steps:
+Follow `outputs/skill-judge-calibration.md` when deciding where a model judge fits into your release process.
 
 1. Write the rubric.
 2. Label a calibration set.

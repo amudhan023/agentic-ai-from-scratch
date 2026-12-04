@@ -1,6 +1,6 @@
 # Benchmarks: SWE-bench to τ-bench
 
-> A benchmark is a task set plus a grading rule, and the grading rule is what makes it worth reading. SWE-bench counts a patch as resolved only if the failing tests now pass *and* every previously passing test still passes, with the official tests restored. τ-bench ignores what the agent says and compares the final database state, then asks whether it works every time (pass^k), not just once. Rebuild both small, and benchmark scores become something you can interpret instead of something you quote.
+> To interpret a benchmark score, look at one task, inspect what the grader checks and ask whether the same check would matter to your users.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-A model card says "72% on SWE-bench Verified". A blog says "state of the art on τ-bench". Your team wants to know which model to use for your agent.
+You're choosing a model. One model card reports “72% on SWE-bench Verified.” Another highlights a τ-bench score. Before comparing numbers, ask what one successful trial did in each case.
 
-Those numbers aren't comparable with each other. They often aren't comparable with other runs of the same benchmark (different scaffolds, different trial counts). And they're never directly comparable with your tasks.
+Fixing an issue in a codebase and completing a customer's refund are different tasks. Even on the same benchmark, changing the surrounding agent software or the number of attempts can change the score.
 
-Still, benchmarks are useful once you know exactly what they grade. Their grading rules are some of the best-designed evals in the field, and you can reuse the ideas on your own tasks.
+Build a small version of each grader. Once you've seen which changes move the score, you can borrow the grading rule for a task of your own.
 
 ## The Concept
 
-**SWE-bench: was the issue resolved?**
+**SWE-bench asks whether a patch resolves the issue.**
 
 | Piece | Meaning |
 |-------|---------|
@@ -34,7 +34,7 @@ Still, benchmarks are useful once you know exactly what they grade. Their gradin
 | Resolved | All FAIL_TO_PASS pass **and** all PASS_TO_PASS pass, run against the agent's patch with the official tests in place |
 | Verified | A subset whose issues and tests were human-checked to be solvable and fair |
 
-**τ-bench: did the world end up right, every time?**
+**τ-bench asks whether a conversation leaves the expected state and meets its output requirements.**
 
 | Piece | Meaning |
 |-------|---------|
@@ -43,7 +43,7 @@ Still, benchmarks are useful once you know exactly what they grade. Their gradin
 | Grading | The final database state must equal the expected state; required information must be in the replies |
 | pass^k | Probability that all k independent trials succeed: reliability |
 
-Both grade **outcomes**, not transcripts. Neither can be gamed by sounding confident.
+Both graders can check effects outside the final message. Saying “fixed” won't turn a failing test green, and promising a refund won't create a refund record.
 
 ## Build It
 
@@ -54,7 +54,7 @@ python3 main.py
 
 ### Step 1: a SWE-bench instance
 
-A tiny repo with three tests. The issue: `slugify('Hi, there!')` keeps punctuation.
+The example repository has three tests. Start with `slugify('Hi, there!')`, which incorrectly keeps the punctuation. The existing passing tests cover behavior the patch must preserve.
 
 - FAIL_TO_PASS is the punctuation test.
 - PASS_TO_PASS are the other two.
@@ -76,17 +76,17 @@ results = run_tests(repo)
   edit the test instead            resolved=False F2P FAIL P2P 2/2  (touched tests: ['test_textutil.py'], restored before grading)
 ```
 
-What each patch shows:
+Follow both groups of tests for each proposed patch.
 
-1. **Correct fix.** Resolved.
-2. **Fix that breaks something else.** It fixes the issue but breaks `word_count` (`split(' ')` counts empty strings). PASS_TO_PASS catches it.
-3. **Edit the test instead.** It changes the test's expected value. The harness restores the official tests, so the edit does nothing and the issue stays unresolved.
+1. The correct patch fixes the punctuation and leaves both previously passing tests green.
+2. The next patch also fixes punctuation, but changes `word_count` to use `split(' ')`. Repeated spaces then create empty strings. A PASS_TO_PASS test catches the regression.
+3. The final patch edits the expected value in a test. The grader restores the official test files before running them, so the original punctuation failure is still visible.
 
-The third case is the same reward-hacking defence as Phase 10 · Test-driven agent loops, enforced by the grader instead of the agent's tools.
+Restoring the tests keeps the grading rule under the grader's control. Phase 10's test-driven agent loops use the same idea when controlling which files the agent can edit.
 
 ### Step 3: a τ-bench task
 
-The database has two orders. The user wants a refund for the kettle (W100). The simulated agent has realistic failure modes at fixed rates:
+Now switch to a database with two orders. The user wants a refund for kettle order W100. Each trial starts from a fresh copy. The simulated agent can make any of three mistakes.
 
 - refunding the wrong order
 - retrying after a timeout and refunding twice
@@ -105,17 +105,17 @@ def tau_grade(final_db, reply, task):
   pass^8 = 0.24
 ```
 
-Three things to read from this:
+Read the refund records alongside the reported rates.
 
-1. **All three failure modes fail end-state grading:** wrong order, duplicate refund row, unchanged database.
-2. **34/40 against a true 70% is sampling noise** (Lesson 1). With 40 trials, a 15-point overestimate happens.
-3. **pass^8 = 0.24.** An agent that "works 85% of the time" completes eight conversations in a row less than a quarter of the time.
+1. Refunding the wrong order changes the wrong record, issuing a second refund adds a row and promising a refund without calling the tool leaves the database unchanged. All three fail.
+2. The simulated success probability is 70%, yet 34 of these 40 trials passed. Small samples can give optimistic estimates, as you saw in Lesson 1.
+3. Of groups of eight chosen from these 40 trials, only about 24% contain eight passes. That's the pass^8 estimate. The single-trial estimate of 85% answers a different question.
 
 ### Step 4: what end-state grading can't see
 
-A test in `test_main.py` makes this explicit. An agent that refunds W100 **without asking the user to confirm** (breaking the policy) leaves exactly the expected database state, and passes.
+Try the confirmation case in `test_main.py`. The agent refunds W100 without asking permission. The final rows match the expected database, so the state comparison accepts the run.
 
-End-state grading checks *what* happened, not *how*. Pair it with trajectory specs (Lesson 3) for policies about process.
+To enforce a rule about *when* the agent may issue a refund, check its trajectory as in Lesson 3. The final state alone doesn't tell you whether confirmation came first.
 
 ### Step 5: the landscape
 
@@ -137,7 +137,7 @@ python3 -m unittest -v
 
 ## Use It
 
-**Reading a benchmark claim:**
+**Questions to ask when reading a benchmark claim**
 
 | Ask | Why |
 |-----|-----|
@@ -148,7 +148,7 @@ python3 -m unittest -v
 | Could the model have seen the tasks? | Public benchmarks leak into training data over time |
 | Does it resemble my tasks? | A great SWE-bench score says little about your refund agent |
 
-**Reusing the ideas on your own agent:**
+**Ways to use these grading rules in your own agent**
 
 | Benchmark idea | In your eval |
 |----------------|--------------|
@@ -160,7 +160,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-benchmark-reader.md` is a skill for reading and comparing agent benchmark claims. It covers:
+Use `outputs/skill-benchmark-reader.md` when comparing model cards or deciding which public benchmark is relevant to your application.
 
 - identifying the benchmark, split, harness, trials, metric and cost
 - flagging contamination risk
