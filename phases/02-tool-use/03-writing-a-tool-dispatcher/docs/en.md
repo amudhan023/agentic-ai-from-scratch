@@ -1,6 +1,6 @@
 # Writing a Tool Dispatcher
 
-> Between "the model asked for a tool" and "the function ran" there are six steps. Put them all in one place, so every tool gets them for free.
+> A dispatcher checks a tool request, runs it when allowed and gives the agent a result it can use.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,9 @@
 
 ## The Problem
 
-Lesson 1 ran tools with a three-line `run_tool`. That works until something like this happens:
+A model asks to convert an amount and sends `"250"` in a field that expects a number. Another call misspells `get_weather` as `get_wether`. Neither request is ready to hand straight to a Python function, but the fixes are different. One value can be converted. Guessing a tool name could run the wrong function.
 
-- The model calls `get_wether`.
-- It sends arguments as a JSON string with a trailing comma.
-- It sends `"amount": "250"` (a string) to a parameter that wants a number.
-- A tool hangs for a minute.
-- A tool returns a dataclass, or 50,000 characters.
-- Someone asks `send_email` to write to an outside address.
-- You want to know which tool fails most.
-
-If each tool handles these itself, each one handles them differently, or not at all. A dispatcher handles them once.
+As you add tools, the same questions keep coming up. Who parses a JSON string with a trailing comma? Who checks the destination of an email, limits a slow request or makes a large dataclass fit in the reply? Put that shared work in a *dispatcher*. Having every call take the same path also lets you count the failures by tool.
 
 ## The Concept
 
@@ -43,7 +35,7 @@ If each tool handles these itself, each one handles them differently, or not at 
 | 5. Run with a timeout | Exceptions inside the tool; hangs | `tool_error`, `timeout` |
 | 6. Serialise and cap | Dataclasses, dicts, `None`, huge results | — |
 
-Every path returns a `Result` with a string `content` for the model. So the loop never crashes on a tool.
+Follow an unknown name through the diagram. The dispatcher can return `unknown_tool` immediately. A registered name reaches the argument check and may fail there instead. Both outcomes use a `Result` with string `content`, so the loop can handle those errors the same way it handles a successful observation.
 
 ### Coercion: only what can't change the meaning
 
@@ -75,7 +67,7 @@ send_email       ok                0.3 ms  ok
 search_docs      bad_arguments     0.1 ms  error: arguments are not valid JSON (Illegal trailing comma before end of object)
 ```
 
-Ten calls exercise every path. The demo runs with coercion off, so you can see the string-amount rejection.
+The ten calls include both successful requests and deliberate mistakes. Coercion is off in this demo. Find the result for the string amount, then trace it to the validation stage.
 
 ### Step 1: `Registry.tool()`
 
@@ -85,7 +77,7 @@ Lesson 2 builds richer schemas (enums, optionals, per-argument descriptions). Th
 
 ### Step 2: `Dispatcher.dispatch`
 
-The six stages run in order. Each returns early with a typed error. Two details matter:
+Look at where execution becomes possible in `Dispatcher.dispatch`. The registry has to find the tool, its arguments must parse and validate, and all the hooks must allow it. Two details affect what happens once real services are involved.
 
 - **Timeouts** use a thread pool. `future.result(timeout=...)` stops *waiting* after the limit, but the thread keeps running in the background. Python can't kill a thread, so truly runaway tools need a subprocess. The timeout protects the agent's latency, not the machine.
 - **Hooks** run after validation and before execution. So a permission check sees clean arguments, and a denied call never runs. `only_company_email` blocks `send_email` to any address outside `@acme.example`.
@@ -97,13 +89,13 @@ The six stages run in order. Each returns early with a typed error. Two details 
 - Everything non-string becomes JSON.
 - Anything longer than `max_chars` is cut, with a note saying how much.
 
-Lesson 9 does this properly.
+The character cap protects the prompt size, but it can cut through a JSON object. Lesson 9 shows how to return complete rows and selected fields within a budget.
 
 ### Step 4: Statistics
 
 `stats()` gives calls, successes, error types and median latency per tool. In production, these numbers tell you two things:
 
-- Which tool descriptions confuse the model (lots of `bad_arguments`).
+- Where to inspect schemas, descriptions and model arguments (frequent `bad_arguments`).
 - Which backends are flaky (`timeout`, `tool_error`).
 
 ### Step 5: A real model

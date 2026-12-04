@@ -1,6 +1,6 @@
 # Stop Conditions & Max Steps
 
-> Every run ends for a reason. Name each reason, give each one its own stop, and never end on "the budget ran out" without asking for a best answer.
+> Record why a run stopped so the caller can tell a finished answer from a useful partial result.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,24 +16,24 @@
 
 ## The Problem
 
-Lesson 1's loop had only two endings. Either the model replied without tool calls (done), or `max_steps` ran out (give up, with an empty answer).
+Suppose an agent finds Everest's height but keeps failing to convert it. Lesson 1 ends a run on a text-only reply or an exhausted step budget. Neither ending tells you much about that failed conversion.
 
-Real runs end in many more ways. Here are four you will meet sooner than you expect:
+A run can stall in several recognizable ways.
 
 - The model calls `lookup("everest")` three times in a row and gets the same "no entry" each time.
 - Every calculator call fails, step after step, because the model keeps writing words instead of arithmetic.
 - The run is still going after 60 seconds, and a user is waiting.
 - The model writes "I think it's about 29,000 ft" with no tool calls. Is that a final answer, or a thought it forgot to act on?
 
-Now imagine all four end as `max_steps` with an empty answer. You cannot tell them apart in your logs. Worse, the user gets nothing, even when the agent had already gathered most of what it needed.
+If every stalled run returns an empty answer and the same log entry, a user loses the height you already found and you lose the clue that explains the failure.
 
-This lesson fixes both problems. Each ending gets its own name, and each safety-net ending still tries to hand back something useful.
+Give each ending a name. Then decide what information you can still return.
 
 ## The Concept
 
 ### Stop reasons
 
-Start by naming every way a run can end. Some are normal. Others are safety nets, which are stops that fire when normal completion has failed.
+A normal stop means the model signaled completion. A safety limit means your code ended the attempt. Keep those outcomes distinct in the result.
 
 | Reason | Fires when | Normal or safety net? |
 |--------|------------|-----------------------|
@@ -46,17 +46,17 @@ Start by naming every way a run can end. Some are normal. Others are safety nets
 
 ### Wrap-up: one last call, with no tools
 
-When a safety net fires, the agent usually has *something*. It may have a looked-up height or a partial calculation. Throwing that away would be a waste.
+Reaching a limit can leave good evidence in the transcript. For example, the lookup may have succeeded even though the calculator kept failing.
 
-So before giving up, the loop makes one more model call, and this time it offers **no tools**. The message says:
+With wrap-up enabled, ask for one final response using the observations already available. Remove the tools from that request.
 
 > You have run out of steps. Do not call any tools. Using only the observations above, give your best final answer now, and say what you could not verify.
 
-The result is marked `partial=True`. That flag lets the caller show the answer with a warning instead of presenting it as a confident answer.
+The caller sees `partial=True` and can label the answer accordingly. Budget for this extra request when setting a deadline.
 
 ### Implicit stop versus a finish tool
 
-There are two common ways to define "the model is done", and each one fails in the opposite direction.
+Decide what the model has to do to finish. A text-only reply is easy to recognize, while a dedicated tool makes the model's intent explicit.
 
 | | Implicit ("no tool calls = done") | Explicit (`finish(answer)`) |
 |--|-----------------------------------|----------------------------|
@@ -65,11 +65,11 @@ There are two common ways to define "the model is done", and each one fails in t
 | Mitigation | Detect text tool calls (Lesson 5) | Nudge: "If you are done, call finish(answer)", up to N times |
 | Used by | Most chat-completion agents, OpenAI Agents SDK by default | Many planning agents; structured-output agents |
 
-Neither option is free. Which one fails less depends on your model, so measure it. Step 4 below does exactly that.
+Try both policies with the model you plan to use. The live comparison in Step 4 shows why the completion rate alone tells you very little.
 
 ## Build It
 
-Run the demo. Each line is one scripted run that ends in a different way:
+Run the scripted examples and compare the reason, step count, and partial flag on each line.
 
 ```bash
 cd code
@@ -84,42 +84,42 @@ error_streak                   -> stop_reason=error_streak  steps=3 partial=True
 max_steps                      -> stop_reason=max_steps     steps=2 partial=True  answer='Everest is about 29,032 ft (8,849 m x 3.28084).'
 ```
 
-Notice two things. Every run has its own stop reason, so your logs can tell them apart. And every safety-net stop still produced an answer, marked `partial=True`.
+The reason tells you which limit fired. The partial flag tells the caller how to present the answer. Two runs with similar text can have different outcomes on both counts.
 
 ### Step 1: `StopPolicy`
 
 All the limits live in one dataclass: `max_steps`, `max_seconds`, `max_repeats`, `max_error_streak`, `finish_tool`, `max_nudges` and `wrap_up`.
 
-Why bundle them? Passing one policy object is much easier to read than passing a dozen arguments. It also makes each test say exactly which limit it is exercising.
+A single policy object also makes each test readable. Set the limit you want to reach and leave the others at their defaults.
 
 ### Step 2: The checks, in order
 
-The loop asks its questions at four fixed moments:
+Put each check where the information it needs first becomes available.
 
 1. **Before each model call:** has the time budget run out?
 2. **After each reply:** if there are no tool calls, we are done (implicit mode) or we send a nudge (finish mode).
 3. **After each tool call:** is this the same call as the last one?
 4. **After each step:** did every call in this step fail?
 
-Two small details make these checks reliable. First, `canonical()` re-serialises the arguments with sorted keys, so `{"b": 1, "a": 2}` and `{"a":2,"b":1}` count as the same call. Second, a different call in between resets the repeat counter, and one failing call next to a working call does not count toward the error streak.
+A repeat is about the tool and its arguments. `canonical()` sorts the JSON keys so that whitespace or key order can't disguise the same call. A different call resets the counter. For the error streak, a step containing even one successful call breaks the streak.
 
 ### Step 3: The clock is injected
 
-`run(..., clock=time.monotonic)` reads the time through a function you pass in. Why? Because tests that wait for real time are slow and flaky.
+`run(..., clock=time.monotonic)` uses an elapsed-time clock. Passing the clock in also lets you choose exactly when the deadline arrives in a test.
 
-The tests pass a fake clock that jumps 25 seconds on every read. So `test_timeout_uses_injected_clock` checks the timeout in microseconds, instead of waiting a minute.
+In `test_timeout_uses_injected_clock`, each read advances the fake time by 25 seconds. The loop sees the deadline immediately in the test process.
 
 ### Step 4: Measure both designs on a real model
 
-Now let's find out which finishing style fails less, using a real model:
+Compare implicit completion with the finish tool using the same local model.
 
 ```bash
 python3 main.py --trials 10     # llama3.2, temperature 0.8, wrap-up off
 ```
 
-The first version of this experiment counted *correct* answers (about 29,032 ft). The result looked clear: implicit stop won easily.
+At first the lesson's experiment checked only whether the answer was close to 29,032 ft. On that measure, every implicit-stop run succeeded.
 
-Then we read the transcripts, and they changed the story. Every implicit-stop run went like this:
+Now inspect how those runs got the number.
 
 ```text
 -> calculator({"expression":"Mount Everest height in feet"})
@@ -127,22 +127,22 @@ Then we read the transcripts, and they changed the story. Every implicit-stop ru
 answer: 'According to various sources, including the National Geographic and th…'
 ```
 
-The tool call failed once, and then the model gave an answer **from memory**. Everest's height is famous, so its memory happened to be right.
+The failed calculator call supplied no height. The model could recall Everest's height accurately even though the tool step did no useful work.
 
-So we added a second measure, **grounded**. A run is grounded when the answer is correct *and* the height actually came back from `lookup`. Here are the results on an idle Ollama:
+The lesson adds a **grounded** check. For this task, a run must give the correct answer and retrieve the height from `lookup`. The recorded batch used an idle Ollama server.
 
 | Design | Correct | Grounded | Stop reasons |
 |--------|---------|----------|--------------|
 | Implicit stop | 10/10 | **0/10** | final_answer 10 |
 | Finish tool | 3/10 | 1/10 | final_answer 6, repeated_call 3, timeout 1 |
 
-The implicit stop's perfect score measured the model's memory, not the agent. Not one of its answers came from the tools.
+Ten correct answers and zero grounded answers tell you exactly which capability that first measure missed.
 
 The finish-tool runs show the opposite problem. The model kept working, but badly. It repeated `lookup("Mount Everest height in feet")` until `repeated_call` fired. It wrote `finish(answer="...")` as *text* instead of calling the tool. Once, it invented a `convert_to_feet` tool. The 6 `final_answer` stops in that row are runs that used up their nudges and were then accepted as partial.
 
-So the lesson here is not "use the finish tool". It is this: **an agent eval that only checks the final answer cannot tell an agent from a model answering from memory.** Always check where the answer came from.
+In your own evaluation, record both the answer check and the evidence your task requires. You can then tell whether a policy change improved tool use.
 
-One more warning about time budgets. An earlier run of this experiment, with other jobs sharing the same Ollama server, had 5 timeouts in the finish-tool row. Time budgets are sensitive to load, so set yours from measurements on your real setup.
+The same experiment on a busy Ollama server produced five finish-tool timeouts in an earlier batch. Measure elapsed time under the load you expect users to see.
 
 ### Run the tests
 
@@ -154,7 +154,7 @@ There are nine tests. They cover every demo's stop reason, wrap-up offering no t
 
 ## Use It
 
-The frameworks you will meet in Phase 9 all have their own version of these stops:
+When choosing a framework, check how its normal completion signal differs from its hard limit.
 
 | Framework | Stop conditions |
 |-----------|-----------------|
@@ -163,11 +163,11 @@ The frameworks you will meet in Phase 9 all have their own version of these stop
 | Claude Agent SDK | Ends when the model stops requesting tools; `max_turns` caps the loop |
 | smolagents | A `final_answer` tool ends the run; `max_steps` triggers a final-answer call without tools |
 
-smolagents does exactly what this lesson's wrap-up does. When the steps run out, it asks the model for a final answer from what it already has.
+The smolagents final-answer request illustrates the same recovery policy as this lesson's optional wrap-up.
 
 ## Ship It
 
-`outputs/skill-stop-policy.md` is a skill that reviews an agent's stop conditions. It lists every way a run can end, adds the missing safety nets with named reasons, adds a wrap-up call, and adds a groundedness check to the evals.
+Review an existing loop with `outputs/skill-stop-policy.md`. Match each ending to a recorded reason, check what a caller receives at a limit, and see whether the evaluation verifies the source of the answer.
 
 ## Exercises
 

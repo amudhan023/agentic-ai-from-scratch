@@ -1,6 +1,6 @@
 # A Vector Store in 80 Lines
 
-> A vector store is a dictionary with a nearest-neighbour search on top. Write the 80 lines once, and every database feature after that is an optimisation you can judge.
+> Store each memory with its vector and owner, then search the permitted rows for the closest matches.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -9,21 +9,21 @@
 
 ## Learning Objectives
 
-- Implement a vector store with upsert, delete, top-k cosine search, metadata filters, a score threshold, and save/load, in under 80 lines.
-- Explain why vectors are normalised once at write time, and why a store must refuse vectors from a different embedding model.
-- Split long text into overlapping chunks before embedding it.
-- Measure when brute-force search becomes too slow, and what approximate indexes trade for speed.
+- Build a store that can upsert, delete, search, save, and reload embedded text.
+- Normalize vectors and rank matching rows with dot products.
+- Apply metadata filters and a minimum score before returning a user's memories.
+- Measure the cost of exact search and compare it with the trade-offs of an approximate index.
 
 ## The Problem
 
-Lesson 4 compared a query against six documents in a loop. An agent's memory is that same loop, plus four new requirements:
+Arjun asks about his Lisbon trip. You have a matching hotel note and several notes that belong to Priya. Lesson 4's similarity loop can rank the text, but it doesn't yet know who may see which note, whether one has changed, or where to find it tomorrow. A memory store adds four jobs.
 
 1. **Memories change over time.** Re-embedding unchanged text on every save wastes money.
 2. **Memories belong to different users.** A search for Arjun must never return Priya's allergy, however similar the text.
 3. **Some queries have no good answer.** If you always return the "least bad" three memories, irrelevant text goes into the context (Lesson 1) looking relevant.
 4. **Memories must survive a restart**, and still be comparable after you load them.
 
-Vector databases (Chroma, Qdrant, pgvector, Pinecone and others) handle all four. They also hide how. Build the small version first, and you'll know which of their features you need.
+Chroma, Qdrant, pgvector, and Pinecone package some or all of these operations. Building a small version lets you follow a single memory from write through retrieval before choosing a database.
 
 ## The Concept
 
@@ -39,7 +39,7 @@ Vector databases (Chroma, Qdrant, pgvector, Pinecone and others) handle all four
 
 ### Normalise once, then use dot products
 
-Cosine similarity is `dot(a, b) / (|a| |b|)`. If every stored vector and every query has length 1, cosine is just the dot product. Normalising at write time moves the division out of the search loop.
+To compare a document vector `a` and a query vector `b`, cosine similarity divides their dot product by the product of their lengths. Normalize each nonzero document vector once when you store it and normalize the query once per search. The inner loop then needs only a dot product.
 
 ### Filter, then score, then threshold
 
@@ -50,15 +50,15 @@ Cosine similarity is `dot(a, b) / (|a| |b|)`. If every stored vector and every q
 | `min_score` | Drop weak matches | Irrelevant memories presented as relevant |
 | `k` | Keep the top few | Flooding the context |
 
-Filtering is a **correctness** feature, not a performance one. Never rely on the embedding to keep users apart.
+A very similar note can still belong to another person. Apply the allowed user's metadata filter before returning results, and derive that filter from the caller's identity.
 
 ### Exact versus approximate search
 
-Brute force compares the query with every vector. It is exact, and its cost grows in a straight line with the number of vectors.
+Exact search compares the query with every eligible vector. At a fixed dimension, doubling the number of vectors roughly doubles the scoring work.
 
-Approximate nearest-neighbour (ANN) indexes visit only part of the data. Two common kinds are HNSW (a layered graph) and IVF (clustering). They are much faster at scale, and they occasionally miss the true nearest neighbour.
+An **approximate nearest-neighbour (ANN)** index narrows the search. HNSW walks a layered graph, while IVF partitions vectors into clusters and searches selected clusters. Skipping candidates can reduce latency and can also miss a true nearest neighbor.
 
-Below roughly a hundred thousand vectors, a brute-force scan in NumPy (or inside the database) is usually fast enough. Exactness is worth having.
+Use the exact scan as a baseline. A collection near 100,000 vectors may suit a vectorized scan, but dimensions, filtering, hardware, and the query-time budget all affect the cutoff.
 
 ## Build It
 
@@ -90,7 +90,7 @@ saved and reloaded 7 rows from memories.jsonl; same top hit: True
 load with a different model -> ValueError: store was built with 'hashed-1024', not 'some-other-model'; re-embed it
 ```
 
-The offline embedder is Lesson 4's hashing tricks (hashed words plus character 3-grams). Here is what it gets right and wrong:
+The offline embedder counts hashed words and three-character fragments. Read the output once for ownership and once for ranking. A filter can protect the right rows even when word overlap retrieves a weak match.
 
 - **Nickel query.** The two relevant memories rank first. The third, about a hotel, scores 0.211 only through shared fragments like `for`. With `k=3` and no threshold, it would go into the prompt anyway.
 - **"What does she eat?"** The filter works: only Arjun's memories are considered. The ranking does not work. "vegetarian" shares no words or spelling with "eat", so it scores 0. That is the embedder's fault, not the store's. It is exactly what a neural embedding model is for. Try `--live`.
@@ -98,13 +98,13 @@ The offline embedder is Lesson 4's hashing tricks (hashed words plus character 3
 
 ### Step 1: `upsert()`
 
-It hashes the text. If the id exists with the same hash, only the metadata is updated and the embedding call is skipped. Otherwise it embeds, normalises and stores.
+`upsert()` looks up the ID and compares the stored content hash with a hash of the incoming text. Matching text needs only a metadata update. New or changed text goes through the embedder and is normalized before storage.
 
-It returns whether it embedded, so tests can count embedding calls.
+The returned boolean tells the test whether the embedder ran. Updating a tag can therefore be tested without measuring time or paying for an API call.
 
 ### Step 2: `search()`
 
-The steps are:
+Follow one query from text to a ranked list.
 
 1. Normalise the query.
 2. Skip rows that fail the `where` filter.
@@ -112,19 +112,19 @@ The steps are:
 4. Drop scores under `min_score`.
 5. Sort, and keep `k`.
 
-You can read it in one go. When it returns something surprising, add a `print` inside the loop. You can't do that in a hosted database.
+For a surprising result, inspect which rows passed `where`, then inspect their scores. A filtering mistake and a poor text match need different fixes.
 
 ### Step 3: `save()` and `load()`
 
-The file has one JSON line per row, after a header that records the embedding model. `load()` refuses a different model name.
+`save()` writes a JSON-lines file with a header naming the embedding model. `load()` checks that name before restoring any rows.
 
-Vectors from two models live in different spaces. Comparing them gives numbers that look like similarities and mean nothing. This bug is easy to cause (a config change) and very hard to see.
+Equal vector lengths don't guarantee comparable coordinates. If a configuration change points queries at a different model, reload with the original model or re-embed the stored text using the new one.
 
 ### Step 4: `chunk()`
 
-Long documents are split before embedding, because one vector for a whole document blurs all its topics together.
+A single vector for a long document has to represent every topic in it. Splitting the document first lets a query match the relevant passage.
 
-`chunk()` splits on sentence ends into pieces of about `size` characters. Each chunk starts with the last `overlap` characters of the previous one, so a fact on a boundary appears whole in at least one chunk. Phase 5 goes deeper into chunking.
+`chunk()` groups sentences around a target of `size` characters. It carries roughly the last `overlap` characters into the next chunk to help preserve boundary context. A long sentence can exceed the target, and overlap doesn't guarantee that every multi-sentence fact stays together. Phase 5 explores that trade-off.
 
 ### Step 5: How far does brute force go?
 
@@ -138,9 +138,9 @@ python3 main.py --scale
   50000 vectors x 256 dims: one search    563.6 ms (pure Python)
 ```
 
-These numbers are from one run on the machine that wrote this lesson. Yours will differ. The shape will not: time grows in a straight line with the number of vectors.
+The figures are from the lesson author's machine. At a fixed vector width, an exact scan does more dot products as the eligible collection grows. Use your own timings to decide when that matters.
 
-Pure Python is the slowest way to do this. A matrix multiply in NumPy, or the same scan inside a database, is far faster, and that is usually enough for an agent's memory. ANN indexes are for millions of vectors.
+NumPy or a database can move the dot products out of a Python loop. Benchmark that exact baseline before trading recall for a faster approximate index.
 
 ### Step 6: Use a real embedding model
 
@@ -150,12 +150,12 @@ export AGENT_EMBED_MODEL=nomic-embed-text
 python3 main.py --live
 ```
 
-Same store, same memories, different embedder. Check two things:
+The store and memories stay the same when you switch embedders. Compare both the returned IDs and the score distribution.
 
 1. Does "what does she eat?" now find "Arjun is vegetarian"?
 2. What score does the quantum query get?
 
-You will probably need a different `min_score` for a neural model. Thresholds are specific to each embedding model, so set them from a test like Lesson 4's, not by guessing.
+Calibrate `min_score` again after changing models. Label representative matches and near misses, as in Lesson 4, then choose a threshold that rejects weak results without discarding too many useful ones.
 
 ### Run the tests
 
@@ -185,11 +185,11 @@ There are ten tests:
 | FAISS | A library of exact and approximate indexes, with no metadata or persistence layer by itself |
 | SQLite + `sqlite-vec` | Vector search in a single file, close to this lesson's design |
 
-Every one of them has the same five operations you just wrote. Check how each handles filtering combined with ANN search. Some filter after finding neighbours, and can return fewer than `k` results.
+Check where the store applies metadata filters relative to an ANN lookup. If it retrieves candidates globally and filters them afterward, fewer than `k` eligible results can remain even when more exist elsewhere in the collection.
 
 ## Ship It
 
-`outputs/skill-vector-memory-store.md` is a skill that sets up a vector memory store for an agent. It covers:
+Use `outputs/skill-vector-memory-store.md` when adding persistence to an agent's memory. Work through the same choices you made in the demo.
 
 - per-item fields
 - the model name recorded with the vectors

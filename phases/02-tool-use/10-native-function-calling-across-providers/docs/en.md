@@ -1,6 +1,6 @@
 # Native Function Calling Across Providers
 
-> Every provider does tool calling the same way in principle and differently on the wire. Keep one neutral tool layer, and write a small adapter per provider for the three places they differ.
+> Keep one representation of a tool call inside your agent and translate it at each provider's API boundary.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,9 @@
 
 ## The Problem
 
-Your agent works on one provider. Then you need another. Maybe it's for cost, a fallback (Phase 3 · Lesson 6), a local model, or a customer's requirement.
+A weather lookup works through one provider. You switch the same agent to another, and the parser now complains about an object where it expected a string. The function still takes one city. What changed is how its arguments travel in the API response.
 
-The model's *behaviour* is roughly the same. The JSON isn't:
-
-- OpenAI sends arguments as a **string** containing JSON. Anthropic and Gemini send an **object**.
-- Anthropic puts tool calls inside `content` blocks, next to text. It wants **all** results back in **one** user message.
-- Gemini's calls may have no id, so results are matched by function name. The result must be an object.
-- Gemini has historically rejected some JSON Schema keywords, like `additionalProperties`.
-
-Phase 0 · Lesson 5 spoke the OpenAI and Anthropic formats over raw HTTP. This lesson builds the layer that lets the rest of your agent ignore which provider it is talking to.
+Four things to watch for in the examples are JSON encoded inside a string, text and calls mixed in one message, missing call IDs and results that must travel together. Some providers also support different subsets of JSON Schema. Phase 0 · Lesson 5 sent messages over raw HTTP. Here we'll give each provider a small adapter so your weather code can keep using the same Python types.
 
 ## The Concept
 
@@ -46,7 +39,7 @@ provider response                           -> adapter.parse()   -> Turn(text, [
 [ToolResult(call, content, is_error)]        -> adapter.results() -> messages to append
 ```
 
-Your tools, dispatcher (Lesson 3) and loop (Phase 3) only see the neutral types.
+Once you've parsed a call, the dispatcher only needs its name, arguments and ID. Let the adapter keep the provider's original assistant message as well, because that exact message may be required when you send the results.
 
 ## Build It
 
@@ -70,18 +63,18 @@ python3 main.py
   results: [{"role": "tool", "tool_name": "get_weather", "content": "..."}]
 ```
 
-The same call, `get_weather(city="Pune")`, is parsed from four response shapes. The same result is sent back four ways. The recorded responses are minimal versions of each API's documented format.
+Follow `get_weather(city="Pune")` through the four recorded responses. In each case you should end up with one neutral call. Then look at the outgoing message. The weather value is the same, but the surrounding JSON changes to match the API.
 
 ### Step 1: The adapters
 
-Each provider class has three static methods: `tools`, `parse` and `results`.
+Read an adapter in the order the agent uses it. `tools` declares the available functions, `parse` extracts calls from the reply, and `results` packages the observations for the next request.
 
 `parse` also returns `raw_assistant`. That is the assistant message to append to the history *exactly as the provider sent it*. Rebuilding it from neutral types can lose fields some providers require on the next request. Anthropic, for one, expects its `tool_use` blocks back unchanged.
 
 ### Step 2: The traps, one by one
 
 - **OpenAI**
-  - `content` is `null` on tool-calling turns.
+  - The examples have `null` content on tool-calling turns. Check `tool_calls` even when there is no text.
   - `arguments` must be `json.loads`-ed. A model can send invalid JSON in that string, so in a real agent this is where Lesson 3's dispatcher and Phase 3 · Lesson 5's repair come in.
 - **Anthropic**
   - Text and `tool_use` blocks share `content`.
@@ -142,7 +135,7 @@ There are ten tests:
 | OpenAI Responses API / Anthropic SDKs | Typed objects for each provider's native format |
 | MCP | A provider-neutral way to *serve* tools; clients still translate to each model's format |
 
-Libraries save time. Knowing the three differences tells you what to check when a provider change breaks something.
+If a provider switch breaks the loop, compare one recorded exchange at those three points. You can test a declaration, a parsed call and a result message independently.
 
 ## Ship It
 

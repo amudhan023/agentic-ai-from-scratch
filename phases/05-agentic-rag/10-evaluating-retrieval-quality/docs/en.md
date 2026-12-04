@@ -1,6 +1,6 @@
 # Evaluating Retrieval Quality
 
-> Every lesson in this phase claimed one retriever beats another. Prove it: labelled queries, standard metrics, results per query kind, and a check of whether your test set is big enough to tell the difference.
+> Give each retriever the same labelled questions and check both what it finds and how high it ranks the answer.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,17 @@
 
 ## The Problem
 
-Lessons 1 to 9 each changed how retrieval works, and showed it helped on a handful of hand-picked questions. That is how you learn a technique. It is not how you decide to ship one. Hand-picked questions favour the technique being demonstrated. And five questions can't tell a real improvement from luck.
+You've changed the chunk size and your favorite test question now finds the right paragraph. Did the change also help people who ask about a product by code? A handful of examples chosen to illustrate a technique can't answer that.
 
-Teams that skip measurement end up changing chunk sizes, embedders and rerankers by feel. They can't say whether last month's change helped.
+Keep a set of questions, label which documents each one needs and score the old and new rankings side by side. That makes a change in quality visible even if it affects only one kind of question.
 
-Retrieval evaluation is cheap compared with end-to-end evaluation. Scoring a ranking needs no model call, so you can run it on every change.
+You can score a list of document IDs without asking a model to write an answer. That makes a retrieval check cheap enough to repeat whenever the index or search code changes.
 
 ## The Concept
 
 ### Qrels: what "relevant" means for each query
 
-"Qrels" is short for query relevance judgements: for each query, which documents are relevant, and how much.
+A set of query relevance judgements, often called **qrels**, records which documents are useful for each question and how useful they are.
 
 | Query | Kind | Relevance |
 |-------|------|-----------|
@@ -34,9 +34,9 @@ Retrieval evaluation is cheap compared with end-to-end evaluation. Scoring a ran
 | time off when my baby is born | paraphrase | parental: 2, leave: 1 |
 | WireGuard port | keyword | vpn: 2 |
 
-A grade of 2 means "answers the query". A grade of 1 means "related, useful context". Graded labels let metrics reward putting the answer above merely related text.
+A 2 marks a document that answers the question. A 1 marks useful supporting context. A metric that uses both grades can reward a search for putting the actual answer first.
 
-Label the kind too, because averages hide where a retriever fails.
+Record the kind of question as well. A gain on exact keywords can hide a loss on paraphrases when you look only at the overall mean.
 
 ### The metrics
 
@@ -48,11 +48,11 @@ Label the kind too, because averages hide where a retriever fails.
 | **MRR** | 1 / rank of the first answer | Answers near the top |
 | **nDCG@k** | Graded gain, discounted by position, normalised by the best possible | Answers first, related docs next, everything in order |
 
-nDCG is the usual single number for graded relevance. Read it next to recall@k. nDCG tells you about order. Recall tells you whether the reader got what it needed at all.
+Read nDCG alongside recall. Normalized discounted cumulative gain (nDCG) rewards highly relevant documents near the start of the list. Recall tells you what fraction of the relevant documents reached the reader at all.
 
 ### Is the difference real?
 
-With 16 queries, one query flipping changes the mean a lot. A **paired bootstrap** checks whether a gap is bigger than that noise:
+A single query carries a lot of weight in a set of 16. A **paired bootstrap** estimates how much the observed gap could vary if a different mix of these queries had been sampled.
 
 1. Resample the queries with replacement, 2,000 times.
 2. Each time, recompute the mean difference between the two retrievers.
@@ -60,7 +60,7 @@ With 16 queries, one query flipping changes the mean a lot. A **paired bootstrap
 
 If the interval contains 0, this test set can't tell the two retrievers apart.
 
-"Paired" means both systems are always scored on the same resampled queries. That removes the variation that comes from some queries simply being harder.
+Give both systems the same resampled queries each time. If a particularly hard question appears twice, both systems face it twice. Their difference then reflects how they rank those same queries.
 
 ## Build It
 
@@ -104,7 +104,7 @@ What the numbers show:
 
 `QRELS` is the test set: each query, its kind, and a dict of relevant documents with grades. Everything else in the lesson is scored against it.
 
-Writing it is the expensive part. It is also the part that encodes what your users actually need.
+Choosing the labels takes judgement. For example, a page on ordinary leave might give useful context for a parental-leave question while only the parental-leave page actually answers it.
 
 ### Step 2: `metrics()`
 
@@ -121,7 +121,7 @@ It runs a retriever on every query (optionally only one kind) and averages the s
 
 ### Step 4: `paired_bootstrap()`
 
-It does 2,000 resamples of query indices, with a fixed seed so the output is reproducible. It returns the observed mean difference, and the 2.5th and 97.5th percentiles.
+`paired_bootstrap()` samples query indices with replacement 2,000 times. A fixed seed makes the run repeatable. Compare the observed mean difference with the interval from the 2.5th to the 97.5th percentile.
 
 ### Step 5: Evaluate a real embedder
 

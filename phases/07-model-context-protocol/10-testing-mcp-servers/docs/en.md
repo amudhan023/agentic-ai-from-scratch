@@ -1,6 +1,6 @@
 # Testing MCP Servers
 
-> Unit tests check that your tools compute the right answer. They don't check that the server speaks the protocol, survives what models actually send, or still matches what clients expect after a release. A black-box harness, a seeded fuzzer and a snapshot diff cover those three.
+> Test the contract a host sees by checking messages, response shapes and tool-list changes as well as the tool's answer.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Phase 2 · Lesson 11 tested tools as functions. A server can pass all of those tests and still fail in a host:
+Suppose your calculator returns the right sum in its unit test, yet the host waits until its deadline for that result. A server has to do more than compute a value. Check the boundary around the handler for these failures.
 
 - It prints a startup banner to stdout, and strict clients drop it (Lesson 2).
 - It returns the request id `4242` as the string `"4242"`, and the client never matches the response.
@@ -24,7 +24,7 @@ Phase 2 · Lesson 11 tested tools as functions. A server can pass all of those t
 - It has a non-daemon thread, so it never exits when the host closes it, and zombie processes pile up.
 - A release makes an optional parameter required, and every agent prompt that worked yesterday now gets errors.
 
-None of these are about what a tool computes. They're about the server as a protocol participant and as a contract with its clients. The only way to catch them is to drive the real process the way a host does.
+Drive the process the way a host would and inspect its actual messages. That gives you evidence about the protocol and shutdown behaviour that a direct function call can't supply.
 
 ## The Concept
 
@@ -51,7 +51,7 @@ None of these are about what a tool computes. They're about the server as a prot
 
 ### Fuzzing for MCP
 
-This isn't random bytes. It's mostly-valid arguments built from each tool's `inputSchema`, plus a share of what models really get wrong:
+Use the tool's `inputSchema` to generate recognizable arguments. Include the kinds of ordinary input mistakes a model might make.
 
 - strings for numbers
 - missing or extra fields
@@ -59,11 +59,11 @@ This isn't random bytes. It's mostly-valid arguments built from each tool's `inp
 - values outside an enum
 - nulls
 
-A seed makes every failure reproducible.
+Keep the seed with each run so you can reproduce the same test inputs when checking a fix.
 
 ### Breaking changes
 
-A breaking change makes yesterday's valid call invalid or different.
+Start with a call a client could make against the previous release. If the same valid call now fails or has a different contract, existing callers need a migration.
 
 | Change | Verdict |
 |--------|---------|
@@ -80,15 +80,11 @@ cd code
 python3 main.py
 ```
 
-Two bundled servers: `good` and `buggy`. The buggy one has eleven common bugs, each marked `# bug:` in the code. To test your own server:
-
-```bash
-python3 main.py -- python3 path/to/server.py
-```
+The two bundled servers, `good` and `buggy`, let you compare an implementation that satisfies the checks with one that has eleven documented mistakes. Look for the `# bug:` comments in the fixture when you investigate a failed check.
 
 ### Step 1: drive the process like a host
 
-`Proc` spawns the command and reads stdout on a thread. It sorts each line into parsed messages or junk. When stdout closes it posts an end-of-stream marker, so a crashed server is noticed at once instead of after a timeout.
+`Proc` starts the fixture process and gives one thread responsibility for reading stdout. That thread separates JSON-RPC messages from other output and reports end-of-stream promptly, so waiting tests can distinguish an exit from a timeout.
 
 ### Step 2: protocol checks
 
@@ -99,21 +95,13 @@ check("unknown method -> -32601", err_code(p.request("bogus/method")) == -32601)
 check("missing _meta -> -32602", err_code(p.request("tools/list", meta=False)) == -32602)
 ```
 
-Each check is one line and one rule. A failure prints the rule and what actually happened.
+Compare each response with one rule. A failure should identify both the expected behaviour and the observed response so the maintainer knows which part of the contract to inspect.
 
 ### Step 3: schema-guided fuzzing
 
-```python
-def fuzz_value(spec, rng):
-    roll = rng.random()
-    if roll < 0.15:
-        return rng.choice([None, "7", 7, 3.5, True, [], {}, "x" * 500])
-    ...
-    if t == "string":
-        return rng.choice(["", "Ana", "名前", "a\nb", "'; DROP TABLE x;--", "x" * rng.randint(1, 60)])
-```
+Look at how `fuzz_value()` uses a seeded random generator to choose test values. Ordinary strings such as an empty value, a person's name or a name in another script exercise different cases in a text field. A value with the wrong type should produce a controlled validation error.
 
-The harness sends 40 calls and requires every reply to be a well-formed result (`content` list, boolean `isError`). If the server dies, the harness counts it and restarts it, so the remaining checks still mean something.
+The fixture receives 40 schema-guided calls. Each reply should have a `content` list and a boolean `isError`. Recording process exits separately keeps the report from treating a missing response as a successful validation.
 
 ### Step 4: the report
 
@@ -161,7 +149,7 @@ buggy server: 6/18 checks pass
   FAIL  exits within 2s when stdin closes
 ```
 
-Read the failures as a to-do list:
+Use the report to decide which part of the server needs a fix.
 
 - **The banner and the shutdown hang** are one-line fixes.
 - **"No reply within 1s" for malformed JSON** means a client would wait for its timeout on every bad line.
@@ -169,7 +157,7 @@ Read the failures as a to-do list:
 
 ### Step 5: snapshot diff
 
-Store `tools/list` from the last release in the repo, and diff it in CI:
+Save the previous release's `tools/list` output. Comparing it in CI catches compatibility changes even when both the old and the new handler pass their own unit tests.
 
 ```text
 Snapshot diff between releases
@@ -214,7 +202,7 @@ python3 -m unittest -v
 
 1. **Easy.** Fix three of the buggy server's bugs and re-run. Which checks flip to PASS?
 2. **Medium.** Add a check that `structuredContent`, when present, matches the tool's `outputSchema` (Lesson 3).
-3. **Medium.** When a fuzz call crashes the server, shrink the arguments (drop keys one at a time, shorten strings) to the smallest input that still crashes it, and print that.
+3. **Medium.** Group the fixture's validation results by field and expected type. Which handler changes make invalid fields consistently produce a well-formed error result?
 4. **Hard.** Port the harness to Streamable HTTP (Lesson 6): add header checks (-32020 on mismatch), status codes, and an Origin check. Which stdio checks no longer apply?
 
 ## Key Terms

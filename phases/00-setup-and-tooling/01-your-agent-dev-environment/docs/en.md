@@ -1,143 +1,147 @@
-# Your Agent Dev Environment
+# Set Up Your Agent Development Environment
 
-> Agents fail in ways that look like model problems but are really setup problems. Check your machine once, properly, and you'll stop debugging the wrong thing.
+> Before debugging your agent, make sure the machine, Python environment, and model are working. Many errors that look like agent bugs start somewhere else.
 
 **Type:** Build
-**Languages:** Python 3.10+ (stdlib only)
+**Languages:** Python 3.10+ (standard library only)
 **Prerequisites:** None
 **Time:** ~45 minutes
 
 ## Learning Objectives
 
-- Set up the four layers an agent runs on: the machine, the runtimes, model access, and your agent code. Know which layer each failure comes from.
-- Install Python with a virtual environment (uv) and, for the TypeScript lesson, Node, on macOS, Linux or Windows (WSL2).
-- Connect a model, local with Ollama or hosted, through the one interface every lesson uses: `AGENT_BASE_URL` + `AGENT_MODEL` over the OpenAI-compatible API.
-- Keep API keys out of code, logs and git, and run `agent-doctor` to check whichever route through the course you're starting.
+- Set up the four parts your agent depends on: your machine, runtimes, model access, and agent code.
+- Install Python and create a virtual environment with `uv`. Set up Node if you want to run the TypeScript lesson.
+- Connect to a local model with Ollama or a hosted model through the OpenAI-compatible API.
+- Keep API keys out of source code and git, and use `agent-doctor` to check your setup.
 
 ## The Problem
 
-Your first agent will fail. That is not a prediction about you. It happens to everyone. What matters is the next question: is the fault in your loop, in the model, or in your machine?
+Your first agent may fail before it does anything useful. That is normal. The important part is finding the real cause.
 
-Here are some real symptoms, and what they usually mean:
+Here are a few errors you might see:
 
-- "Connection refused" often means Ollama isn't running.
-- A tool call that does nothing might mean you picked an embedding model, which can't chat.
-- A 401 means your key isn't exported in *this* shell.
-- A `SyntaxError` on `int | str` means you're on Python 3.9.
-- A `.env` file you made "just for testing" can sit one `git add .` away from publishing your key.
+- `Connection refused` usually means the Ollama server is not running.
+- A model that never makes a useful tool call might be an embedding model. Embedding models are for search, not chat.
+- An HTTP `401` usually means the API key is missing or not available in the current shell.
+- If evaluating `int | str` raises a `TypeError`, check your Python version. Python 3.10 added support for this way of writing a union of types.
+- A `.env` file can expose your API key if you accidentally add it to a git commit.
 
-None of these are agent problems. But each one can eat an hour, because the symptom appears a layer above the cause. A missing model looks like a broken loop. A wrong Python version looks like a typo in the lesson.
+These problems are easy to mistake for bugs in your agent. Check the environment first so you do not spend an hour debugging the wrong thing.
 
-The course also has more than one way through it. You do not need Docker to start, or LangGraph until Phase 9. So the check you run should depend on your route. Everything the route needs gets checked, and nothing it doesn't need gets in the way.
+The course has different paths. You can start without Docker, and you do not need LangGraph until Phase 9. The setup checker therefore checks only what your chosen path needs. Optional tools show as warnings instead of blocking you.
 
 ## The Concept
 
 ![The agent dev stack: machine, runtimes, model access and your agent, with the agent-doctor routes that check each layer](assets/agent-dev-stack.svg)
 
-### Four layers
+An agent depends on four layers. Start checking at the bottom and work upward:
 
-Think of an agent as a stack of four layers. Each one sits on the one below it:
+| Layer | What it includes | Common problem | What you might notice |
+|-------|------------------|----------------|-----------------------|
+| 1 · Machine | macOS, Linux, WSL2, shell, git, editor | Git is missing or bash is unavailable | A shell tool does not work |
+| 2 · Runtimes | Python 3.10+, virtual environment, Node 23.6+, Docker, SDK packages | Wrong Python version or packages installed in another environment | `SyntaxError` or `ModuleNotFoundError` |
+| 3 · Model access | Scripted model, Ollama, or hosted API | Server is down, model name is wrong, or key is missing | The agent returns nothing or cannot make progress |
+| 4 · Agent code | The lesson's `code/main.py` | A bug in your actual agent | The code fails after the earlier layers work |
 
-| Layer | What's in it | Typical failure | What it looks like from above |
-|-------|--------------|-----------------|-------------------------------|
-| 1 · Machine | OS (macOS, Linux, WSL2), shell, git, editor | No `bash` on Windows, git missing | "The shell tool returns nothing" |
-| 2 · Runtimes | Python 3.10+ in a venv, Node 23.6+, Docker, SDK packages | Python 3.9, packages in the wrong interpreter | `SyntaxError`, `ModuleNotFoundError` |
-| 3 · Model access | Scripted model, Ollama, or a hosted API | Server down, wrong model name, key not exported | "The agent loops", "the agent says nothing" |
-| 4 · Your agent | The lesson's `code/main.py` | A real bug, finally | |
+Fix problems from the bottom up. There is no point debugging your agent loop while the model server is unavailable.
 
-**Fix layers bottom-up.** Debugging layer 4 while layer 3 is broken is exactly the hour you are trying to save.
+### You can start without a real model
 
-### You don't need a model to start
+Every lesson works **offline by default**. It uses a *scripted model*: a small function that returns fixed assistant messages. This keeps tests predictable and free. You can even run them without an internet connection.
 
-Every lesson runs **offline by default**. It uses a *scripted model*, which is a function that replays fixed assistant messages. This makes tests and demos deterministic and free, and they work on a plane.
-
-A real model is something you switch on for one run:
+When you want to try a real model, set these environment variables for that run:
 
 ```bash
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 code/main.py
 ```
 
-Those two variables (plus `AGENT_API_KEY` for hosted APIs) are the whole interface. Every lesson talks to models in the **OpenAI-compatible** `/chat/completions` format. Ollama, OpenAI, vLLM, LM Studio, OpenRouter and many others accept it. So switching providers means changing a URL, not rewriting code.
+Hosted providers also need `AGENT_API_KEY`. The lessons use the OpenAI-compatible `/chat/completions` format. Ollama, OpenAI, vLLM, LM Studio, OpenRouter, and other providers support this format. To switch providers, you usually change the URL and model name rather than rewriting the agent.
 
-### Local or hosted?
+### Local model or hosted model?
 
-| | Local (Ollama) | Hosted (OpenAI, Anthropic, …) |
-|--|----------------|-------------------------------|
-| Cost | Free after download | Pay per token |
-| Privacy | Nothing leaves your machine | Prompts go to the provider |
-| Capability | Good for learning; small models make more tool-calling mistakes | Strongest models, most reliable tool use |
-| Setup | `ollama pull llama3.2` | Create a key, export it |
+| | Local (Ollama) | Hosted (OpenAI, Anthropic, and others) |
+|--|----------------|----------------------------------------|
+| Cost | Free after downloading the model | Usually charged per token |
+| Privacy | Requests stay on your machine | Prompts are sent to the provider |
+| Capability | Useful for learning; smaller models may make more tool-calling mistakes | Often stronger models and more reliable tool use |
+| Setup | Install Ollama and run `ollama pull llama3.2` | Create an API key and export it |
 
-A small local model is actually *useful* while you learn, because it fails in the open. You will see malformed tool calls that a frontier model rarely produces, and your loop has to handle them.
+A small local model can be a good teacher. It may make mistakes that a stronger model avoids. You can then see whether your agent handles those mistakes safely.
 
-### Routes
+### Choose a setup route
 
-You don't check everything. You check the route you are on:
+You do not need every tool for every lesson. Run the route that matches what you want to do:
 
-| Route | For | Checks |
-|-------|-----|--------|
-| `start` | Phases 00–08, the core course | Python 3.10+, venv, git, no `.env` git would commit |
-| `real-model` | Any lesson against a real model | A reachable model through `AGENT_BASE_URL`, or a running Ollama with a chat model |
-| `typescript` | Lesson 00.02's TypeScript versions | Node 23.6+, which runs `.ts` files directly |
-| `sandboxing` | Phases 10 and 12: shell tools and sandboxes | bash, the POSIX `resource` module, Docker (optional) |
-| `sdks` | Phase 09 and 11.06: the optional `with_<framework>.py` demos | uv or pip, an active venv, which framework packages are installed |
-| `all` | Everything | All of the above |
+| Route | When to use it | What it checks |
+|-------|----------------|----------------|
+| `start` | Phases 00–08, the core course | Python 3.10+, virtual environment, git, and whether git would commit a `.env` file |
+| `real-model` | Running a lesson against a real model | A reachable model at `AGENT_BASE_URL`, or a running Ollama server with a chat model |
+| `typescript` | The TypeScript version in Lesson 00.02 | Node 23.6+, which can run `.ts` files directly |
+| `sandboxing` | Phases 10 and 12, which use shell tools and sandboxes | bash, the POSIX `resource` module, and optionally Docker |
+| `sdks` | Optional framework demos in Phase 9 and Lesson 11.06 | uv or pip, an active virtual environment, and the required framework packages |
+| `all` | Checking the full course setup | All checks above |
 
-The rule is simple. A check **fails** only if the route cannot work without it. Things a route can live without (Docker, framework packages, an API key when you have Ollama) are only **warnings**.
+A check is a failure only when that route cannot work without the item. Optional tools, such as Docker or framework packages, show as warnings. An API key is also optional when you use a local model.
 
-### Keys are secrets
+### Protect your API keys
 
-Three rules, and they are worth following from day one:
+Follow these rules from the beginning:
 
-1. Keys live in environment variables, or in a `.env` file that `.gitignore` excludes. Never in code, a notebook cell, or a log line.
-2. Print *which* keys are set, never their values. `agent-doctor` has a test that proves it.
-3. If a key ever reaches a commit, rotate it. Deleting the commit is not enough, because clones, forks and caches keep a copy.
+1. Store keys in environment variables or in a `.env` file that is listed in `.gitignore`. Do not put keys in source code, notebooks, or logs.
+2. It is safe to print the names of environment variables. Do not print their values. `agent-doctor` checks this behavior.
+3. If a key gets committed, rotate it immediately. Removing the file or commit does not remove copies from clones, forks, or caches.
 
 ## Build It
 
-### Step 1: The machine
+### 1. Prepare your machine
 
 **macOS:**
 
 ```bash
-xcode-select --install                     # compilers, git
+xcode-select --install                     # Compilers and git
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"   # Homebrew
 ```
 
-**Ubuntu / Debian:**
+**Ubuntu or Debian:**
 
 ```bash
 sudo apt update && sudo apt install -y build-essential git curl unzip
 ```
 
-**Windows:** use WSL2. Several lessons give the agent a bash tool and use POSIX resource limits, and native Windows has neither.
+**Windows:** Use WSL2. Some lessons give the agent a bash tool and use POSIX resource limits. Native Windows does not provide those in the same way.
 
 ```powershell
 wsl --install -d Ubuntu-24.04
 ```
 
-Then follow the Ubuntu steps inside WSL. Keep the course inside the Linux filesystem (`~/`), not `/mnt/c`, because file access across that boundary is slow.
+After WSL2 is installed, follow the Ubuntu steps inside it. Keep the course under your Linux home directory, such as `~/projects`, rather than `/mnt/c`. Working across that filesystem boundary can be slow.
 
-### Step 2: Python with uv
+### 2. Install Python and uv
 
-[uv](https://docs.astral.sh/uv/) installs Python itself, creates virtual environments, and installs packages. It is much faster than pip:
+[uv](https://docs.astral.sh/uv/) can install Python, create virtual environments, and install packages. It is also faster than pip for many tasks.
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/Ramakm/agentic-ai-from-scratch.git
 cd agentic-ai-from-scratch
-uv venv --python 3.12                      # creates .venv with Python 3.12
+uv venv --python 3.12                      # Create .venv with Python 3.12
 source .venv/bin/activate
 python --version
 ```
 
-No uv? `python3 -m venv .venv && source .venv/bin/activate` works too.
+If you do not want to install uv, Python's built-in venv works too:
 
-Most lessons need only the standard library, so the venv matters mostly later. In Phase 9 you install framework packages, and you will not want them in your system Python.
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+```
 
-### Step 3: Node (only for the TypeScript lesson)
+Most lessons use only Python's standard library. The virtual environment becomes especially useful in Phase 9, when you install framework packages and want to keep them separate from system Python.
 
-Lesson 00.02 has a TypeScript version of its code. Node 23.6+ runs `.ts` files directly by stripping the types, so there is no build step. Use a version manager, so you can switch versions per project:
+### 3. Install Node for the TypeScript lesson
+
+Lesson 00.02 includes a TypeScript version. Node 23.6+ can run `.ts` files by removing the type information, so you do not need a separate build step.
+
+Use a version manager so you can switch Node versions between projects:
 
 ```bash
 brew install fnm                           # Linux: curl -fsSL https://fnm.vercel.app/install | bash
@@ -145,35 +149,35 @@ fnm install 24 && fnm use 24
 node --version
 ```
 
-On Apple Silicon, check that `node -p process.arch` prints `arm64`. If it prints `x64`, your shell is running under Rosetta and everything will be slower. Open a native terminal and reinstall.
+On an Apple Silicon Mac, run `node -p process.arch`. It should print `arm64`. If it prints `x64`, your terminal may be running through Rosetta. Open a native terminal and install the correct Node version.
 
-### Step 4: A model (optional, but you'll want one by Phase 1)
+### 4. Set up a model (optional for now)
 
-Local:
+You can use Ollama locally:
 
 ```bash
 brew install ollama                        # Linux: curl -fsSL https://ollama.com/install.sh | sh
-ollama serve                               # or open the Ollama app
-ollama pull llama3.2                       # a 3B chat model with tool calling, ~2 GB
+ollama serve                               # Or open the Ollama app
+ollama pull llama3.2                       # A 3B chat model with tool calling, about 2 GB
 ```
 
-Or hosted, through any OpenAI-compatible endpoint:
+Or connect to a hosted OpenAI-compatible endpoint:
 
 ```bash
 export AGENT_BASE_URL=https://api.openai.com/v1
 export AGENT_MODEL=gpt-4o-mini
-export AGENT_API_KEY=...                   # in this shell, or a git-ignored .env
+export AGENT_API_KEY=...                   # Set in this shell or a git-ignored .env file
 ```
 
-### Step 5: Run agent-doctor
+### 5. Run agent-doctor
 
-From the repo root:
+From the repository root, run:
 
 ```bash
 python3 phases/00-setup-and-tooling/01-your-agent-dev-environment/code/main.py
 ```
 
-This is real output from a Mac with no venv active:
+Here is sample output from a Mac where the virtual environment is not active:
 
 ```text
 agent-doctor · route: start · Phases 00-08: the core course, offline with a scripted model
@@ -188,21 +192,23 @@ Ready for route 'start'.
 Next: python3 phases/00-setup-and-tooling/02-python-typescript-for-agents/code/main.py
 ```
 
-Each line has a status, a name and a detail. A warning or failure also gets a `fix:` line with the command to run.
+Each line shows a status, the item being checked, and a short explanation. Warnings and failures include a `fix:` command.
 
-The exit code is `0` when the route is ready and `1` when it isn't, so you can use it in scripts and CI. Three options help:
+The program exits with code `0` when the route is ready and `1` when it is not. That makes it useful in scripts and CI. It also supports three options:
 
-- `--list` prints the routes.
-- `--json` prints the result for other programs (or an agent) to read.
-- `--show-later` previews what later routes will need, without letting them block this one.
+- `--list` shows the available routes.
+- `--json` prints machine-readable output.
+- `--show-later` shows what later routes will need without making those checks block your current route.
 
-### Step 6: Check a real model
+### 6. Check access to a real model
+
+Run:
 
 ```bash
 python3 phases/00-setup-and-tooling/01-your-agent-dev-environment/code/main.py --route real-model --ping
 ```
 
-Here is the output with Ollama running and three models pulled (`llama3.2`, `moondream`, `nomic-embed-text`):
+Here is sample output with Ollama running and three models installed: `llama3.2`, `moondream`, and `nomic-embed-text`.
 
 ```text
 agent-doctor · route: real-model · Run any lesson against a real model with AGENT_BASE_URL + AGENT_MODEL
@@ -220,13 +226,13 @@ Ready for route 'real-model'.
 Next: AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2:latest python3 phases/03-the-agent-loop/01-the-agent-loop-in-120-lines/code/main.py
 ```
 
-Why "2 chat model(s)" when you pulled three? Because `nomic-embed-text` was dropped. It is an embedding model, and it can't hold a conversation.
+Why does the output say two chat models when you installed three? `nomic-embed-text` is an embedding model. It creates vectors for search, but it cannot have a chat conversation.
 
-The first ping after starting Ollama took 5.1s, because the model had to load into memory. This one took 0.4s.
+The first ping after starting Ollama took 5.1 seconds because the model had to load into memory. The next one took 0.4 seconds.
 
-The ping goes to `/v1/chat/completions`. That is the same request every lesson's real-model mode makes. So if it works here, it works there.
+The ping uses `/v1/chat/completions`, the same API format used by the real-model mode in the other lessons. If this check works, the basic model connection is working.
 
-Running the suggested `Next:` command on llama3.2 showed why small models make good teachers:
+Now look at what happened when the agent loop used the small local model:
 
 ```text
   act      -> calculator({"expression":"Mount Everest height in feet"})
@@ -234,41 +240,41 @@ Running the suggested `Next:` command on llama3.2 showed why small models make g
   think    The tool did not provide a correct output. However, I can provide the answer directly.
 ```
 
-The model passed a sentence to a calculator. The loop caught the error and passed it back as an observation, and the model recovered. That is the subject of Phase 3.
+The model sent a sentence where the calculator expected a valid expression. The loop caught the error, returned it as an observation, and let the model try again. You will study this behavior in Phase 3.
 
-When something is wrong, the failure names the problem and the fix. A model name the server doesn't have:
+`agent-doctor` also gives a clear explanation when the model name is wrong:
 
 ```text
 [FAIL] Model         http://localhost:11434/v1 is up but doesn't serve 'gpt-5'
                      fix: export AGENT_MODEL=<one of: llama3.2:latest, moondream:latest>
 ```
 
-A URL with nothing listening:
+If nothing is listening at the URL, you might see:
 
 ```text
 [FAIL] Model         http://localhost:9999/v1/models -> URLError
                      fix: is the server running, and does the URL end in /v1?
 ```
 
-And a `.env` that has been `git add`-ed in a project:
+If git is about to commit your `.env` file, the checker reports it:
 
 ```text
 [FAIL] Secrets       tracked by git, so it gets committed: .env
                      fix: git rm --cached .env && echo '.env' >> .gitignore, then rotate every key in it
 ```
 
-### Step 7: Read how it works
+### 7. See how agent-doctor works
 
-Open `code/main.py`. These are the pieces:
+Open `code/main.py`. These are the main parts:
 
-- **`ROUTES`** maps each route to a description, the check ids it needs, and the `Next:` command. Adding a route means adding one entry.
-- **Each check is a small function returning `Check(name, status, detail, fix)`.** The status is `ok`, `warn` or `fail`. Only `fail` blocks the route.
-- **Inputs are parameters with real defaults:** `which=shutil.which`, `fetch=fetch_json`, `git_ls=git_lines`, `system=os_name()`. Tests pass in fakes instead of patching libraries, and none of them touch the network.
-- **`FIXES`** holds the install command per tool per OS, so a Linux user never gets told to `brew install`.
-- **`check_model`** tries `AGENT_BASE_URL` first, calling `GET /models`, the OpenAI-compatible model list. It turns a 401 into "check AGENT_API_KEY". It turns an unknown model into the list of models the server does have. Without `AGENT_BASE_URL`, it falls back to Ollama's `/api/tags`.
-- **`chat_models`** drops embedding models and ranks known text-chat families first. Before it existed, the ping picked `nomic-embed-text` (which can't chat), then `moondream` (a vision model, which replied with an empty string). Both were real bugs found while building this lesson.
-- **`check_secrets`** asks git which `.env` files it tracks, and which it would pick up on the next `git add`. It never opens them.
-- **`check_keys`** reports variable *names* only.
+- **`ROUTES`** describes each route, lists the checks it needs, and gives the next command to run. To add a route, add an entry here.
+- **Check functions** return a `Check(name, status, detail, fix)` object. Status is `ok`, `warn`, or `fail`. Only `fail` blocks the route.
+- **Dependencies are passed in.** For example, `which=shutil.which`, `fetch=fetch_json`, `git_ls=git_lines`, and `system=os_name()` have real defaults. Tests can pass fake functions instead, so they do not need the network or changes to global libraries.
+- **`FIXES`** stores install commands for each tool and operating system. A Linux user should not be told to run `brew install`.
+- **`check_model`** first checks `AGENT_BASE_URL` by calling `GET /models`. It gives a useful message for a 401 or an unknown model name. If no base URL is set, it checks Ollama's `/api/tags` endpoint.
+- **`chat_models`** filters out embedding models and ranks known chat models first. This avoids selecting `nomic-embed-text`, which cannot chat, or `moondream`, which is a vision model and returned an empty response in an earlier test.
+- **`check_secrets`** asks git which `.env` files are already tracked and which ones a future `git add` would include. It never opens the files.
+- **`check_keys`** reports environment variable names, not their values.
 
 Run the tests:
 
@@ -279,56 +285,54 @@ python3 -m unittest -v
 
 ## Use It
 
-This table shows which tools you will need, and when:
-
-| Tool | Used in | Install when |
-|------|---------|--------------|
-| Python 3.10+ (stdlib) | Every lesson | Now |
+| Tool | Used in | When to install |
+|------|---------|-----------------|
+| Python 3.10+ (standard library) | Every lesson | Now |
 | uv / venv | Every lesson; required from Phase 9 | Now |
-| git | Cloning the course, versioning your agents; the `.env` check | Now |
-| Ollama or a hosted key | Every lesson's real-model mode | By Phase 1 |
-| Node 23.6+ | 00.02's TypeScript version | When you reach it |
-| bash, POSIX `resource` | 10.03, 10.09, 10.11, 12.05: shell tools and resource limits | Already there on macOS and Linux; WSL2 on Windows |
-| Docker | 12.05's optional `--run` | Only if you want to run real containers |
-| Framework packages | Phase 9 (`langgraph`, `openai-agents`, `crewai`, …) and 11.06 (`opentelemetry-sdk`) | Per lesson, from its `code/requirements.txt` |
-| Claude Code | 09.04's `with_claude_agent_sdk.py` | Only for that demo |
+| git | Cloning the course and managing your code | Now |
+| Ollama or a hosted API key | Real-model mode in lessons | By Phase 1 |
+| Node 23.6+ | TypeScript version of Lesson 00.02 | When you reach that lesson |
+| bash and POSIX `resource` | 10.03, 10.09, 10.11, and 12.05 | Available on macOS/Linux; use WSL2 on Windows |
+| Docker | Optional `--run` mode in 12.05 | Only if you want to run real containers |
+| Framework packages | Phase 9 and 11.06 | Install from each lesson's `code/requirements.txt` |
+| Claude Code | `with_claude_agent_sdk.py` in 09.04 | Only for that demo |
 
-In real projects, you will pair this setup with a few more tools:
+In a real project, these tools can make setup easier:
 
-- **direnv** or **python-dotenv** load `.env` per project, so keys never live in your shell profile.
-- **pre-commit** with a secret scanner such as **gitleaks** blocks a commit that contains a key, even one that is not in a `.env` file.
-- **LiteLLM** or **OpenRouter** give you one OpenAI-compatible endpoint in front of many providers. That fits `AGENT_BASE_URL` unchanged.
-- **Dev containers** put the whole stack in a container definition, so a new contributor runs one command instead of this lesson.
+- **direnv** or **python-dotenv** loads `.env` values for a project instead of putting them in your shell profile.
+- **pre-commit** and a secret scanner such as **gitleaks** can stop a commit that contains a key.
+- **LiteLLM** or **OpenRouter** can provide one OpenAI-compatible endpoint for several model providers. Your `AGENT_BASE_URL` setup can stay the same.
+- **Dev containers** describe the development environment in files, so new contributors can set it up with fewer manual steps.
 
 ## Ship It
 
-`outputs/skill-agent-doctor.md` is a skill your coding agent can load to diagnose a broken agent setup. It runs `agent-doctor --json` for the right route, reads the result, and walks you through fixes one at a time, bottom layer first.
+`outputs/skill-agent-doctor.md` contains instructions for a coding agent that can help diagnose a broken setup. It runs `agent-doctor --json`, reads the result, and walks through fixes one at a time, starting with the machine layer.
 
 ## Exercises
 
-1. **Easy.** Add a disk-space check to the `real-model` route, since models are large. Warn below 10 GB using `shutil.disk_usage`. *Hint:* a new check function, one entry in `makers`, and one id in `ROUTES["real-model"]`.
-2. **Medium.** Add a `tool-calling` route that sends one request with a trivial tool (`get_time`) and reports whether the reply contains `tool_calls`. Run it against two models and record which one supports tools. *Hint:* reuse `ping`'s `post` parameter so the test can fake the reply.
-3. **Medium.** Make `check_secrets` also scan *tracked* files for strings that look like keys (`sk-`, `ghp_`, `AKIA`), reporting file and line, never the match itself. *Hint:* `git grep -n -E` does the search; decide what to do about false positives in test fixtures.
-4. **Hard.** Run `agent-doctor --route start` in CI on Linux, macOS and Windows (GitHub Actions has all three). Make the Windows job pass by giving it the right warnings instead of failures, and check that every `fix:` it prints is a command that would actually work on that OS.
+1. **Easy.** Add a disk-space check to the `real-model` route. Models can take several gigabytes, so show a warning below 10 GB. Use `shutil.disk_usage`. *Hint:* Add a check function, register it in `makers`, and include its id in `ROUTES["real-model"]`.
+2. **Medium.** Add a `tool-calling` route. Send a request with a simple tool named `get_time`, then report whether the response contains `tool_calls`. Try two models. *Hint:* Reuse the `post` parameter from `ping` so tests can provide a fake response.
+3. **Medium.** Extend `check_secrets` to scan tracked files for strings that look like keys, such as `sk-`, `ghp_`, and `AKIA`. Report the file and line number, but never print the matching secret. *Hint:* `git grep -n -E` can find the strings. Think about how to avoid false positives in test fixtures.
+4. **Hard.** Run `agent-doctor --route start` in GitHub Actions on Linux, macOS, and Windows. Make sure the Windows job uses warnings where a requirement is optional, and check that every `fix:` command works on the operating system where it appears.
 
 ## Key Terms
 
-| Term | What people say | What it actually means |
-|------|-----------------|------------------------|
-| Virtual environment | "venv" | A per-project Python install with its own packages |
-| uv | "Faster pip" | One tool that installs Python, creates venvs, and installs packages |
-| Scripted model | "Mock LLM" | A function that replays fixed assistant messages, so lessons run offline and deterministically |
-| Ollama | "Local LLM" | A server that downloads and runs open models, with an OpenAI-compatible API |
-| OpenAI-compatible | "Works like OpenAI" | Accepts the `/chat/completions` request format, so one client works with many providers |
-| Embedding model | "The other model" | Turns text into vectors for search; it can't hold a conversation |
-| WSL2 | "Linux on Windows" | A real Linux kernel on Windows, which gives lessons bash and POSIX limits |
-| Secret | "API key" | A credential that lives in the environment, never in code, logs or git |
+| Term | In simple words |
+|------|-----------------|
+| Virtual environment (`venv`) | A separate Python environment for one project and its packages |
+| uv | A tool that can install Python, create virtual environments, and install packages |
+| Scripted model | A function that returns fixed assistant messages so lessons can run offline and predictably |
+| Ollama | A local server that downloads and runs open models and provides an API |
+| OpenAI-compatible API | An API that accepts the `/chat/completions` request format used by many providers |
+| Embedding model | A model that turns text into vectors for search; it is not a chat model |
+| WSL2 | A Linux environment on Windows that provides bash and POSIX features used by the course |
+| Secret | A credential, such as an API key, that must stay out of code, logs, and git |
 
 ## Further Reading
 
 - [uv documentation](https://docs.astral.sh/uv/)
-- [Python docs, `venv`](https://docs.python.org/3/library/venv.html)
-- [Ollama, OpenAI compatibility](https://github.com/ollama/ollama/blob/main/docs/openai.md)
-- [Node.js, running TypeScript natively](https://nodejs.org/en/learn/typescript/run-natively)
-- [Microsoft, Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install)
-- [GitHub, Removing sensitive data from a repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)
+- [Python docs: `venv`](https://docs.python.org/3/library/venv.html)
+- [Ollama: OpenAI compatibility](https://github.com/ollama/ollama/blob/main/docs/openai.md)
+- [Node.js: Running TypeScript natively](https://nodejs.org/en/learn/typescript/run-natively)
+- [Microsoft: Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install)
+- [GitHub: Removing sensitive data from a repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)

@@ -1,6 +1,6 @@
 # Text In, Text Out: The Limit
 
-> A model can only produce text from what it learned and what you send it. It can't look up today's date, compute a hash exactly, read your database, or do anything. Tools are how it gets past each of those limits.
+> A model can ask for a lookup or an action. Your program runs the tool and gives the model evidence for its answer.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,15 @@
 
 ## The Problem
 
-Ask a model: "Open a support ticket titled 'Broken teapot' and tell me its id." Without tools, llama3.2 replied:
+A customer needs a ticket for a broken teapot. The easiest part of the request is writing something that looks like a confirmation. Here’s what llama3.2 returned when asked to open the ticket without access to a ticket system.
 
 ```text
 The support ticket ID is #TS-001.
 ```
 
-No ticket exists. Nothing happened. The model wrote the most likely text for that request, and that text claims an action took place.
+Where would you look to verify that answer? The ticket system has no new record. The model produced a ticket ID without creating anything.
 
-The same thing happens with other limits. Ask for a SHA-256 hash and it prints a plausible-looking, wrong one. Ask about an order and it invents a status.
-
-These are not failures of intelligence. A model's only input is the prompt, and its only output is text. Anything that needs the outside world needs a tool.
+A similar problem comes up with private order status, today's date and a SHA-256 digest. A plausible answer gives you no evidence that the model looked up a record, read a clock or computed the hash. Give it a function for each job, then carry the result back into the conversation.
 
 ## The Concept
 
@@ -49,7 +47,7 @@ These are not failures of intelligence. A model's only input is the prompt, and 
 | 2 | You → model | The question, the model's call, and the tool's result |
 | 2 | Model → you | The final answer, built from the result |
 
-That is tool calling. Phase 3 puts this in a loop. This lesson does exactly one round trip, so you can see every step.
+Trace a ticket through the table. The first model reply names the function and supplies a title. Only after your code runs that function is there an ID the assistant can report. Here you'll make one such round trip. Phase 3 repeats it for tasks that need more steps.
 
 ## Build It
 
@@ -65,10 +63,9 @@ There are five small functions, one or two per limit. `create_ticket` appends to
 
 ### Step 2: `answer_with_one_tool`
 
-1. Send the question with `SCHEMAS`.
-2. If the reply has `tool_calls`, run each one with `run_tool`. It accepts arguments as a dict or a JSON string, and turns failures into strings.
-3. Append the assistant's call and the tool results.
-4. Ask again.
+Send the question and `SCHEMAS` together. If the model answers directly, return its text and an empty list of tool names. Otherwise, keep the assistant message and its `tool_calls` in the history.
+
+For each requested call, `run_tool` looks up the function and reads its arguments as a dictionary or a JSON string. It reports an unknown tool or an exception raised by the function as text. Append each result as a tool message, then ask the model to answer. Malformed argument JSON needs a separate parsing check, which Lesson 3 covers.
 
 ### Step 3: Three conditions, measured
 
@@ -117,7 +114,7 @@ The lesson: what the model sees on every turn depends on the template *and* on w
 
 ### Step 5: Tools really act
 
-The run reports `tickets actually created: 2`. Measuring the action question in two conditions created two real tickets.
+Look at the counter after the run. It reports `tickets actually created: 2` because both tool-enabled conditions appended a ticket to the demo's in-memory list. The two confirmations correspond to two separate writes.
 
 Testing tools that change the world has real effects. That is why Lesson 7 covers idempotency, and Lesson 11 covers testing with fakes.
 

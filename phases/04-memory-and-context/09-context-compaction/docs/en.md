@@ -1,6 +1,6 @@
 # Context Compaction
 
-> When a long run stops fitting, shrink it without losing the facts it still needs. Clearing is free and forgets; a handoff note costs a call and keeps only what someone wrote down.
+> Before shortening a long tool history, identify the exact facts the agent will need to finish its job.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,26 +16,11 @@
 
 ## The Problem
 
-Lessons 2 and 3 dealt with chat: short user turns and short replies. Agent runs are different.
+A nightly import fails. The agent reads a 40-line config, checks a log with 60 lines of filler, opens ten source files with 45 lines each and searches five packages. After 20 steps the recorded history takes roughly 14,600 tokens. The demo's context window holds 8,000.
 
-A debugging agent does this:
+To continue, the agent needs a few details buried near the beginning. The database uses port `5433`. The failure is at `dates.py:88`, where the code expects `'%d/%m/%Y'` and the data uses ISO dates. Dropping the early turns would clear space and remove the evidence for the fix.
 
-1. Reads a config file (40 lines).
-2. Runs a job (60 lines of log).
-3. Reads ten source files (45 lines each).
-4. Greps five packages.
-
-After 20 steps the history is about 14,600 tokens, most of it file contents the agent looked at once.
-
-The run isn't finished. Its next model call needs three facts from early on:
-
-- the database listens on port **5433**
-- the crash is at **dates.py:88**
-- the code parses dates with **'%d/%m/%Y'**, while the data is ISO format
-
-Everything else in those 14,600 tokens is noise now.
-
-Claude Code, Codex and other coding agents hit this constantly, and all of them compact. Done badly, compaction gives you an agent that fits in its window and has forgotten what it was doing.
+*Compaction* means shortening the history that goes into the next model call. With big tool outputs you can reclaim thousands of tokens at once. We'll check what survives by looking for those three details after each change.
 
 ## The Concept
 
@@ -46,9 +31,9 @@ Claude Code, Codex and other coding agents hit this constantly, and all of them 
 | **Clear old tool results** | Replaces the content of old tool results with a stub: `[cleared: read_file({"path": "config.yaml"}) returned 2652 characters. Call the tool again if you need it.]` | 0 | Every call (what was done), the newest results |
 | **Handoff note** | Replaces everything between the task and the last few steps with one note: goal, actions, notes, open items | 1 | Whatever the note writer chose to write down |
 
-Clearing keeps the *shape* of the run. The model sees it read `config.yaml` and can read it again. Anthropic's API offers this as server-side context editing.
+After clearing, the model can see which call read `config.yaml` and request it again. The file's contents may have changed by then. This is similar to clearing old tool results with Anthropic's server-side context editing.
 
-A handoff note keeps the *meaning* of the run, if the writer was good. This is what Claude Code's `/compact` does.
+Think of a handoff as a note to the next engineer on call. It should say what the agent was trying to do, what it found and where to continue. A command such as Claude Code’s `/compact` serves a similar purpose.
 
 ### What must survive any compaction
 
@@ -61,7 +46,7 @@ A handoff note keeps the *meaning* of the run, if the writer was good. This is w
 
 ### The order matters
 
-A handoff note can only include what its writer can see. Clear first, then write a note, and the writer sees stubs instead of results. The only facts that survive are those the agent wrote down itself along the way (the `note` tool from Phase 3 · Lesson 4).
+A writer working from the full history can inspect the config for the port. Give it a cleared history and it sees a stub in place of that early result. Values may still be available elsewhere, for example in the arguments to the agent’s `note` tool from Phase 3 · Lesson 4. Decide when to write the handoff with those evidence sources in mind.
 
 ## Build It
 
@@ -85,21 +70,21 @@ automatic at 70% of the window, clear_first=False: compacted with a handoff note
 
 ![Tokens in context for four strategies against an 8,000-token window, and which of three needed facts survive each: no compaction overflows, clearing keeps none, the handoff note keeps two](assets/compaction.svg)
 
-Every strategy fits, and every result is a valid request. Recall is what separates them:
+Start at the baseline. The unmodified 42-message run is valid but exceeds the window. Each compacted version fits. Now compare the recall column.
 
-- **Clearing** cut 77% of the tokens and all three needed facts. The run would have to re-read the files, or guess.
-- **The handoff note** kept the failing line and the bad format, because the agent wrote them down with `note()` at step 3. It lost the port. The port was in `config.yaml`, nobody noted it, and the offline note writer only copies the first line of each result (`db:`).
-- **Automatic, cheap first:** at 70% of the window the loop clears old results, the history fits, and it stops there. It followed the rules, it was efficient, and it forgot everything that matters. This is the most realistic failure in the lesson.
+1. Clearing long results cuts the estimated token count by 77%. The recall checker finds none of its three target strings in message *content*. It doesn't inspect tool-call arguments. The saved `note()` arguments still contain the failing line and format, even though that row prints an empty list.
+2. The offline handoff writer copies those arguments into the note text, so the check now finds two facts. For the config result it copies only the first nonempty line, `db:`, which leaves out the port below it.
+3. With a 70% threshold and clearing first, the cleared history already fits. The automatic policy stops without writing a handoff. In this run, a perfectly valid prompt still leaves the agent without the port in the original config output.
 
 ### Step 1: `recorded_run()`
 
-A fixed 20-step run with realistic sizes, so every strategy is compared on the same input. `NEEDED` lists the three facts. `recall()` checks whether each one is still anywhere in the context.
+Compare strategies against one fixed sequence of 20 calls and results. `NEEDED` maps each named fact to an exact string. `recall()` searches message content for those strings. This is a repeatable check of what appears in the text; it doesn’t test whether a model would interpret or use it correctly.
 
 ### Step 2: `clear_tool_results()`
 
-It finds every tool result except the newest `keep_last`, and replaces long ones with a stub naming the call and the size. The calls stay, so the history stays valid and the model knows it can repeat the call.
+Keep the newest `keep_last` results untouched. For each older result longer than 80 characters, substitute a short message naming the call and giving the original result length. The assistant call and its ID still match the result, so the model can identify what it read.
 
-It returns new message dicts and never changes the original run (a test checks this). Your trace should keep the original.
+The function builds a new history and copies each message it changes. Keep the original in the trace if you need to investigate what happened later.
 
 ### Step 3: `compact()`
 
@@ -109,7 +94,7 @@ It returns new message dicts and never changes the original run (a test checks t
 4. Insert the note as one user message.
 5. Keep the last `keep_units` units verbatim.
 
-Because it works on units, the result is always valid.
+Keeping the call and its results together avoids cutting a valid exchange in half. The demo also checks the output structure so you can test this separately from the token estimate.
 
 ### Step 4: The note writers
 
@@ -137,7 +122,7 @@ This is what a loop runs before each model call:
 - Over it, with `clear_first=True`: it clears, and writes a note only if the history is still too big.
 - Over it, with `clear_first=False`: it writes a note straight away.
 
-Production agents often do both, in the right order. Write the note from the full history, *then* clear results that the note already covers.
+If later steps will depend on a value you can't easily fetch again, give the writer the full result before clearing it. Compare the handoff with the source to see whether it captured that value.
 
 ### Run the tests
 

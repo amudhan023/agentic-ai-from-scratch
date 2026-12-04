@@ -1,6 +1,6 @@
 # Handling Malformed Actions
 
-> Repair what can't change the meaning. Reject the rest with an error that says exactly what to send instead.
+> Fix a tool request when its meaning is clear, and tell the model exactly what to correct when it isn't.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,24 +16,24 @@
 
 ## The Problem
 
-In Lesson 1, every tool failure became an observation. That keeps the loop alive, which is good. But `"error: invalid arguments"` is a thin observation. Which argument? What should it look like?
+A conversion fails and the model receives `"error: invalid arguments"`. It still has to guess whether it sent the wrong number, unit, or field name.
 
-Some failures should not be failures at all. Take `{"topic": "K2 height"}` wrapped in a Markdown code fence. The request is perfectly clear. Bouncing it back is a waste.
+Now consider a valid `{"topic": "K2 height"}` object inside a Markdown fence. Removing the fence preserves exactly what the tool needs.
 
-There are two ways to get this wrong:
+These cases call for different responses.
 
 - **Too strict.** You reject calls that were obviously fine. This burns steps and tokens.
 - **Too lenient.** You "fix" a call into something the model did not mean. For example, you guess that `look_up` means `lookup`, drop an argument you do not recognise, or round `"about 8611"` to `8611`.
 
-A lenient parser that guesses is a bug generator. It produces wrong answers that look right.
+If the validator guesses which unit the caller meant, it can return a perfectly plausible number in the wrong units.
 
-This lesson draws the line between the two. Then it measures where the calls of a real model actually fall.
+You'll build a small catalogue of errors and use it to count which ones appear in real requests.
 
 ## The Concept
 
 ### The malformation catalogue
 
-Here are the common ways a tool call goes wrong. For each one, the question is the same: can we fix it without changing what the model meant?
+Read each row as a decision at the tool boundary. Is there one clear interpretation of the input?
 
 | Problem | Example | Lossless to fix? | What we do |
 |---------|---------|------------------|------------|
@@ -51,11 +51,11 @@ Here are the common ways a tool call goes wrong. For each one, the question is t
 | Invented tool | `Evaluate` | No | Reject with the list of tools |
 | Call written as text | `{"name": "lookup", "parameters": {…}}` in `content` | Yes, if it parses | Rewrite as a real tool call |
 
-Here is the rule of thumb: **if two people would agree on what the model meant, repair it. Otherwise, ask.**
+Repair surface details that leave the values intact. When a choice would change the tool, fields, or units, ask for a corrected request.
 
 ### Rejections are instructions
 
-A rejection is the only teaching signal the model gets in the middle of a run. So its quality matters. Compare these two:
+A good rejection gives the model enough information to correct the next call. Compare what you could do with these two replies.
 
 ```text
 error: invalid arguments
@@ -63,11 +63,11 @@ error: invalid arguments for convert: 'unit_from' must be one of ['m', 'ft', 'km
        Example: {"value": 100, "unit_from": "m", "unit_to": "ft"}
 ```
 
-The second one names the argument, lists the allowed values, and shows a valid call. A model has a real chance of fixing its mistake with that message.
+The second error points to `unit_from`, gives its allowed values, and supplies a complete example. A caller can keep the valid fields and replace the one that failed.
 
 ## Build It
 
-Run the demo. Each line is one kind of bad call from the catalogue, and what the layer did with it:
+Run the catalogue. The event labels show which repairs happened before a tool ran or why the runner declined the call.
 
 ```bash
 cd code
@@ -90,11 +90,11 @@ near-miss tool name   [unknown_tool                ] error: unknown tool 'look_u
 invented tool         [unknown_tool                ] error: unknown tool 'Evaluate'. Available: ['calculator', 'convert', 'lookup']
 ```
 
-The first six lines ran. The last seven were rejected, each with a message that says what to fix.
+Read down to “number as string”. Those six requests reached a tool. The seven below it came back with a correction the caller could make.
 
 ### Step 1: `repair_json`
 
-This function tries strict `json.loads` first. A well-formed call pays nothing for the repair layer.
+`repair_json` starts with strict `json.loads`. A valid object can move straight on to schema validation.
 
 If that fails, it tries these fixes in order:
 
@@ -104,31 +104,31 @@ If that fails, it tries these fixes in order:
 4. Remove trailing commas.
 5. Try `ast.literal_eval`, for single quotes and `True`/`None`.
 
-Step 5 is safe because `literal_eval` only accepts literals. It never runs code. `__import__('os')` is rejected, and a test checks that. Each repair is recorded, so you can see how often your model needs it.
+The last fallback uses `literal_eval` for Python literals. A function call fails that check. Each successful repair also emits an event, which lets you count how often a model needs that fallback.
 
 ### Step 2: `validate`
 
-This is a small subset of JSON Schema: `required`, `properties`, `additionalProperties: false`, `type` and `enum`.
+`validate` checks the schema features used by these tools. It verifies required fields, unexpected properties, value types, and allowed enum values.
 
 Coercion is deliberately narrow. `"8611"` becomes `8611.0`, but `"about 8611"` is rejected. Also, `True` is not accepted as a number, even though Python treats `bool` as a kind of `int`.
 
 ### Step 3: `check_call` and the loop
 
-`check_call` combines the repair and the validation. It returns one of two things: arguments that are ready to run, or an error that names the problem and shows an example call.
+`check_call` joins the stages. It either returns a checked argument object the runner can use or returns a specific error and an example.
 
-For unknown tools, `difflib` suggests the closest name. This is a hint only. The code never renames the tool automatically.
+`difflib` can suggest `lookup` for a misspelled name. The model still has to request the suggested tool explicitly.
 
-Inside the loop, a call written as text is **rescued**. That means it is rewritten into a real `tool_calls` entry with an id, so the history stays well-formed for the next request. A correction budget (`max_corrections`) stops a model that keeps sending junk.
+A recognized request written as text gets a proper `tool_calls` entry and an ID. Otherwise its tool result would have no matching request in the next conversation. `max_corrections` limits repeated attempts.
 
 ### Step 4: Measure a real model
 
-Now the important question: how often does a real model need all this? Let's find out with 4 tasks, 5 runs each:
+Try four tasks five times each and count the valid, repaired, and rejected calls.
 
 ```bash
 python3 main.py --survey 5      # 4 tasks x 5 runs against llama3.2, temperature 0.8
 ```
 
-This is what `llama3.2` sent while this lesson was being written:
+The lesson author recorded this batch with `llama3.2`.
 
 ```text
 20 runs, 20 tool calls (0 of them rescued from text)
@@ -143,7 +143,7 @@ why calls were rejected (one call can have several problems):
 stop reasons: {'final_answer': 20}
 ```
 
-Only 2 of the 20 calls were valid as sent. The calls themselves show why:
+Two calls passed unchanged. Look at which part of the schema each of these examples violates or satisfies.
 
 ```text
 How tall is K2 in feet?      lookup {"topic":"K2 height","unit_from":"feet"}
@@ -158,9 +158,9 @@ Four findings come out of this:
 3. **The model echoed the schema format** into the calculator's expression.
 4. **It never retried.** Every run ended in `final_answer`. After a rejection, `llama3.2` answered from memory instead of fixing its call. Our error messages were specific and correct, and it still did not use them.
 
-The last finding is the most important one. Good error messages are necessary, but they are not enough. Whether the model acts on them depends on the model and on what it can see.
+Returning an error creates a chance to recover. The survey also checks whether the model took that opportunity on its next turn.
 
-Lesson 11 found a likely cause here. The `llama3.2` chat template only shows the tool definitions next to the last *user* message. So after a tool result, the model no longer sees any tools. Strong hosted models usually fix the call on the next turn. Exercise 2 tests another idea.
+Lesson 11 points to a possible explanation for this particular model. Its template displayed the schemas with the last user message. On a turn ending in a tool result, the model could lose that tool list. Exercise 2 explores how the next request might help.
 
 ### Run the tests
 
@@ -172,7 +172,7 @@ There are twelve tests. They cover every repair, the `literal_eval` safety check
 
 ## Use It
 
-Real systems attack the same problem from several sides:
+At deployment time you can intervene both while the model generates a call and before your code executes it.
 
 | Tool | What it does about malformed calls |
 |------|-----------------------------------|
@@ -182,11 +182,11 @@ Real systems attack the same problem from several sides:
 | Instructor | Wraps a model call in validate → feed errors back → retry |
 | `json-repair` (PyPI) | Aggressive JSON repair. Useful, but it guesses more than this lesson allows |
 
-If your provider offers constrained decoding, it is the best fix. Keep the validation layer anyway. Schemas cannot express every rule (for example, "amount must not exceed the order total"), and one day you will switch models.
+Constrained decoding can enforce the supported parts of a schema during generation. Keep the application checks too. A value can be a valid number and still exceed the amount left on an order.
 
 ## Ship It
 
-`outputs/skill-tool-call-hardening.md` is a skill that audits a project's tool-call handling against the catalogue above. It adds a repair-and-validate layer with specific errors, and a survey script that measures malformations on your model.
+Apply `outputs/skill-tool-call-hardening.md` to review a runner against the catalogue. Its survey helps you decide which clearly defined repairs will actually help your model.
 
 ## Exercises
 

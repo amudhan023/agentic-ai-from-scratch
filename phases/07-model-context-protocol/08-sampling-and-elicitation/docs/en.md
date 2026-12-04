@@ -1,6 +1,6 @@
 # Sampling and Elicitation
 
-> Sometimes a server needs something only the client side has: an answer from the user, or a completion from the client's model. In the stateless protocol the server doesn't call back. It returns "input required" with a signed note to itself, and the client retries the original request with the answers attached.
+> When a booking needs more information, the server can return an input request and let the client ask the person who knows the answer.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-A model calls `book_room(room="Atlas", date="2026-12-03")`. The server needs the number of attendees. The model didn't send it and shouldn't guess it.
+A booking request names the Atlas room and December 3, but leaves out the headcount. Only the organizer knows how many people will attend.
 
-If the server returns an error, the model will invent a number on its next turn. What the server really wants is to ask the person.
+A generic missing-field error leaves the model to decide what number to send next. A request for user input tells the client how to collect the missing information.
 
-Older revisions did this by letting the server send its own request back to the client in the middle of a call (`elicitation/create`, `sampling/createMessage`) and wait. That has a cost:
+Earlier revisions let the server send `elicitation/create` or `sampling/createMessage` back to the client and wait for a response during the original call. Keeping that pending call has costs.
 
 - It needs a live, two-way connection pinned to one server instance.
 - That instance must hold state while a human reads a form.
@@ -62,7 +62,7 @@ Older revisions did this by letting the server send its own request back to the 
 | `form` | Missing details: counts, choices, dates | `requestedSchema`: a flat object of strings, numbers, booleans, enums | Passwords, tokens, keys, card numbers |
 | `url` | Sign-ins, payments, anything sensitive | A URL the client shows in full and opens only with consent | Credentials in the URL itself |
 
-The user's answer is one of three:
+Give the user room to decline or dismiss the request. The action field distinguishes three outcomes.
 
 - `accept`, with `content` for forms
 - `decline`, meaning the user said no
@@ -83,7 +83,7 @@ Two practical problems explain the move:
 
 ### requestState: how the server stays stateless
 
-The server puts what it needs to resume (which step, a nonce) into an opaque string. It gets the string back on the retry.
+To resume, the server needs to know which step was pending. Encode that step and a nonce in a `requestState` value. The client returns the value unchanged with its new request.
 
 The spec says to treat it as attacker-controlled. If it affects what the server does, the server must:
 
@@ -92,7 +92,7 @@ The spec says to treat it as attacker-controlled. If it affects what the server 
 3. Bind it to the original request (method plus a digest of the arguments).
 4. Give it a short expiry.
 
-A signature does not stop the same valid state being submitted twice. Operations that must happen at most once need a server-side check.
+A valid signature lets the server detect an altered state. Receiving the same genuine state twice is a different problem. Record completed actions if the booking must happen only once.
 
 ## Build It
 
@@ -101,7 +101,7 @@ cd code
 python3 main.py
 ```
 
-The room-booking server and the client run in-process. The "user" who fills in forms and the client's "model" that answers sampling requests are both scripted.
+The room server, client, form-filling user and model are all local fixtures. You can follow the exchange one message at a time without a model account or a browser.
 
 ### Step 1: ask for details
 
@@ -185,9 +185,9 @@ A server that needs summaries reliably should own its model call. Sampling only 
   -> isError: Calendar not connected: the user declined.
 ```
 
-The password goes to the calendar provider's page. It never passes through the MCP client or the model's context.
+The user signs in on the calendar provider's own page. That keeps the password out of both the MCP conversation and the model's context.
 
-Accepting only means "I opened it". The retry tells the server to check whether sign-in actually happened. If it didn't, the server asks again.
+An “accept” response tells the server the user opened the URL. The server must check with the provider whether sign-in finished before it continues.
 
 ### Step 5: requestState under attack
 
@@ -210,7 +210,7 @@ if state["req"] != request_digest:
 
 The second row is the one a signature can't catch, because the state is genuine. The nonce inside it, checked against a set of used nonces, makes the booking happen once.
 
-Here the set lives in memory. A multi-instance deployment needs it in shared storage, or an idempotency key in the booking system itself (Phase 2 · Lesson 7).
+In this process, the set of used nonces lives in memory. With several instances, put that record in shared storage or use an idempotency key at the booking service (Phase 2 · Lesson 7).
 
 ### Step 6: client-side policy
 
@@ -220,7 +220,7 @@ Here the set lives in memory. A multi-instance deployment needs it in shared sto
   -> {'action': 'decline'}
 ```
 
-The server is the one asking, and servers can be malicious (Lesson 11). So the client enforces its own rules, whatever the server's message says.
+The client decides whether a requested interaction fits its policy. A server-provided message can't authorize an action on the user's behalf (Lesson 11).
 
 ### Run the tests
 

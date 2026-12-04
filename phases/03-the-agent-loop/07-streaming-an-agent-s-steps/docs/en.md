@@ -1,6 +1,6 @@
 # Streaming an Agent's Steps
 
-> Token streaming shows one reply as it's written. An agent needs more: which step it's on, what it's calling, what came back. Make the loop yield events.
+> Stream the loop's tool calls and results alongside text so a reader can follow the work before the answer arrives.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,21 @@
 
 ## The Problem
 
-An agent run takes seconds to minutes. In Phase 0 · Lesson 6 you streamed the tokens of one reply. That helps for the final answer. But an agent spends most of its time somewhere else: deciding on tool calls, waiting for tools, and reading results. A token stream shows nothing during any of that.
+A user watches a blank screen while the agent looks up two heights. Streaming the answer one token at a time (Phase 0 · Lesson 6) won't explain that wait. The model may be requesting a tool without producing any answer text yet.
 
-This causes three real problems:
+Several people need to know what's happening during that gap.
 
 - A user staring at a spinner for 12 seconds assumes the app is broken.
 - A developer debugging a run cannot see *where* it is.
 - A UI cannot show "Looking up K2's height…" followed by the result, because it never hears about either.
 
-The fix is to stream *events*, not just tokens. The loop announces every move as it makes it. Then each consumer decides how to show those moves.
+Have the loop emit an event at each change. A terminal can print the event, a browser can update the current step, and a timing report can record the delay.
 
 ## The Concept
 
 ### The event vocabulary
 
-First, agree on what the loop can say. Here is the full list:
+Give each event a type so consumers can tell a text fragment from the beginning or end of a tool call.
 
 | Event | When | Data |
 |-------|------|------|
@@ -43,11 +43,11 @@ First, agree on what the loop can say. Here is the full list:
 | `final` | The model answered | answer, steps |
 | `error` | Stream failed, or budget spent | message |
 
-Every event also carries `t`, the seconds since the run started. So any consumer can work out timings without keeping its own clock.
+The `t` field measures seconds since the run began. Subtract two event times to measure the interval between them.
 
 ### One producer, many consumers
 
-The loop makes the events. It does not know who reads them. That is the whole design, and it is why one stream can serve four very different readers:
+The producer only needs to describe what happened. Each consumer decides how much of that description to display or keep.
 
 | Consumer | What it does with the events |
 |----------|------------------------------|
@@ -58,7 +58,7 @@ The loop makes the events. It does not know who reads them. That is the whole de
 
 ## Build It
 
-Run the demo first:
+Run the demo and watch where the first visible event falls relative to the first word of the answer.
 
 ```bash
 cd code
@@ -87,11 +87,11 @@ timings: {'first_event': 0.0, 'first_tool_call': 0.438, 'first_text': 0.045, 'fi
 events: 39
 ```
 
-The scripted model sleeps 40 ms per fragment. That delay is on purpose, so you can watch the stream arrive.
+The scripted model waits 40 ms between fragments so the separate updates are visible.
 
 ### Step 1: `run_stream` is Lesson 1's loop as a generator
 
-Compare it with Lesson 1. There, the loop quietly appended to `messages`. Here, `run_stream` also `yield`s an event at every move.
+Lesson 1 appended each reply and result to `messages`. Here `run_stream` still maintains that history, but it's a generator. A consumer can read events with a loop as execution advances.
 
 Two timing rules matter:
 
@@ -100,15 +100,15 @@ Two timing rules matter:
 
 ### Step 2: Merging tool-call fragments
 
-Streaming APIs send a tool call in pieces. The first fragment carries `index`, `id` and `name`. Later fragments carry more of the `arguments` text.
+A streaming response can split a single tool request across several updates. The early fragment identifies the call by index, ID, and name. Later fragments can add more argument text.
 
-`merge_tool_deltas` collects the pieces by `index`. This is what lets two parallel calls arrive interleaved and still end up as two complete calls. The demo splits every call's arguments into three fragments, to exercise exactly this.
+`merge_tool_deltas` appends each fragment to the buffer for its index. That matters when updates for two calls arrive interleaved. The scripted demo splits arguments into three fragments to exercise the join.
 
-Not every server fragments, though. Against Ollama, `llama3.2`'s tool call arrived as **one chunk** with the complete arguments, after the model had finished writing it. Hosted APIs like OpenAI and Anthropic stream the arguments in pieces. The merge code handles both cases.
+A server can also deliver the whole call at once, as Ollama did in the recorded `llama3.2` run. The merger handles a single complete fragment using the same path.
 
 ### Step 3: Consumers
 
-Now the three readers of the stream:
+Follow one event through these consumers.
 
 - `render_terminal(events)` prints the view above.
 - `to_sse(event)` produces `event: <type>\ndata: <json>\n\n`. A browser `EventSource` dispatches it by type, so `source.addEventListener("tool_call", ...)` just works. Newlines inside the data are JSON-escaped, so one event is always exactly one `data:` line.
@@ -130,15 +130,15 @@ data: {"type":"step_start","step":1,"data":{},"t":0.0}
 
 ### Step 4: Cancellation and failure
 
-What happens when the user clicks Stop, or closes the browser tab? The consumer stops reading and calls `gen.close()`.
+When a consumer stops reading, it can call `gen.close()` to terminate the suspended generator.
 
-Python then raises `GeneratorExit` at the paused `yield`, and the loop simply ends. No further model calls are made. That matters, because every extra call costs money. `test_consumer_can_cancel` checks that a run cancelled after the first tool result made exactly one model call.
+Python raises `GeneratorExit` at the suspended `yield`. The loop then ends before starting another model request. `test_consumer_can_cancel` closes the generator after the first tool result and checks that the model was called once.
 
-Failure works in a similar way. If the model's stream dies in the middle of a reply, the exception is caught and the run ends with an `error` event. A UI can then show "connection lost" instead of hanging forever.
+A stream failure has its own terminal event. A browser that sees `error` can report the interrupted connection and stop waiting for a final answer.
 
 ### Step 5: Against a real model
 
-Now see what streaming does for a real user:
+Compare the time to the first event with the time to the completed answer in the recorded local run.
 
 ```bash
 python3 main.py --live
@@ -159,11 +159,11 @@ timings: {'first_event': 0.0, 'first_tool_call': 2.012, 'first_text': 2.617, 'fi
 events: 119
 ```
 
-Without streaming, the user sees nothing for **11.9 seconds**. With it, they see the tool call at 2.0 s and the answer starting at 2.6 s.
+The finished answer arrived at 11.9 s. An event consumer could already see the tool request at 2.0 s and the beginning of the answer at 2.6 s.
 
-Step 1 produced no text at all, only the tool call. So a token-only stream would have been silent for the first two seconds, even with streaming turned on. Only an event stream fills that gap.
+The first step contained a tool request and no answer text. Reporting the request gave the reader evidence of progress before the first text fragment.
 
-Look at the answer too. The run repeats a failure from Lesson 10. The model looked up "K2 height in feet", got no entry, and answered from memory. It said 778 ft, while the real heights give 781 ft. Streaming makes this visible as it happens: the `no entry` result is on screen about 10 seconds before the confident answer.
+The event stream also exposes an incorrect answer. The lookup for “K2 height in feet” returned no entry. About ten seconds later the model answered 778 ft from memory, while the recorded heights give 781 ft.
 
 ### Run the tests
 
@@ -175,7 +175,7 @@ There are ten tests. They cover event order, text deltas rebuilding the answer, 
 
 ## Use It
 
-Every major framework has the same idea under its own names:
+In a framework's streaming interface, look for lifecycle events as well as answer-text deltas.
 
 | Framework | Agent event stream |
 |-----------|--------------------|
@@ -184,11 +184,11 @@ Every major framework has the same idea under its own names:
 | Claude Agent SDK | `query()` yields typed messages: assistant text, tool use, tool result, final result |
 | Vercel AI SDK | `streamText` with tool calls; the UI protocol streams text and tool parts to React |
 
-Text deltas are just one event type among several. Once you see that, every framework's streaming API looks familiar.
+Choose the event types your reader needs. The answer pane might use text deltas while a progress indicator consumes tool and step events.
 
 ## Ship It
 
-`outputs/skill-agent-event-stream.md` is a skill that adds an event stream to an existing agent loop. It defines the event types, converts the loop into a generator, merges tool-call fragments, and adds SSE output and cancellation tests.
+Use `outputs/skill-agent-event-stream.md` when adding events to another loop. Check fragment assembly, server-sent event (SSE) framing, and what happens when the consumer disconnects.
 
 ## Exercises
 

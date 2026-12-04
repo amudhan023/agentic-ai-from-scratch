@@ -1,6 +1,6 @@
 # Query Rewriting & Decomposition
 
-> Users write questions; documents contain answers. Put a model between them that turns the question into better searches, and for multi-hop questions, into a sequence of searches where each answer shapes the next.
+> Rewrite a question when its wording hides the topic, and split it into searches when one lookup supplies a fact the next lookup needs.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,20 @@
 
 ## The Problem
 
-Lesson 1 sent the user's question straight to the retriever. But users don't write search queries. They write:
+A customer asks for a replacement in their own words. Try using their whole message as a search query.
 
 > "hey so my kettle smashed when it fell off the counter, will you replace it for free?"
 
-The handbook says: "The warranty does not cover damage from dropping the appliance." The two texts share one useful word.
+The handbook describes the same event as “The warranty does not cover damage from dropping the appliance.” Translating the customer's wording into policy terms can bring the two passages closer.
 
-Some questions can't be answered with one search at all. Take "Who stands in for the payments escalation contact?" It needs two facts:
+Now try “Who stands in for the payments escalation contact?” Rewording it helps only so far. You need two facts.
 
 1. Who the escalation contact is. That is Dana Okafor, in the on-call doc.
 2. Who Dana's deputy is. That is Luis Ferreira, in the teams doc.
 
-The second search needs a name that only the first search can provide.
+Once the first search gives you a person's name, you can search for that person's deputy.
 
-Better embeddings (Phase 4 · Lesson 4) and hybrid search (Lesson 3) help with the first problem. Nothing at the retrieval layer solves the second. You need a step *before* retrieval where a model rewrites, expands or plans the searches.
+Better embeddings (Phase 4 · Lesson 4) or hybrid search (Lesson 3) can help with a mismatch in vocabulary. For the deputy question, put a step between the two searches so the second query can use the first answer.
 
 ## The Concept
 
@@ -42,16 +42,16 @@ Better embeddings (Phase 4 · Lesson 4) and hybrid search (Lesson 3) help with t
 | **HyDE** | A hypothetical answer passage | Search with the passage, not the question | Answers that look unlike questions (Gao et al., 2022) |
 | **Decompose** | A list of steps, later ones with an `{answer}` slot | One search per step, in order | Multi-hop questions |
 
-Every one of them costs at least one extra model call before retrieval. That is latency the user waits for.
+With a model writing the transformations, even the one-query rewrite adds a model call. Count both that time and any extra searches when you compare the strategies.
 
 ### HyDE, the counter-intuitive one
 
-A question and its answer are often far apart in embedding space:
+Look at the words in the question and the words in a passage that could answer it.
 
 - Question: "how long does the fast option take?"
 - Answer: "Express delivery takes 1 business day"
 
-A made-up answer ("Express delivery takes one business day and costs extra") sits close to the real one, even if its details are wrong. So you search with the guess, then answer from what you actually retrieved. Never answer from the guess.
+HyDE generates a possible passage, such as “Express delivery takes one business day and costs extra”, and searches with that text. The guess may contain an invented charge. Only the retrieved source can support a claim about the actual price.
 
 ### Decomposition is sequential
 
@@ -60,7 +60,7 @@ A made-up answer ("Express delivery takes one business day and costs extra") sit
 | 1 | Who is the escalation contact for the payments team? | "The escalation contact for the payments team is Dana Okafor." | Dana Okafor |
 | 2 | Who is the deputy of **{answer}**? → of Dana Okafor | "...the deputy of Dana Okafor is Luis Ferreira." | Luis Ferreira |
 
-Step 2 can't be written until step 1 is answered. This is the simplest form of the "retrieve, read, decide what to retrieve next" loop. Lesson 6 turns that loop into an agent.
+Write a template for step 2 in advance, leaving a slot for the name. Fill it only after reading the first result. Lesson 6 gives an agent the same ability to choose its next search from what it just learned.
 
 ## Build It
 
@@ -84,7 +84,7 @@ decomposing: Who stands in for the payments escalation contact?
     answer so far: Luis Ferreira
 ```
 
-"found" means the sentence that answers the question was in the top 2. Retrieval is Lesson 1's hashed embedder over sentence chunks (Lesson 2).
+The `found` result checks whether one of the first two retrieved sentences contains the expected answer. The search uses Lesson 1's hashed embedder on sentence chunks from Lesson 2.
 
 **Read this before you trust the table.** Offline, each strategy's model output is a hand-written stand-in in `STAND_INS`. For each question there is one plausible rewrite, one set of variants, one hypothetical answer and one decomposition. They let you see the mechanics deterministically. They are not recorded model outputs, and different wording would move individual cells. With `--live`, a real model writes them.
 
@@ -107,7 +107,7 @@ Swapping one for the other is the only difference between the two modes.
 
 ### Step 2: `rewrite()`, `multi_query()`, `hyde()`
 
-Each is about three lines.
+Follow the text each function sends to search. The difference is what the model was asked to write.
 
 - `multi_query()` always includes the original question among its searches, then fuses with RRF and keeps the top 2.
 - `hyde()` embeds the hypothetical answer and nothing else.
@@ -119,7 +119,7 @@ It runs the steps in order. After each search:
 1. It takes the first person's name in the top chunk as that step's answer.
 2. It substitutes that name for `{answer}` in the next step.
 
-A real system asks the model to answer each step from its chunks (Exercise 3). The name regex keeps the offline run deterministic.
+The offline run extracts a name with a regular expression so you'll get the same follow-up query each time. Exercise 3 asks a model to read each step's chunks and extract the answer.
 
 ### Step 4: With a real model
 

@@ -1,6 +1,6 @@
 # Token Budgets & Cost Math
 
-> Price is tokens times rate, latency is tokens divided by speed, and agents multiply both by the number of steps. Do the arithmetic before you pick a model, not after the bill.
+> Estimate the cost and response time of a whole agent run from its token counts, prices and measured speeds.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,9 @@
 
 ## The Problem
 
-"This model costs $3 per million tokens" sounds cheap. Then an agent does eight steps. Each step re-sends a 3,000-token system prompt and tool list, plus a growing history. A "cheap" run now costs thirteen cents. Run it a thousand times a day and it's $4,000 a month.
+Suppose an agent takes eight steps to finish one request. Each step sends a 3,000-token system prompt and tool list again, along with everything the agent has learned so far. A price per million tokens tells you very little until you count all eight inputs and outputs. With the example rates below, roughly thirteen cents a run adds up to about $4,000 a month at a thousand runs a day.
 
-Time works the same way. A local model that "does 20 tokens per second" sounds fast. But a 3,000-token prompt can take 13 seconds to read before the first output token appears.
-
-Phase 3 · Lesson 11 enforced budgets inside a running agent. This lesson does the planning arithmetic that comes first:
-
-- What will it cost?
-- How long will it take?
-- Which knobs move those numbers?
+Now consider the person waiting. A model may write 20 tokens a second and still take about 13 seconds to read a 3,000-token prompt before the answer starts. We'll estimate both costs here. Phase 3 · Lesson 11 uses budgets to enforce limits while the agent runs.
 
 ## The Concept
 
@@ -48,7 +42,7 @@ Step *n* re-sends everything from steps 1 to *n − 1*. Say the history grows by
 N × fixed + k × N²/2
 ```
 
-The square is the important part. Doubling the steps roughly triples or quadruples the cost.
+The fixed prompt contributes once per step. The growing history contributes once for every later step that reads it. When the history term dominates, doubling the step count can bring the input cost close to four times its original value.
 
 **Prefix caching** fits agents unusually well. Every step's prompt starts with the entire previous step's prompt. If the provider caches that prefix, only the new tokens are billed at the full rate.
 
@@ -64,7 +58,7 @@ The square is the important part. Doubling the steps roughly triples or quadrupl
 latency ≈ overhead + input / prefill_speed + output / decode_speed
 ```
 
-Decode is slower per token, but the input is usually much bigger. So prefill often wins.
+Compare seconds on both sides. A short reply can spend most of its time in prefill because the model has thousands of input tokens to process before it can write that reply.
 
 ## Build It
 
@@ -97,7 +91,7 @@ What the numbers show:
 
 ### Step 1: `Price.cost`
 
-It prices fresh input, cached input and output, each at its own rate. If a model has no cached rate, cached tokens are billed as normal input.
+Start with the input count and separate out any tokens billed at a cached rate. Multiply each input group and the output count by their own prices. If no cache price is configured, `Price.cost` charges the regular input rate for both groups.
 
 ### Step 2: `run_tokens` and `run_cost`
 
@@ -144,7 +138,7 @@ One more thing we found while measuring: **changing `num_ctx` reloads the model.
 
 ### Step 4: `max_tokens_for`
 
-This inverts the latency model. Take the time left after overhead and prefill, then multiply by the decode speed. Use it to set `max_tokens` from a user-facing deadline. It also tells you when the deadline can't be met at all.
+Work backwards from the deadline. Subtract the estimated overhead and the time to read the input. Multiply the remaining seconds by the decode speed to get an output-token budget. If reading the prompt already uses up the deadline, shortening the answer won't help.
 
 ### Run the tests
 
@@ -174,7 +168,7 @@ There are seven tests:
 
 Caching rules differ between providers: minimum prefix lengths, how long a cache entry lives, and what invalidates it. Changing tool definitions often does.
 
-So keep the stable parts (system prompt, tools) at the start of the prompt, and never edit them mid-run.
+Put stable instructions and tool definitions first when possible. If a tool definition must change mid-run, account for the resulting cache miss.
 
 ## Ship It
 

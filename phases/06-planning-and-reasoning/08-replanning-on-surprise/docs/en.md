@@ -1,6 +1,6 @@
 # Replanning on Surprise
 
-> A plan is a bet on what the world looks like. When a step's result says the bet was wrong, update what you believe and plan again from where you are, not from where you started.
+> When a release step fails, use what the tool tells you to plan the remaining work from the release's current state.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-Lesson 2's release plan was correct for the world the planner imagined. The real world differed in three ways:
+Your plan passed the checks from Lesson 2. By the time it runs, a token may have expired or a teammate may have bumped the version. Compare the plan's assumptions with these observations.
 
 | Surprise | What the plan assumed | What happened |
 |----------|-----------------------|---------------|
@@ -24,9 +24,9 @@ Lesson 2's release plan was correct for the world the planner imagined. The real
 | **Expired** | The registry token is valid | `publish` needs a fresh token |
 | **Drift** | The version needs bumping | Someone already bumped it to 1.5.0 |
 
-Plan-and-execute without replanning stops at the first one.
+An executor that only follows its original list will stop at the first unexpected result.
 
-The naive fix is "if something fails, plan again". It can be worse. If the new plan starts from the same assumptions, it repeats the same steps and hits the same failures. Some steps are not safe to repeat. Bumping the version twice would ship 1.6.0 and skip a release number.
+Starting the whole plan again loses useful information. The tests might already have passed, or version 1.5.0 might already exist. Repeating a successful bump could skip a release number and produce 1.6.0.
 
 ## The Concept
 
@@ -38,7 +38,7 @@ The naive fix is "if something fails, plan again". It can be worse. If the new p
 | Starts as | Assumptions (`token_valid`) | Whatever is true |
 | Updated by | Observations | Actions |
 
-The planner only ever sees the belief. Every surprise is a gap between the two. The only way to close the gap is to learn from observations.
+The planner chooses steps from its current **belief**, the facts it thinks hold. A tool response is evidence about the actual world. Use it to update the belief before asking for another plan.
 
 ### Turning observations into facts
 
@@ -48,7 +48,7 @@ The planner only ever sees the belief. Every surprise is a gap between the two. 
 | `error: publish needs ['token_valid']` | remove `token_valid` |
 | `error: version is already 1.5.0` | add `version_bumped` |
 
-This works because tools return specific errors (Phase 2 · Lesson 5). "Error: failed" teaches the planner nothing.
+An error naming the missing `token_valid` fact tells the agent which assumption to remove. A generic “failed” gives it little to update. This builds on the tool errors from Phase 2 · Lesson 5.
 
 ### Three responses
 
@@ -58,12 +58,12 @@ This works because tools return specific errors (Phase 2 · Lesson 5). "Error: f
 | **Restart** | Plan again from the original belief | Repeats finished steps and the same mistake |
 | **Replan** | Update the belief, plan the rest from the current state | Needs good observations; costs a planner call per surprise |
 
-Before replanning, decide what kind of failure you have:
+Decide whether repeating the same operation could reasonably succeed before spending another planner call.
 
 - **Transient** (a timeout, a flaky test): retry once, as in Phase 3 · Lesson 6.
 - **Lasting** (expired credentials, a changed world): replan.
 
-Retrying a lasting failure wastes steps. Replanning a transient one wastes a model call.
+An expired credential needs a state change. A single test timeout may clear on retry. Record which case you saw and keep both retries and replans bounded.
 
 ## Build It
 
@@ -95,7 +95,7 @@ replan, all three surprises:
   released version 1.5.0
 ```
 
-Offline, the planner is `forward_planner()`. It is a simple forward search that produces a correct plan *for whatever belief it is given*. So the comparison is about the strategies, not the planner's skill. "recov." counts recoveries: retries and replans.
+The offline `forward_planner()` searches forward using the facts you give it. All three recovery policies use it, so differences reflect how they update those facts. The “recov.” column counts retries and replans.
 
 What the table shows:
 
@@ -124,7 +124,7 @@ It has three rules:
 2. "needs [...]" removes those facts.
 3. "already" adds `version_bumped`.
 
-It is small and specific to these tools' error messages. If your tools' errors say which fact is wrong, this function stays small.
+Keep the mapping close to the tool's documented error format. A specific “already bumped” response lets you add the completed fact without repeating the bump.
 
 ### Step 3: `run()`
 

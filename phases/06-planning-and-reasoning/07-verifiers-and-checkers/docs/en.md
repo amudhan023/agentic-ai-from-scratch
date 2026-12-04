@@ -1,6 +1,6 @@
 # Verifiers and Checkers
 
-> Sampling more answers helps only if you can tell the good ones apart. An exact checker turns N tries into almost-certain success; majority vote can get worse with every sample if the model's favourite mistake is its most common answer.
+> A calendar checker can reject a popular but impossible meeting time and accept either of two valid alternatives.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-Take this request: "Find a one-hour slot that fits Ana, Ben and Ravi."
+Ana, Ben and Ravi need an hour when all three are free and working. What would convince you that a proposed slot actually fits?
 
-Ravi works from India. His 09:30–17:30 is about 04:00–12:00 UTC. A model that reads the calendars and forgets the time zone proposes 16:00 UTC. It is free for everyone on paper, and Ravi is asleep.
+Ravi's working day in India, 09:30–17:30, corresponds to 04:00–12:00 UTC. A 16:00 UTC slot can look free on a calendar and still fall outside those hours.
 
-Proposing a slot is where models slip. *Checking* a slot is a loop over three calendars.
+Once you have a proposed start time, you can check the whole hour against each person's availability and working hours.
 
 Many agent tasks have this shape:
 
@@ -29,7 +29,7 @@ Many agent tasks have this shape:
 - a plan that satisfies preconditions (Lesson 2)
 - an answer whose numbers match its source (Phase 5 · Lesson 7)
 
-When checking is cheaper and more reliable than generating, the winning move is simple. Generate several candidates and let the checker choose.
+If you can check an answer reliably, let the model suggest several candidates and let the checker select one that satisfies the rules.
 
 ## The Concept
 
@@ -44,13 +44,13 @@ When checking is cheaper and more reliable than generating, the winning move is 
 
 ### Why majority vote can fail
 
-Majority vote assumes the right answer is the most common one. That is true when errors are scattered. It is false when the model has a *systematic* error: one wrong answer it gives over and over.
+Majority vote counts identical answers. It helps when the right answer gets more votes than any single wrong answer. A recurring time-zone mistake can collect many votes in its own right.
 
-Here the time-zone mistake (one slot, 40%) outnumbers the correct answers (35%, split across two valid slots). More samples just make the mistake's majority more certain.
+Here one wrong slot appears 40% of the time. Two different valid slots together get only 35%. Increasing the sample size makes that wrong plurality more predictable.
 
 ### The verified curve
 
-Say each sample is valid with probability p, and the checker is exact. Then the chance that at least one of N samples is valid is **1 − (1 − p)^N**.
+Suppose samples are independent, each has probability p of being valid, and the checker is exact. All N samples fail with probability (1 − p)^N. Subtract that from one to get the probability of at least one valid slot: **1 − (1 − p)^N**.
 
 With p = 0.35:
 
@@ -61,11 +61,11 @@ With p = 0.35:
 | 5 | 88.4% |
 | 10 | 98.7% |
 
-Cost grows linearly in N. Failure shrinks exponentially.
+Generating all N candidates costs proportionally more as you increase N. Under the independence assumption, the chance that every candidate fails shrinks exponentially.
 
 ### The judge's ceiling
 
-Say a judge wrongly accepts invalid answers 30% of the time. Then it accepts the first invalid sample it sees 30% of the time. More samples don't fix that. The accuracy flattens out well below the exact checker's.
+An imperfect judge can accept a bad slot and stop looking. Even with more samples waiting, a 30% false-accept rate on invalid candidates gives the judge opportunities to end the run early with a mistake.
 
 So:
 
@@ -105,7 +105,7 @@ What the table shows:
 
 It returns every reason a slot fails: outside someone's working hours, or during a busy hour.
 
-It returns reasons, not a boolean. That way the same checker can give feedback to a reviser (Lesson 5) or a planner (Lesson 2).
+A reason can guide a repair. For example, a planner receiving an “outside working hours” result can choose a different start time (Lessons 2 and 5).
 
 ### Step 2: The simulation
 

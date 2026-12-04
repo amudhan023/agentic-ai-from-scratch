@@ -1,6 +1,6 @@
 # Tool Schemas from First Principles
 
-> The model never sees your function. It sees a name, a sentence, and a JSON Schema. Write those three well and most tool-calling bugs never happen.
+> A tool schema tells the model when to call a function and gives your code a way to check its arguments.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,7 +16,7 @@
 
 ## The Problem
 
-You ship an LLM app and add a `search_flights` tool. Within a day, the logs show calls like this:
+Suppose your flight search expects airport codes, a destination, a date and an allowed cabin class. A traveler can ask naturally for a flight, but the booking service needs a precise request. Look at the arguments in this example.
 
 ```json
 {"origin": "Bangalore", "date": "next friday", "cabin": "first", "seat": "aisle"}
@@ -30,12 +30,9 @@ Count the problems:
 - a cabin class you don't sell
 - an argument that doesn't exist
 
-None of this means the model is dumb. It filled in the schema you gave it as well as it could. If the schema is vague, the calls are vague. And if you never check the calls, your backend ends up doing the validation and returns an opaque 500.
+Some problems can be caught from the structure of the call. A missing destination is one. Other problems need a format check or a lookup. A string field alone won't tell you whether an airport code exists.
 
-The fix has two halves:
-
-1. Write the schema so the model can't easily get it wrong.
-2. Validate every call, so that when it does get it wrong, it learns why.
+Start with the information the model can see before it calls the tool. Then check the actual arguments locally and return the problems together. That gives the next turn a chance to correct them before a request reaches the backend.
 
 ## The Concept
 
@@ -49,7 +46,7 @@ Every provider sends some version of this:
 | `description` | "Search one-way flights between two airports." | *When* the model decides to call it |
 | `parameters` | JSON Schema object | *How* the model fills the call |
 
-The function body is invisible. A tool with a perfect implementation and a one-word description gets called at the wrong times, with the wrong arguments.
+The model has no function body to inspect. Put the purpose in the description, use the schema for the shape, and include examples for fields people may write in several ways.
 
 ### Python types → JSON Schema
 
@@ -58,7 +55,7 @@ The function body is invisible. A tool with a perfect implementation and a one-w
 | `str`, `int`, `float`, `bool` | `string`, `integer`, `number`, `boolean` | |
 | `Literal["economy", "business"]` | `{"type": "string", "enum": [...]}` | Enums are the strongest guardrail you have |
 | `list[str]` | `{"type": "array", "items": {"type": "string"}}` | |
-| `Optional[int] = None` | `{"type": "integer", "default": null}` | Optional because it has a default, not because of `None` |
+| `Optional[int] = None` | `{"type": "integer", "default": null}` | The caller can omit it. This converter rejects an explicit JSON `null` |
 | no default | listed in `required` | |
 | `int \| str` | `{"anyOf": [...]}` | Use sparingly; models handle unions poorly |
 
@@ -66,7 +63,7 @@ Add `"additionalProperties": false`. Then an invented argument like `"seat"` is 
 
 ### Descriptions are prompts
 
-The docstring summary becomes the tool's `description`. Each `Args:` line becomes a parameter description. Put the format in the description (`"IATA code, e.g. BLR"`, `"YYYY-MM-DD"`). This is the cheapest accuracy win in tool calling.
+Write the docstring as if the reader could see only its first sentence and the `Args:` lines. The first becomes the tool description. Each argument's line can give a concrete format, such as `YYYY-MM-DD` for the date or an IATA code such as `BLR` for the airport.
 
 ### Validate, then execute
 
@@ -87,7 +84,7 @@ python3 main.py
 
 ### Step 1: Map one type hint
 
-`type_to_schema` handles primitives, `Literal`, `list`, `dict` and unions, using `typing.get_origin` and `typing.get_args`. Anything else raises `TypeError` at definition time. It is far better to fail when you register the tool than when the model calls it.
+`type_to_schema` handles primitives, `Literal`, `list`, `dict` and unions, using `typing.get_origin` and `typing.get_args`. An unsupported type raises `TypeError` while you build the definition. You can fix the signature before any calls arrive.
 
 ### Step 2: Read the docstring
 
@@ -129,7 +126,7 @@ python3 -m unittest -v test_main
 
 ## Use It
 
-You rarely hand-write this in production. But every library does exactly this:
+When using an SDK, inspect the schema it actually sends. These libraries expose different pieces of the same job.
 
 - **Pydantic** has `Model.model_json_schema()`, which most SDKs use under the hood.
 - **OpenAI Agents SDK** has `@function_tool`, which reads type hints and docstrings just like `function_to_tool`.
