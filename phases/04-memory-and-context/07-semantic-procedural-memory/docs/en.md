@@ -1,6 +1,6 @@
 # Semantic & Procedural Memory
 
-> Facts need a key, a source and a rule for change. Procedures need a one-line description that is always visible, and a body that loads only when it is needed.
+> Keep one current value and its source for each fact, and load the steps of a procedure only when the task needs them.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,15 @@
 
 ## The Problem
 
-Lesson 6 stored episodes and searched them by similarity. That works for "has something like this happened before?". It works badly for two other kinds of memory every agent needs.
+Priya said she was vegetarian in January. In March she says she is now vegan. If you search her old conversations for “diet,” both messages might score well. That's helpful if you're asking what changed. For tonight's recipe you need the current answer.
 
-**Facts.** "What is Priya's diet?" has one current answer. Say you store "Priya is vegetarian" in January and "Priya is now vegan" in March as two memories in a vector store. A search for "Priya diet" returns both, with almost the same score. Which one does the model believe?
+The source matters too. Priya told you she lives in Mumbai. A background job infers Pune from a delivery address. Making whichever message arrived last the new fact would discard the stronger evidence.
 
-And suppose a background job *guesses* her city from a delivery address. Should that guess overwrite what she told you herself?
-
-**Procedures.** Your agent knows how to export reports, refund orders, rotate passwords, triage incidents and twenty other things. You have two bad options:
-
-- Put every procedure in every prompt. You pay for all of them on every call, and the model has to find the right one among the rest (Lesson 1).
-- Leave them out. The model improvises.
+A recipe also needs instructions. The agent might know how to export a report, refund an order or triage an incident, but including all those steps in a dinner request makes the right procedure harder to find. We'll hand it the relevant facts and a short index of procedures, then load the recipe instructions.
 
 ## The Concept
 
-### Semantic memory: a table, not a pile
+### Look up a fact by subject and attribute
 
 | Field | Example | Why |
 |-------|---------|-----|
@@ -40,7 +35,7 @@ And suppose a background job *guesses* her city from a delivery address. Should 
 | `at` | t=5 | When we learned it |
 | `history` | vegetarian (t=1) | Previous values, kept for audit and "you used to..." |
 
-The key makes updates possible. A new value for (priya, diet) **replaces** the old one instead of sitting next to it. It is the structured summary from Lesson 3, made permanent.
+Use the pair `(priya, diet)` to find the record whenever the diet changes. You can read its current value for the recipe and inspect its history to see which earlier value it replaced. This gives the structured summary from Lesson 3 a life beyond one session.
 
 ### Rules for change
 
@@ -53,7 +48,7 @@ Every write returns one of four results, and the rules are explicit:
 | `rejected` | The new source is weaker than the stored one (an inference cannot overwrite what the user said) |
 | `superseded` | Otherwise: the new value wins, and the old one moves to history |
 
-Source strength here is `user_stated > tool_verified > inferred`. Your domain may need a different order. What matters is that there is one, written down and tested.
+For these personal preferences the example ranks `user_stated > tool_verified > inferred`. That explains why a guess about a delivery address cannot change Priya’s city. Pick the source order for the kind of fact you store and test what happens when sources disagree.
 
 ### Procedural memory: progressive disclosure
 
@@ -64,11 +59,11 @@ Source strength here is `user_stated > tool_verified > inferred`. Your domain ma
 
 This is how Claude's Agent Skills work. The model always sees each skill's name and description, and reads the full `SKILL.md` only when a task needs it. The `outputs/` artifact of every lesson in this course is a skill built this way.
 
-Here, selection is by trigger words. It could equally be an embedding search (Lesson 5), or a tool the model calls to load a procedure by name.
+In this example a word in the request selects a procedure. Other options include comparing the request with embeddings of procedure descriptions (Lesson 5) or letting the model request a named procedure from a tool.
 
 ### Where procedures come from
 
-Procedures are often distilled from episodes. When the same lesson ("use v2, v1 returns 410") shows up in several episodes, it stops being "something that happened" and becomes "how we do this". Lesson 6's lesson is now step 1 of `export_report`.
+A procedure can start as an observation in an episode. In Lesson 6 one export succeeded after the agent switched to v2. When repeated runs confirm that behavior, write the version choice into `export_report` so future callers don't have to rediscover it.
 
 ## Build It
 
@@ -107,21 +102,25 @@ Read the write log line by line:
 - Her diet was **superseded** when she said "vegan", and the old value went to history.
 - A later inference that she is vegan was **same**. It agrees, so it only refreshes the time.
 
-With six procedures, disclosure halves the procedure tokens. With sixty, the index grows by one line per procedure, but the body cost stays the same. Loading every body would grow tenfold.
+In this example the six full procedures take about 267 tokens. The six-line index plus the selected recipe steps take about 131. Adding another procedure costs one index line on unrelated tasks. Its full text costs tokens only when that procedure is selected.
 
 ### Step 1: `FactStore.write()`
 
-It lowercases the key, then applies the four rules in order. It logs every write with its result. That log is your audit trail when someone asks "why does the agent think I live in Mumbai?"
+Normalize the subject and attribute to lowercase so two spellings of the same key reach the same record. Compare its current value and source with the incoming pair. An agreeing update can refresh the timestamp and strengthen the source. A different value from a strong enough source moves the previous value to history.
+
+Every outcome goes in the write log, including a rejected guess. If someone asks why the city still says Mumbai, you can point to the original source and what happened to the proposed change.
 
 ### Step 2: `FactStore.render()`
 
-It renders facts about the subjects in this conversation, with their source, under "Known facts". It takes subjects, not a query, because facts are looked up by key.
+To build the prompt, supply the subjects involved in this conversation. The store looks up their current facts and lists each value and source under “Known facts.” No similarity ranking is needed.
 
-Notice that it also renders the phone number for a recipe question. The task did not need it, and personal data the task doesn't need should not be in the prompt. Exercise 1 fixes that.
+Scan those lines as if you were about to send the recipe request. Priya’s diet and allergy affect the suggestion. Her phone number doesn't. Exercise 1 narrows the render step so it can select attributes as well as subjects.
 
 ### Step 3: `ProcedureStore`
 
-`select()` matches the task's words against each procedure's triggers. `render(task)` returns the index plus the selected bodies. `render(task, disclose=False)` returns every body, for comparison. The token counts in the output come from these two calls.
+First read the index the model will see, with one description per procedure. Then follow `select()`: it splits the request into lowercase words and selects each procedure whose triggers overlap those words. More than one body can match.
+
+Compare `render(task)` with `render(task, disclose=False)`. The first prints the index followed by the selected bodies. The second prints all bodies. The token estimates in the demo measure those exact strings.
 
 ### Step 4: Ask a real model
 
@@ -159,6 +158,8 @@ There are ten tests:
 - the full prompt
 
 ## Use It
+
+When comparing a memory system with this demo, check where current facts live and how the agent discovers procedures it can load.
 
 | System | Semantic memory | Procedural memory |
 |--------|-----------------|-------------------|

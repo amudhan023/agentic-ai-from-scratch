@@ -1,6 +1,6 @@
 # Context is the Program
 
-> The model only knows what is in the window right now. Choosing what goes in, in what order, and what gets dropped is the real program you are writing.
+> A saved fact helps on the next turn only if the request includes both the fact and the information needed to use it.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -9,20 +9,20 @@
 
 ## Learning Objectives
 
-- Explain why a model's answer is a function of its context window, and why "memory" always means "something put back into that window".
-- Implement a context builder that assembles named sections with a priority and a position, and fits them into a token budget.
-- Predict which section a budget will drop, and what the answer loses when it goes.
-- Design an experiment that measures how a real model's answer changes with the context.
+- Trace how a fact travels from an earlier conversation into the model's next request.
+- Build a prompt from named sections, each with its own priority and position.
+- Predict what a tighter token budget will remove and how that changes the evidence available.
+- Compare the same question across several prompt layouts with a live model.
 
 ## The Problem
 
-A customer told your support agent last week that she is allergic to nickel. Today she asks which kettle to buy. The agent recommends the stainless-steel one.
+Priya asks a shop assistant to choose between the Nordic and Copper kettles. Last week she told it about her nickel allergy. The shop also has a product sheet listing what each kettle is made of. Which pieces of information does the assistant need today?
 
-Nothing is wrong with the model. The allergy was in last week's conversation, and last week's conversation is not in today's request. A model has no memory between calls. Each call sees one window of tokens and nothing else: no database, no "previous session", no user profile, unless your code put it there.
+The model answering this request has no direct access to last week's chat or the shop's database. Your application has to supply the allergy and the materials. Either fact alone leaves a gap in the recommendation.
 
-The same failure happens inside one session. Phase 3 · Lesson 11 trimmed old tool output to save tokens. If the fact you needed was in the part you trimmed, the agent has forgotten it.
+The same thing happens within a single run. In Phase 3 · Lesson 11, shortening a long tool response saved input tokens. If the cut removes the one line about the kettle lining, the model can no longer check that detail.
 
-Every memory technique in this phase answers one question: **what goes into the window for this call?**
+Think about memory a request at a time. What should the application put in front of the model *this time*?
 
 ## The Concept
 
@@ -36,11 +36,11 @@ Every memory technique in this phase answers one question: **what goes into the 
 | **Fit** | Before a call: make everything fit the budget | Lessons 1, 2, 3, 9 |
 | **Protect** | Everywhere: keep wrong or hostile content out | Lesson 11 |
 
-The model never touches the store. Your code reads from it and writes text into the prompt. That is why this phase is called *context engineering*.
+This is **context engineering**. Your application chooses what to store after an interaction, what to retrieve for a particular question, and how to fit it into the model's input.
 
 ### Sections, priorities, positions
 
-A prompt is not one string. It is a stack of sections with different jobs:
+Give each part of the request a name. If a tight budget removes a section, you'll know whether you lost a customer constraint, a product fact, or just a page of catalogue descriptions.
 
 | Section | Job | If dropped |
 |---------|-----|-----------|
@@ -51,16 +51,16 @@ A prompt is not one string. It is a stack of sections with different jobs:
 | Filler | Everything that "might be useful" | Usually nothing |
 | Task | The current request | There is no request |
 
-Each section has two numbers:
+A section has two independent settings.
 
 - **Priority** decides what survives when the budget is tight.
 - **Order** decides where the section sits in the prompt.
 
-They are separate on purpose. The most important section is not always the one that should come first.
+For example, a user question can have top priority and still appear last. You need to keep it even when the budget shrinks, and you want the supporting information in place before the question.
 
 ### Position matters too
 
-Models do not read a long context evenly. Liu et al. found that facts in the middle of a long context are used less reliably than facts near the start or the end ("lost in the middle"). That is why the builder lets you *move* a section, not just keep or drop it.
+Position can affect whether a model uses a fact that *is* present. In long-context retrieval experiments, Liu et al. found that models often used information at either end more reliably than information in the middle. Moving a section lets you test that effect without changing its contents.
 
 ## Build It
 
@@ -77,33 +77,33 @@ tight budget (catalogue dropped)   ~ 122 tokens  dropped=['Catalogue']  answers=
 very tight budget                  ~  72 tokens  dropped=['Catalogue', 'Product facts']  answers=['nordic']
 ```
 
-The offline answers come from `scripted()`, a stand-in model that can only use what is in its window. It is deterministic, so the tests can rely on it. Two rows matter most:
+`scripted()` makes the offline comparison repeatable. It recommends based on particular phrases in the messages. Compare these two rows to separate missing information from a failure to use information.
 
 - **No memory.** The allergy is not in the window, so the "model" recommends the best seller.
 - **Very tight budget.** The memory survives (priority 90), but the product facts (priority 80) are dropped. The model knows she is allergic to nickel, but not which kettle contains nickel. Keeping the memory was not enough. It needed the fact that makes the memory useful.
 
 ### Step 1: `Section` and `ContextBuilder`
 
-`add(name, text, priority, order, role)` records a section. It skips empty ones, so optional sections (no memory for a new user) cost nothing.
+`add(name, text, priority, order, role)` records a section only when it contains text. A customer with no saved profile doesn't get an empty memory heading.
 
-`build()` does four things:
+Follow a section through `build()` in the order the code handles it.
 
 1. Sort the sections by priority.
 2. Pop the lowest until the total fits the budget.
 3. Re-sort the survivors by order.
 4. Make the messages: system sections become one system message with `## Name` headers, and user sections become the user message.
 
-It also returns a report of what was kept and dropped. Log that report. When an agent misbehaves, the first question is "what did it actually see?"
+The report records the section names that survived, the ones removed, and their estimated size. That estimate uses the section text. It doesn't count generated headings, message formatting, or the model's actual tokenization.
 
 ### Step 2: One request, five contexts
 
-`assemble()` builds the same request five ways: with and without memory, with the memory early or last, and at three budgets. Print the budget-200 prompt at the end of the output and read it as the model would. The 60-line catalogue is gone, and nothing of value went with it.
+`assemble()` keeps Priya's question fixed across five variants. At budget 200, look at the final prompt. The builder removes 60 lines of catalogue descriptions but keeps the product materials and the customer profile together.
 
 ### Step 3: Whole-section dropping is crude
 
-The builder drops a section entirely or keeps it entirely. That is the simplest policy that works, and it makes priorities easy to reason about.
+Because a section is the unit of selection, you can predict what goes by comparing priorities. You can't keep one material detail from a section the builder has already removed.
 
-Its weakness shows in the last row: two related sections with different priorities get separated. Lessons 2, 3 and 9 add finer tools: truncating inside a section, summarising it, compacting it.
+At budget 90 the customer profile survives while the product sheet doesn't. The answer now depends on knowledge the prompt no longer supplies. Lessons 2, 3, and 9 explore smaller cuts, summaries, and compaction.
 
 ### Step 4: Measure with a real model
 
@@ -113,13 +113,13 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live 3
 ```
 
-This sends each of the five contexts three times at temperature 0.7 and classifies each answer with `judge()`. Before you run it, write down your predictions:
+The live comparison sends each layout three times at temperature 0.7. `judge()` uses kettle names and the word “nickel” as a rough score, so read the answers as well. Before running it, make a prediction for each change.
 
 1. How often does "no memory" pick the Copper kettle anyway?
 2. Does "memory, last" beat "memory, early"? With about 1,100 tokens, "lost in the middle" may not show at all. Try a catalogue ten times longer.
 3. In "very tight budget", does the model guess that stainless steel contains nickel from its training, or does it need the product facts?
 
-Real models are not as tidy as `scripted()`. Record what actually happens, including the runs where the model ignores the memory. Those are the cases this phase is about.
+If two identical requests get different results, record both. If the model ignores a fact, check that the builder included it before changing where it sits.
 
 ### Run the tests
 
@@ -147,11 +147,11 @@ There are nine tests:
 | Claude Code | `CLAUDE.md` files and auto-compaction decide what each request contains |
 | Letta (MemGPT) | Explicit "core memory" blocks in the prompt, edited by the agent through tools |
 
-Every one of these is a context builder with opinions. So you can ask any of them the same question: show me the exact messages you sent.
+In a framework, start at the point where the outgoing messages are assembled. For the kettle question, inspect whether both the profile and the product materials made it through, then check their order.
 
 ## Ship It
 
-`outputs/skill-context-audit.md` is a skill that audits what an agent puts in its window. It lists every section with its size, priority and position. It checks that constraints and the facts they depend on survive tight budgets together. It adds a "what did the model see" log line.
+Use `outputs/skill-context-audit.md` to record the size, position, and priority of each section in an existing agent. Try a tighter budget and check whether related facts still reach the same request.
 
 ## Exercises
 

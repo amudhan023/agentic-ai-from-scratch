@@ -1,6 +1,6 @@
 # Summarization Memory
 
-> Don't drop old messages, fold them into a summary. Then test the summary, because summaries forget too, and they forget silently.
+> Fold older messages into a running summary, then test whether it remembers the latest version of each fact.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -9,20 +9,20 @@
 
 ## Learning Objectives
 
-- Implement a summary buffer that keeps recent messages verbatim and folds older ones into a running summary.
-- Explain the two ways a running summary fails: facts squeezed out by a size cap, and stale facts kept next to their updates.
-- Compare a free-text summary with a structured one (one current value per slot).
-- Measure fact recall with planted facts instead of trusting that a summary "looks right".
+- Build a buffer that combines recent messages with a summary of older turns.
+- Compare free-text notes with named fields that hold one current value each.
+- Detect a fact lost during compression and an outdated fact left alongside its replacement.
+- Test how well a live summarizer carries known facts through repeated updates.
 
 ## The Problem
 
-Lesson 2's token window keeps the newest messages and drops the rest. In a long conversation, everything the user said early on is then gone: name, budget, diet, the hotel you already booked together.
+Arjun sets a travel budget of 1,500 euros, chooses a hotel, and later raises the budget to 2,000 euros. After 40 turns, how should the assistant answer a question about the trip without resending the entire conversation?
 
-A pinned first message helps only if all the important facts were in it, and they rarely are. People mention their diet at turn 5 and change their budget at turn 20.
+Pinning Arjun's opening message remembers the original amount. It misses the later change, his dietary preference, and the hotel decision.
 
-The standard fix is to summarise instead of drop. When the buffer is full, the oldest messages are rewritten into a short summary that stays in the prompt. It works well enough that most chat products do something like it.
+Keep a short summary next to the recent messages. When the buffer grows too large, fold the older turns into that summary. The next call still has a record of decisions made outside the recent window.
 
-But a summary is written by a model, and it is rewritten every time the buffer fills. Each rewrite can drop a fact, or keep an old value next to the new one. Nobody notices, because the summary still reads well.
+Every fold rewrites the record. A fluent summary can quietly drop the hotel or list both budgets. To catch that, test it with a conversation whose answers you already know.
 
 ## The Concept
 
@@ -34,7 +34,7 @@ But a summary is written by a model, and it is rewritten every time the buffer f
 | Recent messages | The last few turns, verbatim | At least `keep_recent` messages |
 | Folded messages | Gone from the prompt; only the summary remembers them | 0 |
 
-When summary + recent goes over `max_tokens`, everything except the newest `keep_recent` messages goes to the summarizer, together with the previous summary. The result replaces the summary. Each fold is one extra model call.
+When the estimated size passes `max_tokens` and enough recent messages are available, the buffer sends the previous summary and older messages to the summarizer. It keeps the newest `keep_recent` messages verbatim. A model-backed summarizer costs one additional model call per fold.
 
 ### How running summaries fail
 
@@ -50,7 +50,7 @@ When summary + recent goes over `max_tokens`, everything except the newest `keep
 - A **free-text** summary is flexible and easy to start with.
 - A **structured** summary keeps named slots (name, budget, diet, decisions, things to avoid), each with one current value. A new value replaces the old one, so updates can't pile up, and a missing slot is visible. The cost: you must choose the slots in advance, and anything that fits no slot is lost.
 
-Many production systems use both: structured slots for the facts that matter, plus a short free-text note for the rest.
+Choose the representation to match the question you'll ask later. For a current budget, a field with one value makes updates straightforward. A note can hold a one-off detail that doesn't fit the schema.
 
 ## Build It
 
@@ -59,7 +59,7 @@ cd code
 python3 main.py
 ```
 
-The conversation has 40 turns. Five of them plant facts:
+Five of the 40 turns contain information the assistant should remember.
 
 | Turn | Fact |
 |------|------|
@@ -69,7 +69,7 @@ The conversation has 40 turns. Five of them plant facts:
 | 20 | budget changed to 2,000 |
 | 28 | afraid of heights |
 
-The rest is small talk. At the end, we check which planted facts are anywhere in the context the model would receive.
+The other turns add enough small talk to push those facts out of the recent window. The final check searches the actual context that the model would receive.
 
 ```text
 token window (no summary)   ~ 303 tokens  folds=0   kept=[]  lost=['name', 'budget', 'diet', 'hotel', 'avoid']  stale_budget=False
@@ -78,7 +78,7 @@ notes summary, 600 chars    ~ 219 tokens  folds=8   kept=['name', 'budget', 'die
 structured summary          ~ 260 tokens  folds=7   kept=['name', 'budget', 'diet', 'hotel', 'avoid']  lost=[]  stale_budget=False
 ```
 
-The two offline summarizers are deterministic stand-ins for a model, built to show the two failures clearly. Each row teaches one thing:
+Both offline summarizers follow deterministic rules. Compare which facts survive and whether the old 1,500-euro budget appears next to the new value.
 
 - **Token window:** every planted fact was more than 300 tokens ago. All gone.
 - **Notes, 200 chars:** the name was squeezed out by later notes. The stale budget was squeezed out too, which is luck, not design.
@@ -87,21 +87,21 @@ The two offline summarizers are deterministic stand-ins for a model, built to sh
 
 ### Step 1: `SummaryBuffer`
 
-`add()` appends a message. If the buffer is over `max_tokens`, it folds all but the newest `keep_recent` messages into the summary. `context()` puts the summary into the system prompt under a heading, then adds the recent messages.
+`add()` appends a message and checks the size. On a fold it replaces the older portion with the new summary. `context()` then places the summary under a heading in the system message, followed by the recent conversation.
 
-A fold always keeps whole recent messages. For histories with tool calls, fold whole units (Lesson 2).
+This example cuts between messages in a tool-free chat. For a tool-using agent, choose the fold boundary between complete request/result units as in Lesson 2. The budget triggers compression; a long summary or pinned tail can still exceed it.
 
 ### Step 2: The notes summarizer
 
-`notes_summarizer(max_chars)` keeps user sentences that look like facts (`I'm`, `my`, `budget`, `prefer`, `afraid` and similar). When over the cap, it drops the oldest notes. It never edits a note. That is exactly why the 600-char version keeps both budgets.
+`notes_summarizer(max_chars)` saves user sentences with hints such as “budget”, “prefer”, or “afraid”. Once the notes exceed the character limit, it drops the oldest. The 600-character version has room for both budget statements because appending the new sentence never changes the old one.
 
 ### Step 3: The structured summarizer
 
-`structured_summarizer()` extracts slots with regular expressions and overwrites old values. The regexes are a stand-in. A real system asks the model to return JSON for a fixed schema (Phase 1 · Lessons 6 and 7) and merges it the same way.
+`structured_summarizer()` extracts fields with regular expressions. The later budget replaces the earlier value in the same field. A model could extract JSON instead (Phase 1 · Lessons 6 and 7), while your application still owns the merge rule.
 
 ### Step 4: The LLM summarizer
 
-`llm_summarizer(llm)` has the same contract: `(previous summary, messages) -> new summary`. Its prompt asks for durable facts only, as short bullets, replacing any value that changed.
+`llm_summarizer(llm)` accepts the same two inputs as its offline counterparts. Its prompt asks for short bullets, durable facts, and a replacement whenever the user changes a value. That last instruction is something to test.
 
 ```bash
 export AGENT_BASE_URL=http://localhost:11434/v1
@@ -109,7 +109,7 @@ export AGENT_MODEL=llama3.2
 python3 main.py --live
 ```
 
-The script prints which planted facts survived and whether the stale budget is still there. Run it several times. Then read the final summary, not just the score. Look for:
+Run the script several times and inspect the final summary alongside the recall counts. A substring match can pass even if the surrounding sentence misrepresents what the user meant.
 
 - drift ("a hotel in the old town")
 - invention (facts that were never said)
@@ -142,11 +142,11 @@ There are eleven tests:
 | Letta (MemGPT) | Evicted messages are summarised recursively; facts go to editable memory blocks |
 | Claude Code | `/compact` and auto-compaction summarise the session (Lesson 9) |
 
-Whatever you use, plant facts and test recall, as `recall()` does here.
+When testing a framework's summary node, place a fact early, correct it later, and check both values after several folds. `recall()` demonstrates the two questions to ask. Did the new value survive? Did the old one disappear?
 
 ## Ship It
 
-`outputs/skill-summary-memory.md` is a skill that adds a summary buffer to an agent. It chooses between free-text and structured summaries, writes a summarizer prompt that replaces stale values, and adds a planted-fact recall test.
+Use `outputs/skill-summary-memory.md` to choose a summary format, define what an update replaces, and build a recall test from a conversation with known facts.
 
 ## Exercises
 

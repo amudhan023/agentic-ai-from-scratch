@@ -1,6 +1,6 @@
 # Episodic Memory
 
-> An agent without episodes makes the same mistake every morning. Store what happened and what you learned, then recall it by relevance first, and recency and importance second.
+> A short record of Monday’s failed export can tell Tuesday’s agent which API version to try first.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,17 +16,9 @@
 
 ## The Problem
 
-Your operations agent exports the sales report every day. The export API's `v1` was retired last month. Every morning the agent does the same thing:
+On Monday the operations agent tries to export the Q3 report. The export service returns `410 Gone` for `v1`, so the agent switches to `v2` and gets the file. On Tuesday it starts a new conversation and makes the same two calls. The first call costs a step, and an agent that gives up after the error may never finish the export.
 
-1. It calls `v1` and gets `410 Gone`.
-2. It reads the error.
-3. It calls `v2` and succeeds.
-
-Every run wastes a step. A slower or less careful model might give up instead.
-
-Within one run, the agent learned. Across runs, it learns nothing, because each run starts with an empty context (Lesson 1). The lesson "don't use v1" lived for a few seconds in one conversation and was thrown away.
-
-People remember experiences: "last time I tried that, it failed". Cognitive scientists call this **episodic memory**, as opposed to general facts (semantic) and skills (procedural). Agents need the same thing. Research systems from Generative Agents to Reflexion show how to build it.
+The fix was already there in Monday's tool results. What Tuesday needs is a way to find that experience before choosing a version. A record of a particular event, including when it happened and how it ended, is called *episodic memory*. Generative Agents and Reflexion both explore how past experiences can inform later decisions.
 
 ## The Concept
 
@@ -38,7 +30,7 @@ People remember experiences: "last time I tried that, it failed". Cognitive scie
 | **Semantic** | Facts, true regardless of when you learned them | "Priya is allergic to nickel" | 7 |
 | **Procedural** | How to do things | "To export a report, use the v2 API" | 7 |
 
-Episodes are the raw material. Over time, the useful ones get distilled into facts and procedures.
+Keep the distinction in mind when reading the export example. Monday’s failure belongs in an episode. If many runs confirm the same fix, you might put “use v2” in the export procedure. Lesson 7 builds the store for those reusable instructions.
 
 ### An episode
 
@@ -51,7 +43,7 @@ Episodes are the raw material. Over time, the useful ones get distilled into fac
 | `at` | hour 100 |
 | `importance` | 6 (wasted one step on an error) |
 
-The **lesson** is the most useful field. Writing it is called **reflection**: after a run, turn the raw log into an instruction for next time (Shinn et al., Reflexion). A raw log is long, and the model must work out what it means. A lesson is one line it can follow.
+The action log records what the agent tried. The lesson draws a conclusion from that log while the evidence is still available. Shinn et al. call this step *reflection* in Reflexion. Saving both lets a future run read a one-line suggestion and lets a reviewer check where it came from.
 
 ### Retrieval: three scores
 
@@ -63,7 +55,7 @@ Park et al. (Generative Agents) score each memory as a sum of three parts:
 | Recency | `decay ** hours since the episode` | Newer episodes; the world changes |
 | Importance | Assigned when the episode is stored (here 1–10, scaled to 0–1) | Failures and costly runs over routine successes |
 
-You tune the weights. But a plain weighted sum has a trap, and the demo shows it.
+Try ranking an old report export alongside a recent password rotation. A high recency or importance score could put the rotation first, even though it offers no help with the report. That's why this example also checks relevance on its own.
 
 ## Build It
 
@@ -92,23 +84,23 @@ run 2 (Tuesday, hour 124): candidates scored as relevance + recency + importance
      stored lesson (importance 3): The straightforward approach worked; no special handling needed.
 ```
 
-The model is `scripted()`. It defaults to `v1` (as a model trained on older examples might), reads errors, and follows a lesson in its system prompt. Three things to notice:
+Follow the two runs in order. The scripted model starts with `v1` unless it sees the lesson telling it to use `v2`.
 
-1. **Run 2 takes one step instead of two.** Monday's lesson was recalled and followed.
-2. **The highest total score is the wrong episode.** "Rotate the database password" is recent and important. It scores 2.01 on Monday, the highest of all, and has nothing to do with exporting reports. A plain top-k by total would put its lesson into the prompt. That is why `recall()` also requires `relevance >= 0.4`. Relevance is a **gate**. Recency and importance only **rank** what passes it.
-3. **Old memories can mislead.** On Monday, the only relevant episode is the Q2 export from hour 0, when `v1` still worked. Its lesson says "the straightforward approach worked". Old successes can be stale advice. Recency is how newer evidence wins.
+1. On Monday, “Rotate the database password” scores 2.01 overall. Its relevance is only 0.31, below the 0.4 cutoff, so it stays out of the prompt. A fresh, important event can be irrelevant to the task.
+2. The older Q2 export does qualify. Back then the straightforward approach worked. That lesson gives the model no reason to avoid `v1`, so it needs two calls. At the end of the run it stores the specific error and the version that succeeded.
+3. On Tuesday the Q3 episode is both relevant and recent. With Monday’s lesson in the prompt, the model takes one call. Compare the tool calls across the two runs to see exactly what recalling the episode changed.
 
 ### Step 1: `Episode` and `EpisodicMemory.add()`
 
-An episode is embedded from its task and lesson together. A query about the task finds it, and the lesson's words help too.
+Index the task text together with the lesson. A query can then match the original job or words from the fix. This offline example hashes words and pieces of words into a vector, so shared wording affects the score.
 
-The clock is a number passed in (`now`, in hours), not `time.time()`. That lets tests be exact about recency.
+Pass the current hour in as `now`. With a clock the test controls, the difference between Monday and Tuesday is always exactly 24 hours.
 
 ### Step 2: `scores()` and `recall()`
 
-`scores()` returns each episode with its three parts and the weighted total, so you can print and debug retrieval, as the demo does.
+Start with `scores()` when a surprising episode turns up. It returns the three component scores alongside the weighted total. For example, you can see whether age or importance pushed an otherwise weak match up the list.
 
-`recall()` drops episodes under the relevance floor, then keeps the top `k` by total.
+Read that ranked list in `recall()`. Skip every episode below `min_relevance` and keep up to `k` of those that remain. When nothing meets the cutoff, an empty list is a useful result.
 
 ### Step 3: The run loop
 
@@ -123,9 +115,9 @@ Every run both reads and writes memory.
 
 ### Step 4: `reflect()`
 
-Here, reflection is a rule over the action log. It names the first failing call and what worked, and sets a higher importance when there were errors. That keeps the demo deterministic.
+To keep the two runs reproducible, this version writes the lesson using a rule. It takes the first failing action, adds the first successful action if one exists and increases importance when the log contains errors. A run with no recorded errors gets the routine lesson and a score of 3.
 
-In production, you would ask a model to write the lesson from the log (Exercise 3). Then the lesson is only as good as that model's judgement. That is a reason to keep lessons short and to review what gets stored (Lessons 8 and 11).
+Exercise 3 tries a model-written lesson instead. Keep the evidence beside the suggestion: a writer can mistake a coincidence for the reason an action succeeded. Lessons 8 and 11 look at what deserves to stay in memory.
 
 ### Step 5: Try it live
 
@@ -163,6 +155,8 @@ There are ten tests:
 - rendering
 
 ## Use It
+
+Look for two decisions in these systems. Which past experiences get stored, and which of them does the next run actually see?
 
 | System | Episodic memory |
 |--------|-----------------|
