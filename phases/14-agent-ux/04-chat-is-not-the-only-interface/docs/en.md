@@ -1,6 +1,6 @@
 # Chat Is Not the Only Interface
 
-> Chat is the right interface when you don't know what you want yet. When you do, a form is faster; when work arrives on its own, a suggestion is; when there's a lot of it, a batch is. Build one agent core and put each surface around it.
+> A refund agent can serve a conversation, a form, a ticket queue and a spreadsheet through the same input and output contract.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,20 @@
 
 ## The Problem
 
-A refund agent ships as a chat box. Four things then happen:
+Give a support team a refund agent with a chat box. Watch how much of their day they spend getting information into it.
 
 1. Support staff use it 200 times a day. Every time, they type "refund order 1042, damaged, 39.90". When they forget a detail, the agent asks for it.
 2. Finance sends a spreadsheet of 50 refunds. Someone pastes them in one at a time.
 3. New tickets sit in a queue until someone opens the chat and asks the agent about each one.
 4. Someone explores an odd case, and chat works well.
 
-The agent is fine. The interface is wrong for three of those four jobs.
+All four people need the same refund rules. What changes is how the information arrives and what the person needs to do next.
 
 ## The Concept
 
 ### Match the surface to the job
 
-A surface is one way people (or other systems) reach the agent. Pick by the shape of the job.
+A surface is the part of the application a person or another system interacts with. Start with the work already in front of that user.
 
 | Job | Best surface | Why |
 |-----|--------------|-----|
@@ -41,7 +41,7 @@ A surface is one way people (or other systems) reach the agent. Pick by the shap
 
 ### One contract
 
-Every surface talks to the same core through the same typed contract. The input is a schema. The output is a `Decision`.
+Each surface collects the fields described by the same input schema. Once it has valid values it can pass them to the refund function and display the returned `Decision`.
 
 ```python
 SCHEMA = {"order_id": {"type": "string", "pattern": "^\\d{3,6}$"},
@@ -51,14 +51,14 @@ SCHEMA = {"order_id": {"type": "string", "pattern": "^\\d{3,6}$"},
 def core(req: dict) -> Decision        # decision, amount, reply_draft, needs_human
 ```
 
-The schema does four jobs:
+Write the field requirements once. Each interface can then use them for a slightly different job.
 
 1. It generates the form.
 2. It validates each batch row.
 3. It tells the chat surface what to ask for.
 4. It documents the agent.
 
-The `Decision` type means every surface renders the same result. It's the same idea as Phase 1's structured output, applied to the agent as a whole.
+The shared return type matters too. A form can display a decision immediately, while a ticket system can save it as a draft for review.
 
 ## Build It
 
@@ -67,11 +67,11 @@ cd code
 python3 main.py
 ```
 
-The core's decision logic is a rule-based stand-in for a model call. So the comparison is about the surfaces, not the model.
+The example uses fixed refund rules, so you can enter the same request through different interfaces and compare what it takes to get a decision.
 
 ### Output
 
-Surface 1: chat. The agent has to collect facts from free text.
+With chat, watch which details are still missing after the first message.
 
 ```text
 1. CHAT: free text, the agent has to ask
@@ -85,7 +85,7 @@ Surface 1: chat. The agent has to collect facts from free text.
   -> approve 39.90 EUR after 3 user turns, 2 clarifying questions
 ```
 
-Surface 2: a form generated from the same schema.
+In the form, the field labels tell the user what to supply up front.
 
 ```text
 2. FORM: generated from the same schema
@@ -100,7 +100,7 @@ Surface 2: a form generated from the same schema.
   -> 1 submission, 0 clarifying questions; errors caught before the agent ran
 ```
 
-Surface 3: a ticket arrives, the agent drafts, a person reviews.
+In the ticket queue, a reviewer sees a proposed decision as soon as a ticket arrives.
 
 ```text
 3. EVENT: a new ticket arrives; the agent drafts, a person reviews
@@ -110,7 +110,7 @@ Surface 3: a ticket arrives, the agent drafts, a person reviews.
   T-90: suggested approve  -> accepted sent: We've refunded 25.00 EUR for order 2212. Sorry about that.
 ```
 
-Surface 4: a CSV from finance.
+For finance, each CSV row gets its own result. Check what happens after the first invalid row.
 
 ```text
 4. BATCH: a CSV from the finance team
@@ -122,7 +122,7 @@ Surface 4: a CSV from finance.
   row 5: 1054  error     Amount (EUR) must be between 0.01 and 500
 ```
 
-How to read it:
+Count how many times someone had to intervene and where each interface caught a mistake.
 
 1. **Chat took three turns** to collect three facts, and the agent asked two questions.
 2. **The form took one submission.** It caught "forty" before any model call.
@@ -145,11 +145,11 @@ python3 -m unittest -v
 | Batch | `batch()` over CSV | Provider batch APIs (cheaper, slower) for large offline jobs |
 | Inline | — | Editor and inbox extensions; MCP tools exposed to other agents |
 
-Because the core has a contract, a fifth surface is cheap: expose it as an MCP tool (Phase 7), and other agents can use it too.
+You could also expose the core as an MCP tool (Phase 7). Another agent would supply the same fields and receive the same decision.
 
 ## Ship It
 
-`outputs/skill-choose-agent-surface.md` is a skill for choosing and designing the surfaces for an agent: job shapes, the contract, the surface for each job, what each one measures, and how errors are reported.
+Use `outputs/skill-choose-agent-surface.md` to map each job to an interface. Record the shared contract, where each surface reports errors and what you would measure to tell whether it helps.
 
 ## Exercises
 

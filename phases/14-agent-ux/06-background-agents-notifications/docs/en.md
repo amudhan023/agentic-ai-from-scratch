@@ -1,6 +1,6 @@
 # Background Agents & Notifications
 
-> A background agent's best feature is that you can forget about it. Its worst is a phone buzzing every time it makes progress. Notify when a person is needed, summarise the rest, and respect the night.
+> Keep routine progress in the app, interrupt someone when they need to act, and give other systems a reliable way to receive the same news.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,14 +16,14 @@
 
 ## The Problem
 
-Background agents run while you do something else. Examples: a refactor that takes an hour, a nightly dependency update, a report every Monday.
+A nightly job finishes while you’re asleep. A different job is stuck waiting for approval. Both generated an event, but only one needs your attention before it can continue.
 
-Two failure modes are common:
+Consider the cost of picking the wrong channel.
 
 - **Too quiet.** The agent has been waiting since 9:20 for an approval nobody saw, and the task that was due today isn't done.
 - **Too loud.** A push for every progress update, every completed run and every retry. Within a week people mute it. Then they miss the approval.
 
-The same applies to machines. Say your agent tells another system "refund approved" by webhook. That system needs to know three things:
+For another system, the question changes. Before it acts on a webhook saying “refund approved,” it needs confidence in the delivery.
 
 1. The message really came from you.
 2. It wasn't changed on the way.
@@ -33,7 +33,7 @@ The same applies to machines. Say your agent tells another system "refund approv
 
 ### Which states notify
 
-Each run state gets a default. The reason matters more than the rule.
+Start with the state of the run. Then ask whether the person needs to do anything now and whether the answer changes during quiet hours.
 
 | State | Default | Why |
 |-------|---------|-----|
@@ -42,18 +42,18 @@ Each run state gets a default. The reason matters more than the rule.
 | failed | Push now; in quiet hours, defer to the morning | Someone should look, but rarely at midnight |
 | done | Digest, sent after 15 minutes without new completions | Good news can wait and be grouped |
 
-Deduplicate on (run, state). Retries and at-least-once delivery from queues (Phase 13) will produce repeats.
+Record the pair of run ID and state when deciding what to send. A queue that promises at-least-once delivery can deliver the same update repeatedly.
 
 ### Signed webhooks
 
-The sender signs every request. The receiver checks it.
+A webhook is an HTTP request sent when an event happens. Here the sender and receiver share a secret. They use it to compute a message authentication code (HMAC) over the timestamp and body.
 
 ```text
 signature = "v1=" + HMAC_SHA256(secret, f"{timestamp}." + body)
 headers:   X-Event-Id, X-Timestamp, X-Signature
 ```
 
-The receiver runs five checks:
+The first three checks belong to the receiver. The last two describe what the sender does with its response.
 
 | Receiver check | Stops |
 |----------------|-------|
@@ -72,7 +72,7 @@ python3 main.py
 
 ### Step 1: the policy
 
-Why: one function decides, for every event, whether to push, hold, group or drop it. Here is the `needs_input` branch:
+Follow a `needs_input` event through the policy. Its handling depends on both the local time and whether the decision is due today.
 
 ```python
 if state == "needs_input":
@@ -82,14 +82,14 @@ if state == "needs_input":
     self.sent.append((m, "push", ...))
 ```
 
-`tick(m)` does two timed jobs:
+Some actions depend on time passing even if no new event arrives. That’s the job of `tick(m)`.
 
 1. It releases deferred notifications in the morning.
 2. It sends the digest once completions have stopped for 15 minutes.
 
 ### Step 2: sign and deliver
 
-Why: the signature proves who sent the request. The retry loop survives a receiver that is briefly down.
+Sign the exact bytes that will be sent. The receiver can recompute the signature from those bytes, and the sender can retry a temporary failure without creating a new logical event.
 
 ```python
 sig = "v1=" + hmac.new(SECRET, f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
@@ -101,13 +101,13 @@ for attempt in range(1, max_attempts + 1):
         time.sleep(base * 2 ** (attempt - 1))
 ```
 
-Signing the timestamp together with the body means an attacker can't take an old signature and attach a fresh timestamp.
+Including the timestamp in the signed data lets the receiver enforce freshness as well as check the body. The example tracks event IDs in memory. For a production receiver, include the event ID in the authenticated data and record it durably with the action it triggered.
 
-The backoff doubles each time: `base`, then `2 × base`, then `4 × base`. That gives a struggling receiver room to recover.
+Wait `base` after the first failure, then `2 × base`, then `4 × base`. Increasing the gap gives the receiving service time to recover.
 
 ### Output
 
-Part 1 is the policy. Each line is an event and what the policy did with it.
+Follow the clock through a working day and into quiet hours. An event can be accepted now while its notification waits until morning.
 
 ```text
   09:02  R1 progress    -> in app only
@@ -131,7 +131,7 @@ Part 1 is the policy. Each line is an event and what the policy did with it.
   9 events -> 6 notifications
 ```
 
-Part 2 sends a signed webhook to another system, then attacks it.
+The second part uses a local receiver to check delivery, duplicate handling, signature validation and the timestamp window.
 
 ```text
 PART 2: a signed webhook to another system
@@ -150,7 +150,7 @@ PART 2: a signed webhook to another system
     400 rejected: timestamp outside tolerance (possible replay)
 ```
 
-How to read Part 1:
+Look at which changes reached a person and when.
 
 1. **Nine events became six notifications.**
 2. **The progress event stayed in the app.** R1's progress at 09:02 never pushed.
@@ -159,14 +159,14 @@ How to read Part 1:
 5. **R5 and R7 waited until 08:00.** They arrived in quiet hours with no deadline.
 6. **Only one push happened at night: R6, the vendor payment with a deadline.** That's the one case where waking someone is right.
 
-How to read Part 2:
+Now read the HTTP responses from the receiver.
 
 1. **The receiver was down twice (503, 503).** The sender retried and got `204` on attempt 3.
 2. **Sending the same event id again got `200`.** The receiver acknowledged it and did not process it twice.
 3. **The tampered body got `400`:** the signature no longer matched.
 4. **The replay an hour later got `400`:** the timestamp was outside the ±5 minute window.
 
-One bug is worth knowing about. The first version answered the duplicate with `400`. That's wrong. If the first `204` had been lost in transit, the sender would have treated the retry's `400` as a failure. A duplicate is a success that already happened, so it gets a `200`.
+The original receiver treated a duplicate as a bad request. Suppose it had already handled the event but the success response was lost: the retry would look like a failure to the sender. Returning success for a verified duplicate lets the sender stop safely.
 
 ### Run the tests
 
@@ -185,7 +185,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-agent-notification-policy.md` is a skill for designing how a background agent notifies people and systems: the state table, channels, quiet hours and exceptions, digests, deduplication, and webhook signing and verification.
+Use `outputs/skill-agent-notification-policy.md` to choose channels and quiet-hour exceptions for a real workflow. Write down how you group completions and how the receiving system verifies and deduplicates each delivery.
 
 ## Exercises
 

@@ -1,6 +1,6 @@
 # Voice Agents
 
-> In voice, timing is the interface. When to start talking, how soon the first word comes, and when to stop because the other person started: get those wrong, and a smart agent sounds like a broken one.
+> A voice agent has to decide when you’ve finished a turn, how soon it can start answering and when to stop so you can interrupt.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-Text chat forgives a lot. A two-second wait is fine. The user can't interrupt mid-reply. Pauses mean nothing.
+You call to change a delivery date. You pause after “change my order” while you find the date. In a text box you could finish composing the message. On the phone, the agent already has to decide whose turn it is.
 
-Voice forgives almost nothing. Three things go wrong:
+Three timing decisions shape the conversation.
 
 1. **Pauses are ambiguous.** Take "I'd like to change my order… to arrive on Thursday." The half-second pause in the middle is not the end of the turn.
 2. **Silence feels broken.** In human conversation, the gap between one person stopping and the other starting is usually a few hundred milliseconds.
@@ -28,20 +28,20 @@ Voice forgives almost nothing. Three things go wrong:
 
 ### The pipeline and its budget
 
-Audio flows through five stages. Each one adds delay.
+Follow a turn from the microphone to the first sound of the reply. Each stage uses some of the time the caller spends waiting.
 
 ```text
 mic ─▶ VAD ─▶ end of turn? ─▶ STT final ─▶ agent (LLM TTFT + generation) ─▶ TTS ─▶ speaker
           wait for silence      ~150 ms        ~400 ms + tokens              ~180 ms to first audio
 ```
 
-The numbers in the simulation are illustrative. They are not measurements of any product. The point is how they add up.
+These are timings for the simulator. Use them to work out which stages delay the first sound someone hears.
 
-Every stage you can stream (STT partials, LLM tokens, TTS by sentence) takes its time off the critical path.
+Some work can overlap. A speech-to-text system can produce partial text while someone talks, and text-to-speech can start on a sentence while the model generates the next one.
 
 ### End of turn
 
-The agent has to decide when you are done talking. The usual rule is "wait for N milliseconds of silence". Picking N is a trade-off.
+One simple rule is to wait for a stretch of silence after speech. Its length determines which pauses the agent mistakes for a finished turn.
 
 | Silence threshold | Effect |
 |-------------------|--------|
@@ -51,7 +51,7 @@ The agent has to decide when you are done talking. The usual rule is "wait for N
 
 ### Barge-in
 
-Barge-in means the user speaks while the agent is talking. Not every sound counts.
+Barge-in is the caller taking a turn while audio from the agent is still playing. The microphone may also pick up the speaker or a brief noise, so the detector needs a way to tell them apart.
 
 | Signal | Should it stop the agent? |
 |--------|---------------------------|
@@ -59,7 +59,7 @@ Barge-in means the user speaks while the agent is talking. Not every sound count
 | A cough or a short noise | No. Require about 200 ms of continuous speech. |
 | The user speaking | Yes. Stop the audio, cancel the rest of the generation, and listen. |
 
-After a barge-in, the assistant message in the history must contain **only the words that were played**, marked as interrupted. If it holds the full planned reply, the model believes it said things the user never heard, and refers back to them.
+When playback stops, save the words that reached the speaker and mark the turn as interrupted. Otherwise the next reply might refer back to a delivery date the caller never heard.
 
 ## Build It
 
@@ -70,7 +70,7 @@ python3 main.py
 
 ### Step 1: end of turn
 
-Why: this is the "when do I start talking?" decision. The function walks the audio frames and counts quiet time after the user has spoken. When the quiet time reaches the threshold, the turn is over.
+Start with the sequence of microphone energy readings. After speech begins, the function counts consecutive quiet frames and declares the turn over once their duration reaches the threshold.
 
 ```python
 def end_of_turn(energy, silence_ms):
@@ -84,18 +84,18 @@ def end_of_turn(energy, silence_ms):
                 return (i + 1) * FRAME_MS
 ```
 
-The `heard` flag matters. Silence before the user starts talking must not count as an end of turn.
+Look for the `heard` flag. Without it, a quiet line before the first word could finish a turn nobody started.
 
 ### Step 2: first audio
 
-Why: the user judges the agent by when the first sound arrives, not when the last one does. Two ways to start:
+Now measure from the detected end of the turn to the first sound played. Try the two schedules with the same generation and synthesis times.
 
 - **Whole reply.** TTS starts after the last token is generated.
 - **Sentence by sentence.** TTS starts as soon as the first sentence is complete. The next sentences are synthesised while the first one plays.
 
 ### Step 3: barge-in
 
-Why: you need to ignore short noise, stop on real speech, and know how much of the reply was already played.
+During playback, count sustained speech at the microphone. If it lasts long enough, stop and work out which words have already played.
 
 ```python
 run = run + FRAME_MS if e > SPEECH_THRESHOLD else 0
@@ -136,7 +136,7 @@ if run >= confirm_ms:                                  # 200 ms of continuous sp
   history records: {'role': 'assistant', 'content': 'Sure, I can change that. [interrupted]'}
 ```
 
-How to read it:
+The timestamps answer three different questions: when the turn ended, when playback began and what was heard before it stopped.
 
 1. **The 300 ms threshold cut the user off at 1800 ms.** The 460 ms thinking pause looked like an end of turn.
 2. **500 ms survived the 460 ms pause, but only just.** Users pause longer than that. A silence threshold alone is a fragile way to detect the end of a turn.
@@ -161,11 +161,11 @@ python3 -m unittest -v
 | Speech-to-speech | — | Realtime speech models, with built-in turn detection and interruption handling |
 | Echo | A threshold | Acoustic echo cancellation in the client (WebRTC) |
 
-Whichever stack you use, check what it writes to the conversation history after an interruption. It should be the spoken part only.
+Check the conversation history on a real interruption. The model should see the same partial sentence the caller heard, even if synthesis had already finished the whole reply.
 
 ## Ship It
 
-`outputs/skill-voice-agent-tuning.md` is a skill for tuning a voice agent: the latency budget per stage, end-of-turn settings, sentence streaming, barge-in rules, history truncation, and what to measure on real calls.
+Use `outputs/skill-voice-agent-tuning.md` when listening to sample calls. It covers delays at each stage, pause thresholds, interruptions and the transcript left behind after playback stops.
 
 ## Exercises
 
