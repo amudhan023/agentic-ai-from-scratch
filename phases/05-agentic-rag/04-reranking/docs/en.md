@@ -1,6 +1,6 @@
 # Reranking
 
-> Retrieve wide and cheap, then read each candidate next to the question and reorder. A reranker can only choose among what the first stage found, and more candidates also means more ways to be fooled.
+> Start with a shortlist of passages, then score each passage alongside the question to decide which one the reader should see first.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-A first-stage retriever compares one vector for the query with one vector per chunk. It never looks at the query and a chunk together. That is why it is fast enough to search millions of chunks. It is also why it makes mistakes like this one.
+Suppose you need to find a warranty policy for a kettle. A vector retriever can precompute a vector for every policy and compare them all with a single query vector. That's efficient, but two policies can look very similar in this representation.
 
-You ask about a faulty kettle. The retriever ranks "Claims for a faulty toaster need the order number" above "To make a warranty claim, send the order number and a photo of the fault". Both look like "claims, faulty, order number".
+Look at “Claims for a faulty toaster need the order number” next to “To make a warranty claim, send the order number and a photo of the fault”. The first passage sounds relevant, but its product is different. A shared phrase such as “order number” isn't enough to choose the answer.
 
-Real corpora are full of these near-duplicates: the same policy for six products, the same FAQ in three versions, the same template filled in differently. The right chunk is often in the top 10, just not at the top. And the top is where it matters. Lesson 1's reader answered from whatever ranked first.
+When several products use similar wording, finding the right policy somewhere in the first ten results may be easy. Putting it first is a separate job. That's the passage the reader in Lesson 1 is likely to use.
 
 ## The Concept
 
@@ -31,16 +31,16 @@ Real corpora are full of these near-duplicates: the same policy for six products
 | **Retrieve** (bi-encoder, BM25, hybrid) | Query and chunks separately, compared as vectors | Milliseconds over millions | Get the right chunk *somewhere* in the top N (recall) |
 | **Rerank** (cross-encoder, LLM grader) | Each (query, chunk) pair together | One model call per pair | Put the right chunk *first* (precision) |
 
-Two terms:
+Two kinds of models can score a question and passage together.
 
 - A **cross-encoder** is a model that takes the query and the passage in one input and outputs a relevance score. Because it sees both at once, it can use word order, negation, and which words actually answer the question.
 - An **LLM grader** does the same with a prompt ("score 0–10").
 
-Both cost one call per candidate.
+Each candidate needs its own score. A service may batch several pairs in one request, but increasing the pool still increases the work.
 
 ### The recall ceiling
 
-If the right chunk isn't in the first stage's top N, no reranker can bring it back. Precision after reranking is at most the first stage's recall at N.
+Check the shortlist before you tune the reranker. For these single-answer queries, the fraction with a correct top result can never exceed the fraction whose shortlist contained the answer in the first place.
 
 ### The pool size trade-off
 
@@ -49,7 +49,7 @@ If the right chunk isn't in the first stage's top N, no reranker can bring it ba
 | Small | Lower | Few | Few |
 | Large | Higher | Many | Many |
 
-A perfect reranker would only gain from a larger pool. A real one also makes mistakes, and every extra candidate is another chance for one.
+A larger pool may finally include the passage you need. It may also add a near-duplicate that scores higher. Measure both effects over the same queries.
 
 ## Build It
 
@@ -78,17 +78,17 @@ What the table shows:
 - **The recall ceiling.** For the faulty-kettle question, the right chunk `w3` is 7th in stage 1. Reranking the top 3 can't reach it, so the ceiling is 7/8.
 - **More candidates, more mistakes.** With 8 candidates, `w3` is in the pool. But the offline reranker still prefers six "Claims for a faulty <product> need the order number" chunks. They match "claim, faulty, need" word for word, while `w3` says "make a warranty claim" and "fault". Precision drops to 5/8. Reranking everything costs 320 calls and gets no better.
 
-That last row is the honest limit of a lexical reranker. It can't tell that a chunk about toasters doesn't answer a question about kettles. A model can. That is the experiment in Step 4.
+Read the last row alongside the kettle example. A score based on matching words can favor a passage about the wrong appliance. In Step 4 you'll see whether a model distinguishes the products.
 
 ### Step 1: `stage1()`
 
-It embeds every chunk once (`VECS`) and the query on each call, then returns the top `n` by cosine. It is deliberately cheap.
+`VECS` holds the chunk vectors. On each search, `stage1()` embeds the question, compares it with those vectors using cosine similarity and returns the first `n` candidates.
 
 ### Step 2: `pair_score()`
 
 It stems both texts lightly, then combines `0.6 × coverage + 0.3 × phrase + 0.1 × proximity`, scaled to 0–10.
 
-Each part needs the query and the chunk together. That is the point of a reranker. A test checks each part in isolation.
+All three signals depend on the words in this particular pair. The tests isolate the signals so you can see which one changes a score.
 
 ### Step 3: `rerank()` and `evaluate()`
 
@@ -134,7 +134,7 @@ There are seven tests:
 | LangChain | `ContextualCompressionRetriever` with a cross-encoder or LLM reranker |
 | LlamaIndex | Node postprocessors: `SentenceTransformerRerank`, `LLMRerank` |
 
-Dedicated cross-encoders are usually much cheaper and faster than asking a general LLM per candidate. An LLM grader is the flexible fallback.
+If you already have a shortlist, a dedicated cross-encoder can usually score its pairs more cheaply than a general LLM. A prompted LLM lets you experiment with the grading instructions.
 
 ## Ship It
 

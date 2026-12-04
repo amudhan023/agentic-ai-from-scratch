@@ -1,6 +1,6 @@
 # Corrective RAG Loops
 
-> Grade what retrieval returned before you generate from it. Refine it when it's good, search again when it's bad, try the next source when this one has nothing, and stop with "not found" when they all fail.
+> Inspect the retrieved passages before drafting an answer so you can keep useful details, try another search, or tell the reader you've run out of sources.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,9 +16,9 @@
 
 ## The Problem
 
-Lesson 7 checked the answer. That catches a changed number. But if retrieval returned the wrong documents, the best a checked answer can say is "I couldn't verify that". The cheaper place to catch the problem is one step earlier: look at what came back *before* you generate.
+A sentence checker can catch a wrong number in a draft. If the search found the wrong policy entirely, you can save the work of drafting and revising by examining the search results first.
 
-Plain RAG never looks. It sends whatever ranked first to the model:
+A pipeline that always uses the top chunk treats these cases alike.
 
 | Question | Plain RAG's top chunk |
 |----------|-----------------------|
@@ -27,7 +27,7 @@ Plain RAG never looks. It sends whatever ranked first to the model:
 | Which port is the VPN on? | The leave policy; the answer is in the IT wiki, a different source |
 | What is the parental leave policy? | The annual leave policy; parental leave isn't documented anywhere |
 
-Each case needs a different fix. Corrective RAG (CRAG; Yan et al., 2024) adds a lightweight retrieval evaluator and a set of actions triggered by its verdict.
+Corrective RAG (CRAG, Yan et al., 2024) adds a retrieval evaluator. Its judgement tells the program which action to try next, such as cleaning up the current results or looking in another source.
 
 ## The Concept
 
@@ -39,17 +39,17 @@ Each case needs a different fix. Corrective RAG (CRAG; Yan et al., 2024) adds a 
 | **Ambiguous** | Between 40% and 60% | Refine what you have, and also search again |
 | **Incorrect** | Below 40% | Discard it; rewrite the query and search again; then try the next source |
 
-The evaluator here is term coverage, a cheap stand-in. CRAG trains a small model for this job. A reranker (Lesson 4) or a model-as-judge also works. What matters is that it produces a verdict that code can branch on.
+The example counts how many question terms the best chunk covers. CRAG uses a trained evaluator, and a reranker or model judge could also supply a score. In each case, choose thresholds that turn the score into a decision.
 
 ### Knowledge refinement
 
-Retrieved chunks contain more than the answer. Refinement cleans them before they reach the prompt:
+An otherwise useful policy chunk can contain obsolete or unrelated sentences. Refine the results before they take up space in the reader's prompt.
 
 1. If a chunk is marked `superseded` and a current one is also present, drop the superseded one.
 2. Split chunks into sentences ("knowledge strips" in CRAG).
 3. Keep the strips that are about the question.
 
-Less text in the prompt means fewer distractors for the model, and less to verify afterwards.
+Keeping the relevant sentences gives the reader fewer unrelated details to confuse and the checker fewer claims to inspect.
 
 ### Budgets and the exit
 
@@ -59,7 +59,7 @@ Less text in the prompt means fewer distractors for the model, and less to verif
 | Sources | handbook, then IT wiki |
 | Exit | "not found" after every source has been tried |
 
-Without an exit, a corrective loop on an unanswerable question either runs forever or, worse, settles for the least-bad evidence. The parental leave case is that trap.
+Follow the parental leave question to the end. If neither source documents the answer, the correct outcome is a clear “not found”. A search budget makes that outcome possible.
 
 ## Build It
 
@@ -108,7 +108,7 @@ Q: What is the parental leave policy?
   corrective: not found, right   plain RAG top chunk: wrong ([hb-leave] Full-time employees get 25 days o...)
 ```
 
-Plain RAG's top chunk is right once out of five. Corrective RAG ends right five times out of five. Each case shows one action:
+On these five examples, plain RAG finds the right top chunk once. The corrective version reaches the expected outcome in all five, including saying when the answer is absent. Inspect which action made a difference for each question.
 
 - **Refund.** Graded correct. Refinement dropped the superseded 2024 policy, because the 2026 one was also retrieved.
 - **Fast option.** Graded incorrect. One rewrite fixed it, and refinement kept only the two delivery sentences. The rewrite is a hand-written stand-in (`REWRITES`). Live mode asks a model.
@@ -137,7 +137,7 @@ For each source in order:
 4. Otherwise rewrite and retry, within the budget.
 5. Then move on to the next source.
 
-Every step goes into `log`. That log is what you read when a user asks "why did it say that?"
+Read `log` to reconstruct the decision. It shows whether the system changed its query, tried the next source, or stopped because it found usable evidence.
 
 ### Step 4: With a real model rewriting
 
@@ -177,7 +177,7 @@ There are nine tests:
 | LlamaIndex | `CorrectiveRAGPack`; retriever routers across sources |
 | Search APIs | Tavily, Brave, Bing as a fallback source (with your own trust rules for web text) |
 
-A fallback to the web brings in untrusted text (Phase 4 · Lesson 11). Label its source in the answer. Never let it silently override your own documents.
+If you use the web as a fallback, label the external source in the answer. Treat its text as untrusted (Phase 4 · Lesson 11) and keep your own policy authoritative.
 
 ## Ship It
 
