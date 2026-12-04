@@ -1,6 +1,6 @@
 # MCP Client Integration
 
-> An MCP server is someone else's code, running as a subprocess, writing text your model will read. Connect to it like you'd connect to any untrusted service.
+> A Model Context Protocol (MCP) client can turn a separate server’s tools into regular harness tools while keeping control over access, errors and timeouts.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-In 15.01 the bare loop crashed with `KeyError: 'get_ticket'`. Its tools were a dict in the source code.
+The agent asks for `get_ticket`, and the bare loop in 15.01 raises `KeyError`. Adding a function to a local dictionary works for tools you own. What about a ticket system with its own tool server?
 
-Real work needs tools you didn't write: your issue tracker, your database, a browser. MCP is the standard way to plug those in. Phase 7 built a server and a client by hand. Now the harness has to be an MCP **host**: it runs several servers next to its own tools.
+Phase 7 introduced the Model Context Protocol (MCP). Here your harness becomes the host: it starts configured servers, discovers their tools and offers them beside its own file tools.
 
-Hosting raises questions the protocol leaves to you:
+Before adding the first server, decide what the host is responsible for.
 
 1. What happens to the run when a server hangs?
 2. What does a server inherit from your shell?
@@ -31,7 +31,7 @@ Hosting raises questions the protocol leaves to you:
 
 ### The wire
 
-The transport is simple: one JSON object per line, on the server's stdin and stdout. This is the real exchange from `main.py`:
+The client writes one JSON object per line to the subprocess’s standard input and reads replies from its standard output. Follow the opening exchange recorded by `main.py`.
 
 ```text
 -> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {...}}}
@@ -40,21 +40,21 @@ The transport is simple: one JSON object per line, on the server's stdin and std
 -> {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
 ```
 
-How to read it:
+First establish the session, then discover what it can do.
 
 1. **The client sends `initialize`** and says which protocol version it speaks.
 2. **The server answers** with its version, its capabilities and its name.
 3. **The client sends `notifications/initialized`.** This is a notification: it has no `id` and gets no reply.
 4. **The client asks for `tools/list`.**
 
-Two details keep the client robust:
+Keep diagnostic output separate from the reply you are waiting for.
 
 - It skips anything on stdout that isn't JSON, or whose `id` isn't the one it's waiting for.
 - Servers log to stderr. The client keeps the last 20 lines for error messages.
 
 ### Tool adapter
 
-Each MCP tool becomes a harness `Tool`:
+The adapter translates a tool advertised by a server into the `Tool` representation your loop already uses.
 
 | MCP | Harness `Tool` |
 |-----|----------------|
@@ -65,7 +65,7 @@ Each MCP tool becomes a harness `Tool`:
 | `content[]` | Text parts joined; images and other types become `[image content omitted]` |
 | `isError` | `ToolResult.error` |
 
-The namespace answers the two-`search`-tools question. It also lets permission rules (15.06) target a whole server, such as `mcp__notes__*`.
+A server prefix keeps a notes search distinct from another server’s search. In 15.06 you can use a pattern like `mcp__notes__*` to apply a policy to that group.
 
 ### Trust boundaries
 
@@ -86,7 +86,7 @@ python3 main.py
 
 ### Step 1: process and pump
 
-Why: reading from a pipe can block forever. A reader thread plus a queue gives you a timeout that behaves the same on every OS. `select` on pipes doesn't.
+A direct read from the subprocess could leave the caller waiting indefinitely. A reader thread feeds a queue instead, so the calling thread can put a timeout on waiting for another line. This works with pipes across platforms.
 
 ```python
 self.proc = subprocess.Popen([cfg.command, *cfg.args], env=scrubbed_env, cwd=cfg.cwd,
@@ -94,7 +94,7 @@ self.proc = subprocess.Popen([cfg.command, *cfg.args], env=scrubbed_env, cwd=cfg
 threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines), daemon=True).start()
 ```
 
-How it works:
+Follow the data from process start to the waiting caller.
 
 1. The server starts with a scrubbed environment, not yours.
 2. A reader thread puts each stdout line on a queue. At EOF it puts `None`.
@@ -102,7 +102,7 @@ How it works:
 
 ### Step 2: request and response
 
-Why: every call must match its reply by `id`, and must give up after a timeout.
+Assign an ID to the request and accept only a reply with that ID. Each queue wait has a timeout. A server that keeps sending unrelated lines can still extend the overall wait.
 
 ```python
 def request(self, method, params=None):
@@ -120,11 +120,11 @@ def request(self, method, params=None):
         return msg["result"]
 ```
 
-Skipping mismatched ids matters after a timeout. The slow reply arrives later, with the old id. It must not be taken as the answer to the next request.
+For example, a late reply from an earlier request might arrive just after the next request starts. Its ID tells the client to keep waiting for the current reply.
 
 ### Step 3: adapt and register
 
-Why: once MCP tools are in the registry, they get the same validation, hooks and permissions as built-in tools. No special cases.
+Register the adapters alongside the built-ins. After that, the loop can apply its existing validation and hooks to a notes tool the same way it would to a file read.
 
 ```python
 clients, tools, problems = connect_all(load_servers(config, workspace))
@@ -132,7 +132,7 @@ for t in tools:
     registry.add(t)        # same registry, same validation, same hooks as built-in tools
 ```
 
-`connect_all` never raises. A server that fails becomes a line in `problems`, and the agent runs without it.
+If one configured server fails to connect, `connect_all` records the problem and continues with the tools available from the others.
 
 ### Output
 
@@ -154,20 +154,20 @@ PART 3: failure modes
   crash:       probe: server exited during tools/call (probe: crashing on purpose)
 ```
 
-How to read Part 2:
+Check which tools the run can still use after one server fails to start.
 
 1. **One server is broken on purpose.** The harness prints a warning and keeps going.
 2. **The registry holds both kinds of tool.** Five built-ins plus three `mcp__notes__*` tools.
 3. **The agent uses both.** It lists notes (MCP), reads a file (built-in), and adds a note (MCP).
 
-How to read Part 3:
+Next look at how the client reports a stalled call and a process that exits.
 
 1. **A slow server times out cleanly.** The error says `no reply to tools/call within 1s`.
 2. **The environment is scrubbed.** The server sees only a short list of variables.
 3. **`AGENT_API_KEY` didn't get through.** It was set in the parent process, and the server can't see it.
 4. **A crash is reported, not fatal.** The error includes the server's last stderr line.
 
-About the environment list:
+Two details explain the variables visible in this particular run.
 
 - `PROBE_MODE` is there because the config granted it.
 - `LC_CTYPE` and `__CF_USER_TEXT_ENCODING` are added by macOS and Python at process start, not by the harness.
@@ -178,7 +178,7 @@ About the environment list:
 python3 -m unittest -v
 ```
 
-The tests start real server subprocesses. There are no mocks of the protocol.
+The tests start local server subprocesses and exchange messages over their real pipes.
 
 ## Use It
 
@@ -189,11 +189,11 @@ The tests start real server subprocesses. There are no mocks of the protocol.
 | Client library | 200 lines, stdlib | The official `mcp` Python SDK (`ClientSession`, `stdio_client`) |
 | Tool naming | `mcp__server__tool` | Claude Code uses the same `mcp__server__tool` form in permission rules |
 
-When should you use the official SDK instead? When you need HTTP transports, OAuth, resources and prompts, sampling, or progress notifications. Everything here maps one-to-one onto its concepts.
+Use the official SDK when your application needs features beyond this stdio client, such as HTTP transports, OAuth, resources, prompts, sampling or progress notifications.
 
 ## Ship It
 
-`outputs/skill-mcp-server-review.md` is a skill for reviewing an MCP server before you connect it: what it can reach, which tools have side effects, what environment it needs, and what its descriptions say to your model.
+Use `outputs/skill-mcp-server-review.md` before connecting a server. Check what the process can access, which tools can make changes, which variables it needs and which descriptions will reach the model.
 
 ## Exercises
 
