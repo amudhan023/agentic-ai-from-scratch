@@ -1,6 +1,6 @@
 # Test-Driven Agent Loops
 
-> Tests are the only reward signal a coding agent gets that isn't its own opinion. So protect them. Run them after every change and feed back a compact, structured failure report. Make test files read-only so "fix the tests" isn't an option. Stop when the failures stop changing. And require a new test to fail before the fix, or it proves nothing.
+> A test-driven agent needs a reliable failure report, protected tests and a stopping rule for edits that don't fix anything.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,13 +16,9 @@
 
 ## The Problem
 
-You give an agent a failing test suite and a loop: edit, run, repeat until green. It gets to green. Then you read the diff. Half the "fix" is in `test_slug.py`, where it changed the expected value to match what the code returns. Models trained to make tests pass sometimes learn exactly this, and frontier labs have reported it: models special-casing tests, or editing tests, to get a pass.
+A slug test passes after an agent changes the expected value in `test_slug.py`. The code still produces the wrong slug. If you're using the tests to judge the fix, the agent shouldn't also be able to change that judgment.
 
-Other loops fail more quietly:
-
-1. The agent rewrites the same function the same wrong way six times, burning tokens.
-2. It adds a "regression test" that passes before and after the fix, which proves nothing.
-3. A correct fix shows up as failing because Python ran stale bytecode. This happened while writing this lesson.
+Repeated edits can hide other problems. The same failure might persist for six rounds, or a newly added regression test might already pass on the broken code. Give the runner a check for each case.
 
 ## The Concept
 
@@ -35,7 +31,7 @@ Other loops fail more quietly:
 | Red-first check | Tests that can't fail | Run the new test on old code; it must fail |
 | `python -B` | Stale bytecode hiding a fix | Never write `.pyc` in the agent's repo |
 
-**The loop:**
+Follow one edit from the initial failure report to the next decision.
 
 | Round | Agent | Harness |
 |-------|-------|---------|
@@ -58,7 +54,7 @@ class Result(unittest.TestResult):          # keep the exception, not just the f
         super().addFailure(test, err); self.items.append(info(test, err))
 ```
 
-Our first version read `result.failures` directly and crashed. That list holds preformatted traceback *strings*, not exception objects. Subclassing to capture `err` as it happens fixed it. The model sees:
+`result.failures` contains formatted traceback strings. The original runner expected exception objects there and crashed. Capturing `err` in a `TestResult` subclass gives the reporter the exception when it occurs. The model then receives a short report like this.
 
 ```text
 2 of 3 tests failing:
@@ -71,7 +67,7 @@ Our first version read `result.failures` directly and crashed. That list holds p
 ...
 ```
 
-When a test module can't even be imported, the error embeds a whole traceback. We keep its last line (`ImportError: SyntaxError: invalid syntax`) rather than the first 300 characters of noise.
+A module that fails to import can produce a long traceback before any tests run. Keep its final line, such as `ImportError: SyntaxError: invalid syntax`, so the model sees the collection failure.
 
 ### Step 2: protect the tests twice
 
@@ -84,10 +80,7 @@ def tampered(self):
     return [f for f, d in self.protected.items() if digest(self.root / f) != d]
 ```
 
-Two layers, because either one alone has a hole:
-
-1. **The tool refuses.** The model gets a clear message and can try the right fix.
-2. **The loop re-hashes every round.** If the test files changed by any other route (a shell command, a code generator), the run ends with status `tampered`.
+Use both checks. First, the edit tool refuses a write to a protected test and returns an explanation. Then the loop rechecks file hashes each round. If another tool or process has changed a test, end the run as `tampered`.
 
 ### Step 3: stop on no progress
 
@@ -97,7 +90,7 @@ if same >= patience:
     return LoopResult("stuck", ...)
 ```
 
-A failure's key is its test id plus error message. If those don't change for two rounds, more rounds are unlikely to help. Escalate to a human with the history.
+Combine the test ID and its error message into a failure key. When that key stays the same for two rounds, hand the history to a person who can inspect the stalled fix.
 
 ### Step 4: run it
 
@@ -118,7 +111,7 @@ The scripted model's three moves:
 
 ### Step 5: the stale bytecode trap
 
-The first time we ran this demo, round 3 still showed `1 failing`, with code we knew was correct. The cause:
+The original demo still reported one failing test after the correct round-three edit. Check the file size and modification time to understand how Python selected stale bytecode.
 
 1. Round 1's fix and round 3's fix are both 22 characters on the changed line, so the files had the **same size**.
 2. They were written in the **same second**.
@@ -126,7 +119,7 @@ The first time we ran this demo, round 3 still showed `1 failing`, with code we 
 
 `StaleBytecodeTests` reproduces it on purpose.
 
-Agents edit faster than humans, so they hit this more than humans do. The fix is one flag, `python -B`, or `PYTHONDONTWRITEBYTECODE=1`, for every test run in an agent's workspace.
+For this demo, start with a clean workspace and pass `python -B` or set `PYTHONDONTWRITEBYTECODE=1` on every test run. This prevents new bytecode cache files from being written. Existing valid-looking caches can still be read, so clear stale caches when reusing a workspace.
 
 ### Step 6: red first
 
@@ -136,7 +129,7 @@ red-first check for a new test:
   strong test: ok: the new test fails on the current code
 ```
 
-When an agent adds a regression test, run it against the code *before* the fix. If it passes there, it doesn't test the bug.
+Before accepting a new regression test, run it against the version with the bug. A test that already passes there can't show that this fix corrected the behavior.
 
 ### Run the tests
 

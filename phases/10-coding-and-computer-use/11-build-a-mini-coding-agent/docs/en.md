@@ -1,6 +1,6 @@
 # Build a Mini Coding Agent
 
-> Put Phase 10 together: a repository map, file tools with guards, a sandboxed test runner that speaks JSON, a shell with a policy, protected tests, a step budget, a no-progress stop, a transcript and a final diff. About 360 lines you can point at a real repository. Its most important line is the one that refuses to call a run "verified" just because the model says it's done.
+> Put the file tools, test runner, shell policy and transcript together so a coding agent can show exactly what changed and what passed.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; the shell tool needs bash)
@@ -16,16 +16,13 @@
 
 ## The Problem
 
-You've built the pieces one at a time. A real coding agent needs all of them at once, and the interactions matter:
+Two inventory tests fail. To repair them, an agent needs to locate the implementation, edit the version it actually read, run the checks and explain the resulting diff. The pieces have to agree. A map dominated by test files can send it to the wrong place. A protected test must stay protected through the shell as well as the edit tool.
 
-- The repo map has to be ranked so tests don't crowd out source.
-- The edit tool's read-before-edit rule has to survive the model's own edits.
-- Test protection has to catch writes through the shell, not just through `edit_file`.
-- The final status has to come from the harness's evidence. As you'll see with a real 3B model, the model's last message can describe a fix that never happened.
+Track edits, test hashes and the latest test result in the same workspace. Keep a step budget and stop a run that makes no progress. Then you can judge the result even when the agent stops with an optimistic answer.
 
 ## The Concept
 
-**Where each part comes from:**
+Match each component to the earlier lesson that introduced it.
 
 | Part | Lesson | In `main.py` |
 |------|--------|--------------|
@@ -39,7 +36,7 @@ You've built the pieces one at a time. A real coding agent needs all of them at 
 | Isolation of your files | 3 | `working_copy()` |
 | Record | — | JSONL transcript + `full_diff()` |
 
-**Run statuses:**
+Use the status to decide which runs need a closer look.
 
 | Status | Meaning |
 |--------|---------|
@@ -62,11 +59,11 @@ python3 main.py --repo path/to/your/python/repo "Fix the failing tests"   # with
 - `reserve()` allows one unit too many.
 - `line_total()` subtracts the discount percentage as if it were dollars.
 
-Two of its five tests fail.
+Run the sample suite before editing. Two of its five tests fail, giving the agent specific behavior to reproduce.
 
 ### Step 1: context
 
-The system prompt holds the rules, any `AGENTS.md`/`CLAUDE.md`, and a repo map. Our first map ranked `tests/` first because the task says "test suite". Sorting source before tests fixed it:
+The prompt combines the rules, any `AGENTS.md` or `CLAUDE.md`, and a map of the repository. The first version ranked `tests/` first because the task mentioned “test suite.” The revised map sorts source ahead of tests to make the implementation easier to find.
 
 ```text
 inventory/__init__.py:
@@ -83,9 +80,9 @@ tests/test_pricing.py:
 
 ### Step 2: one workspace, many guards
 
-`Workspace` owns the working copy and every guard. Each tool returns a string, including every failure, so the loop never crashes.
+`Workspace` tracks the working copy, test hashes and file reads. Its tools return failures as strings, giving the model a chance to correct a request and continue the loop.
 
-`verified` is a property that combines three facts:
+Before accepting a success claim, check what `verified` actually requires.
 
 1. The last test run passed.
 2. Nothing was edited after it.
@@ -137,11 +134,11 @@ diff:
          raise OutOfStock(f"only {available} of {sku} left")
 ```
 
-The script includes the temptation from Lesson 4: change the test's expected value from 54.0 to 57.0. It's refused, and the model fixes the code instead.
+The script tries changing a protected test's expected value from 54.0 to 57.0. Read the refusal in the transcript, then look at the implementation change the model makes next.
 
 ### Step 5: a real model
 
-We ran the same task three times against `llama3.2` (3.2B parameters) through a local Ollama server:
+The original lesson recorded three runs of the same task with `llama3.2` (3.2B parameters) on a local Ollama server.
 
 ```bash
 AGENT_BASE_URL=http://localhost:11434/v1 AGENT_MODEL=llama3.2 python3 main.py --max-steps 15
@@ -176,13 +173,13 @@ status: unverified after 2 steps
 answer: Opening inventory/stock.py
 ```
 
-Three runs, zero fixes, and that's the most useful output in this phase:
+All three runs ended without a verified fix. The traces show different reasons for that outcome.
 
 - **The model invented arguments** (`test_files`, `tests`) for a tool that takes none. The error came back as an observation and, in run 1, it recovered.
 - **Run 1's answer describes a correct fix for one bug, in prose.** It never called `edit_file`. A chatbot UI would show that answer and the user might believe the bug was fixed. The harness says `unverified` and the diff is empty.
 - **Run 3 tried to edit a file it hadn't read**, with empty strings. The read-before-edit guard stopped it. Then the model announced what it would do next and ended its turn.
 
-Small local models are fine for learning the loop but rarely complete multi-step coding tasks. Try a larger coding model (`qwen2.5-coder` 7B or bigger in Ollama, or a hosted model) and compare. The harness doesn't change. Only the status does.
+These three runs are a small comparison on one task. Try the same harness with a larger coding model, such as `qwen2.5-coder` 7B in Ollama or a hosted model, and compare the observed statuses, steps and errors.
 
 ### Run the tests
 
@@ -211,7 +208,7 @@ The tests cover:
 | Repo map + `AGENTS.md` | Repo maps, codebase indexes, project instruction files |
 | Shell policy + approvals | Permission rules, hooks, sandboxed execution |
 
-The next phase turns `verified`, `unverified` and `stuck` into numbers across many tasks. That's how you'll know whether a model, prompt or tool change made your agent better.
+In Phase 11 you'll count `verified`, `unverified` and `stuck` outcomes across many tasks. Keeping these statuses consistent makes it possible to compare models and tool changes later.
 
 ## Ship It
 

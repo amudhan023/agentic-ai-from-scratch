@@ -1,6 +1,6 @@
 # Skills and SKILL.md
 
-> A skill is a folder with a `SKILL.md`: a name, a description that says when to use it, and instructions. The agent sees every skill's description all the time, loads one skill's instructions only when a task matches, and reads the skill's extra files only when the instructions point to them. That's progressive disclosure, and it lets an agent carry fifty skills for the cost of fifty sentences.
+> Keep a short skill description in the agent's catalog and load the full instructions and supporting files only when a task needs them.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,9 @@
 
 ## The Problem
 
-Your team's agent needs to know how to:
+A request for release notes doesn't need the incident runbook in its prompt. A team with many procedures could spend 20,000 tokens sending the entire collection on every turn, and the agent would have to work out which rules belong to this task.
 
-- write release notes
-- triage a production alert
-- style your PDF reports
-- debug a stuck agent
-
-You paste all of it into the system prompt. It's 20,000 tokens, every request pays for it, and the model mixes up the release-note rules with the alert runbook.
-
-You need the knowledge *available* without it being *present*. And whoever maintains each piece of know-how should be able to change it without editing one giant prompt.
+Put each procedure in a separate folder. Keep just its name and description in the initial catalog. This lets the person responsible for a procedure update it without editing the team's entire prompt.
 
 ## The Concept
 
@@ -35,7 +28,7 @@ You need the knowledge *available* without it being *present*. And whoever maint
 | 2. Instructions | The `SKILL.md` body | After the agent calls `load_skill(name)` | Only for matching tasks |
 | 3. Resources | Bundled files: templates, style guides, scripts, references | When the instructions say to read one | Only the file needed |
 
-A skill folder:
+Look inside one skill folder to see which files are read at each level.
 
 | File | Purpose |
 |------|---------|
@@ -43,7 +36,7 @@ A skill folder:
 | `STYLE.md`, `reference/*.md` | Extra knowledge, read only when needed |
 | `scripts/*.py` | Code the agent can run instead of re-deriving it |
 
-**The description is the trigger.** At level 1 it's all the model has to decide with. A description must say *what* the skill does and *when* to use it. "Helps with documents." matches everything and nothing.
+Write the description for someone choosing a procedure. “Helps with documents” gives no reason to select this skill over the others. Include what it does and a situation that should trigger loading its instructions.
 
 ## Build It
 
@@ -52,7 +45,7 @@ cd code
 python3 main.py
 ```
 
-The demo discovers this course's own `skills/` folder, the skills you install with `npx skills add`.
+Point the demo at the course's own `skills/` folder. These are the same skill folders used by `npx skills add`.
 
 ### Step 1: parse the frontmatter
 
@@ -62,7 +55,7 @@ meta, body = parse_frontmatter(text)
 #   Diagnose a misbehaving AI agent ...
 ```
 
-`SKILL.md` frontmatter is YAML. We parse the subset skills use (`key: value`, folded `>` and literal `|` blocks) rather than pull in a YAML library.
+The frontmatter uses YAML. This demo supports the subset it needs, including ordinary `key: value` entries, folded `>` text and literal `|` blocks. It doesn't require a general YAML library.
 
 ### Step 2: validate
 
@@ -74,10 +67,7 @@ elif not re.search(r"\b(use when|use it when|trigger|when (?:the|a|someone|you))
     problems.append("description doesn't say WHEN to use the skill ...")
 ```
 
-Two severities:
-
-- **Hard errors** (missing or malformed name, missing description) reject the skill.
-- **A description with no "when"** still loads, with a warning.
+A missing or malformed name, or a missing description, prevents the skill from loading. If the description lacks a trigger, the validator still loads the skill and reports a warning so the author can improve discovery.
 
 ### Step 3: three levels
 
@@ -109,7 +99,7 @@ validating sample skills:
   level 3: pdf-report bundles ['STYLE.md']; read on demand -> 'Fonts: Inter 11pt. Colours: #1f2937 text, #2563eb accents.'
 ```
 
-The task cost ~517 + 762 tokens of skill context instead of ~4,352. With 50 skills the gap is much larger. All five of the course's skills passed validation: their descriptions end with trigger phrases.
+Compare the context used for this task. The catalog costs about 517 tokens, and the selected instructions add about 762. Loading all five skills would use about 4,352. All five supplied descriptions passed the trigger check. The difference in cost grows as you add more skills.
 
 ### Run the tests
 
@@ -127,7 +117,7 @@ python3 -m unittest -v
 | Other agents | The format is published as an open standard (Agent Skills), and tools like `npx skills add` install skills for several agents |
 | This course | `npx skills add Ramakm/agentic-ai-from-scratch` installs the five tutor skills; every lesson's `outputs/skill-*.md` follows the same frontmatter |
 
-Skills and MCP complement each other:
+Think of a procedure that says when to query a service. Skills and MCP cover different pieces of that job.
 
 - An MCP server gives an agent new *capabilities* (tools to call).
 - A skill gives it *know-how* (how to do a task, possibly using those tools).

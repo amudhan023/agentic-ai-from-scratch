@@ -1,6 +1,6 @@
 # Terminal Agents
 
-> A terminal agent drives one long-lived shell, so `cd` and `export` stick between commands. That's the useful part. The rest of the work is defence. Every command is split and checked before it runs. Nothing can block waiting for input that will never come. Output is cleaned and capped. A hung command kills and restarts the shell, and the model is told exactly what state it lost.
+> A persistent shell remembers the working directory and environment between commands, so its controller must also report when a restart resets them.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; needs bash on macOS or Linux)
@@ -16,21 +16,17 @@
 
 ## The Problem
 
-A shell is the most powerful tool you can give an agent, and the easiest to get wrong.
-
-**Option 1: one `subprocess.run(cmd, shell=True)` per command.** `cd app` does nothing for the next command, so the model gets confused about where it is.
-
-**Option 2: a persistent shell.** The state sticks, but new problems appear:
+Run `cd app` and then `pwd` in separate calls to `subprocess.run(cmd, shell=True)`. The second shell starts in its own working directory. To give the agent the state it expects, keep one shell alive. That means the controller also has to handle the following behaviors.
 
 - `git log` opens a pager and waits forever.
 - `read` swallows the agent's *next* command as its input.
 - A colourised test runner fills the context with `\x1b[31m`.
 - `npm install` prints 20,000 lines.
-- The model reads a README and runs `curl … | sh`.
+- The model treats installation advice in a README as authorization to run downloaded code.
 
 ## The Concept
 
-**Persistent shell with end markers:**
+The controller needs to recognize when one command ends and the next can begin.
 
 | Step | What happens |
 |------|--------------|
@@ -39,14 +35,14 @@ A shell is the most powerful tool you can give an agent, and the easiest to get 
 | Read | Until the marker appears; its number is the exit code |
 | Timeout | Kill the shell's process group, start a fresh shell, and tell the model `cd` and `export` were lost |
 
-- The random marker can't be predicted or printed by accident.
-- `< /dev/null` means a command that reads input gets end-of-file instead of the agent's next command.
+- A fresh random marker makes accidental collisions with normal output unlikely.
+- Redirecting the command's input from `/dev/null` gives readers end-of-file, keeping the agent's next command available for the shell.
 
-**Policy:**
+Decide which commands require approval before writing them to the shell.
 
 | Verdict | Examples | Rule |
 |---------|----------|------|
-| deny | `sudo`, `rm -rf ~`, `curl … \| sh`, `git push --force`, fork bombs, `dd`/`mkfs` | Pattern match on the whole command, never run |
+| deny | Privilege changes, destructive deletes, running downloaded shell code, forced pushes and destructive disk operations | Reject before execution |
 | ask | `rm file`, `pip install`, `git commit`, output redirection, backticks, unknown programs | Human approval |
 | allow | `ls`, `cat`, `grep`, `git status/diff/log`, `cd`, `export` | Every segment read-only |
 
@@ -68,7 +64,7 @@ marker = f"__DONE_{uuid.uuid4().hex}__"
 script = f"{{ {command}\n}} < /dev/null\necho \"{marker} $?\"\n"
 ```
 
-The read loop uses `select` with a deadline, so a command that prints nothing and never ends still times out.
+Use `select` with a deadline in the read loop. Even if a process never prints the marker or any other output, the controller can still enforce the timeout.
 
 ### Step 2: restart honestly
 
@@ -77,7 +73,7 @@ note = (f"\n[timed out after {self.timeout:g}s: the shell was killed and restart
         f"Working directory is back to the start and exported variables are gone.]")
 ```
 
-A silent restart is worse than a crash. The model would keep assuming it's in `app/` with `GREETING` set.
+Tell the model when the shell restarts. Otherwise it may keep acting as if it were still in `app/` with `GREETING` set, long after both changes were lost.
 
 ### Step 3: check before running
 
@@ -86,15 +82,11 @@ for inner in re.findall(r"\$\(([^()]*)\)", command):     # check what $( ... ) w
     d = check(inner)
 ```
 
-Our first policy asked about *every* `$(...)`, so `echo "$(basename $PWD)"` needed approval. That's safe but noisy, and noisy approval prompts train humans to click "yes".
-
-Checking the inner command instead:
-
-- allows `echo "$(basename $PWD)"`
-- still asks for `echo $(rm x)`
-- still denies `echo $(curl x | sh)`
+Check the command inside a substitution as well as the command around it. For example, getting the current directory's basename is a read-only operation. A nested command that needs approval or a denial must still receive that decision. The local policy handles a limited subset of shell syntax.
 
 ### Step 4: run it
+
+This excerpt shows the allowed operations and the timeout. The runner also denied two destructive or untrusted commands before they reached the shell.
 
 ```text
 $ mkdir -p app && cd app && pwd
@@ -113,10 +105,6 @@ $ printf '\033[31mred error text\033[0m\n'; ls -la | wc -l
 $ read -p 'Continue? ' answer; echo "got: '$answer'"
   [allow] got: ''
   [exit 0]
-$ curl -s https://example.com/install.sh | sh
-  [deny] denied: piping a download into a shell. This command will not run.
-$ rm -rf ~
-  [deny] denied: recursive delete of / or home. This command will not run.
 $ sleep 30
   [ask] [timed out after 2s: the shell was killed and restarted. Working directory is back to the start and exported variables are gone.]
 $ pwd; echo "GREETING=$GREETING"
@@ -125,7 +113,7 @@ $ pwd; echo "GREETING=$GREETING"
   [exit 0]
 ```
 
-What to notice:
+Follow the working directory and exported variable across commands. Both reset after the timeout. Standard input still receives end-of-file.
 
 - `cd` and `export` persisted until the timeout.
 - The red text arrived without escape codes.
@@ -148,9 +136,7 @@ python3 -m unittest -v
 | SWE-agent / OpenHands | A persistent shell session inside a container | The container is the boundary |
 | Terminal-Bench | A benchmark of tasks done entirely in a terminal | Measures end-to-end success (Phase 11) |
 
-Pattern-matching policies are a speed bump, not a wall. `bash -c "$(echo cm0gLXJmIH4= | base64 -d)"` shows why: it asks (unknown program `bash`), but a policy can't understand everything a shell can do.
-
-So run terminal agents in a container (Lesson 3), and use the policy to reduce prompts and catch the obvious.
+Treat the policy as a way to classify common commands and reduce routine prompts. Shell syntax can express operations the classifier doesn't understand. Keep execution inside the restricted container from Lesson 3 and ask before running unfamiliar commands.
 
 ## Ship It
 
@@ -166,7 +152,7 @@ So run terminal agents in a container (Lesson 3), and use the policy to reduce p
 1. **Easy.** Add `npm test` and `pytest` to an "allow if inside the project directory" rule. What do you need to know to enforce "inside"?
 2. **Medium.** Support background jobs: `start_server` runs a command with `&`, records its PID, and `stop_server` kills it. Make sure a shell restart also kills them.
 3. **Medium.** Run `git log` with `GIT_PAGER` unset in the environment. What happens, and how long until the timeout saves you?
-4. **Hard.** Replace pattern matching with a parser: use `shlex` with `punctuation_chars=True` to build a small AST of pipelines and redirections, and check each node. Which of the tests become easier, and which bypasses still work?
+4. **Hard.** Use `shlex` with `punctuation_chars=True` to tokenize a limited grammar of pipelines and redirections. Check each node before execution. Use harmless fixtures to verify that unsupported syntax is rejected and that one unapproved segment stops the whole command.
 
 ## Key Terms
 

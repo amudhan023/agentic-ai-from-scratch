@@ -1,6 +1,6 @@
 # File Read, Edit & Search Tools
 
-> A model can't see your editor. All it has is what your tools print. Good file tools page long files with line numbers, cap search results and say how many were hidden, edit by exact unique match, refuse edits to files the model hasn't read (or that changed since), and turn every failure into a message that tells the model what to do next.
+> Give an agent a small, current view of a file and enough information to choose exactly one safe edit.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,14 +16,9 @@
 
 ## The Problem
 
-Give a model `open(path).read()` and `path.write_text(content)` and watch what happens:
+A developer can scroll through a 4,000-line file and see nearby context before changing one line. A model sees only the text its tools return. Reading everything can fill its context, while writing back a whole file can erase someone else's work.
 
-- It reads a 4,000-line file into its context and forgets the top.
-- It rewrites a whole file to change one line and drops a function it never saw.
-- It edits `config.py` after another process changed it, and silently reverts that change.
-- It searches for `get(` and drowns in 3,000 matches from `node_modules`.
-
-None of these are model failures. They are tool design failures. The model can only be as careful as the tools let it be.
+Make reads small and searchable. Before applying a change, check that the agent has read the current version and that its target text occurs exactly once. When a check fails, tell the agent what it needs to read or change.
 
 ## The Concept
 
@@ -39,7 +34,7 @@ None of these are model failures. They are tool design failures. The model can o
 | `create_file` | Refuse to overwrite unless asked | Prevents accidental clobbering |
 | `undo_edit` | Keep previous versions per file | Cheap recovery from a bad edit |
 
-**Failure messages are instructions.** Compare:
+Compare the information each error gives the caller. A useful failure message points to the next safe step.
 
 | Bad | Good |
 |-----|------|
@@ -54,7 +49,7 @@ cd code
 python3 main.py
 ```
 
-The demo replays a scripted session that renames `calc_total` to `order_total` across a small package. It hits every guard on the way.
+Work through the rename from `calc_total` to `order_total`. The script searches the package, reads the affected text and triggers the edit checks before completing the change.
 
 ### Step 1: paged reads
 
@@ -65,7 +60,7 @@ if end < len(lines):
     out.append(f"… {len(lines) - end} more lines. Call read_file with offset={end + 1} to continue.")
 ```
 
-Reading also records a hash of the file. `edit_file` checks that hash later.
+Reading a file also stores its content hash. Before applying a replacement, `edit_file` recomputes the hash to catch changes made since that read.
 
 ### Step 2: the read-before-edit guard
 
@@ -76,11 +71,11 @@ if self.seen[path] != _digest(text):
     return f"error: {path} changed since you last read it. Read it again before editing."
 ```
 
-Claude Code's `Edit` tool enforces the same two rules. They stop the model from editing from memory or from a stale view.
+With these two checks, a newly opened file and a file another process has just changed both need a fresh read. Claude Code's `Edit` tool uses the same precautions.
 
 ### Step 3: unique match, with hints
 
-When `old` isn't found, `_hint` does two checks:
+When `old` has no exact match, `_hint` looks for evidence that whitespace or the chosen context caused the mismatch.
 
 1. Does it match with indentation ignored?
 2. If not, which line is closest, using `difflib`?
@@ -119,15 +114,13 @@ When `old` matches more than once, the error lists the line numbers.
 
 (Output trimmed; run it for the full session.)
 
-The final search confirms the rename. `node_modules/lib/index.js` also says `calc_total`. It was correctly skipped and left alone.
+Search again after the replacement. The original spelling also appears under `node_modules/lib/index.js`, which the search excludes. The project source changed and that dependency kept its original contents.
 
 ### Step 5: a pitfall we hit while writing the tests
 
-Our first test used `old="  return sum"` (two spaces), expecting "not found". Instead the edit **succeeded**.
+One test expected the fragment `old="  return sum"` to fail against a line indented by four spaces. It succeeded. An exact substring can start at the third space, partway through a line. Replacing that substring left `  return 0(i['price'] …`, breaking the code.
 
-Why: two spaces plus `return sum` is a substring of the real line's four spaces plus `return sum`. The result was `  return 0(i['price'] …`, with broken indentation and broken code.
-
-Exact matching doesn't protect against an `old` that's too short. Good habits, for models and for the prompts you give them:
+Give the matcher enough text to identify the change you intend.
 
 - Include whole lines in `old`, from the first character of the line.
 - Include a line of context above or below when the text is common.
@@ -153,7 +146,7 @@ Two broad edit styles exist:
 - **Exact replace** (this lesson, Claude Code).
 - **Patch/diff** formats (Aider's diffs, Codex's `apply_patch`).
 
-Both need the same guards: target text must match exactly and uniquely, and failures must say why.
+For either style, verify the patch applies to the intended text and report an ambiguous or missing target before writing.
 
 ## Ship It
 
