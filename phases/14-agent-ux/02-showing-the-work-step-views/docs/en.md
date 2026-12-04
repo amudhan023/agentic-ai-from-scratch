@@ -1,6 +1,6 @@
 # Showing the Work: Step Views
 
-> People trust an agent they can check. Show its work the way a colleague would describe it: what it looked at, what it changed, what went wrong, with the raw details one click away.
+> Give reviewers a short account of what changed, with the original tool calls available when they need to check a detail.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,22 +16,22 @@
 
 ## The Problem
 
-A raw trace is accurate and unreadable. It is thirteen JSON objects, with escaped regexes, timings in milliseconds and three identical `bash` calls.
+A teammate asks whether the agent posted to a team channel. The answer is somewhere in thirteen JSON objects, along with file reads, escaped regular expressions and three attempts to run the same command.
 
-The opposite extreme is a single "Done ✓". That hides the one thing the user needed to know: that the agent posted a message to a team channel.
+A final “Done” message makes the question just as hard to answer. Build a step view that gives the message its own row and lets the reviewer open it.
 
-People open a step view to answer two questions:
+Design the rows around two questions.
 
 1. **What did it change?** They ask this before trusting the result.
 2. **Where did it go wrong?** They ask this when the result is wrong.
 
-A good view answers both in a few seconds, and lets people go deeper when they want to.
+A reviewer should be able to answer both from the top level, then inspect the underlying call when a detail matters.
 
 ## The Concept
 
 ### Compression rules
 
-The view is shorter than the trace. These rules decide what gets squeezed and what never does.
+Some repetitions are safe to fold together. Others matter individually. Reading three files might fit on one line, but a reviewer needs to know about each message the agent sent.
 
 | Rule | Why |
 |------|-----|
@@ -45,9 +45,9 @@ The view is shorter than the trace. These rules decide what gets squeezed and wh
 
 ### Untrusted text
 
-Tool outputs, file contents and messages in a trace come from the outside world. Suppose a file contains `<img src=x onerror=...>`. If you render it as HTML without escaping, it runs script in your UI.
+A file name, tool result or chat message can contain characters that the browser treats as HTML. They belong to the trace and should appear as literal text in the view.
 
-Escape everything, every time.
+Escape those strings when inserting them into the HTML, including strings hidden in expandable details.
 
 ## Build It
 
@@ -58,7 +58,7 @@ python3 main.py
 
 ### Step 1: labels
 
-Why: each tool needs a plain sentence. A table of small functions turns arguments and output into a label and a one-line detail.
+Start with the information a person would recognise, such as the file an edit changed. The label function for each tool extracts a short description and a detail from the call.
 
 ```python
 LABELS = {
@@ -69,19 +69,21 @@ LABELS = {
 }
 ```
 
-Unknown tools fall back to "Called <tool>". So MCP tools without a label still render.
+For an unfamiliar tool, `label` falls back to a generic label with its name. An MCP tool can appear in the view even before you add a formatter for it.
 
 ### Step 2: fold, group, nest
 
-Why: this is where thirteen calls become six rows. `build_view` walks the trace once:
+Next, `build_view` walks the calls in order. Adjacency matters here: an intervening failure or edit can change what a run of similar calls means.
 
 1. Identical consecutive calls become one row with a retry note.
 2. Consecutive successful read-only calls of the same tool become one group row.
-3. Everything else becomes a row of its own, and subagent calls recurse into their children.
+3. Everything else gets a separate row. For a subagent, the same function builds the nested rows.
+
+The demo assumes that consecutive calls with the same tool and arguments are retries. In a real trace, two identical messages could both have been sent successfully. Use an explicit retry identifier and the recorded outcomes before folding side effects together.
 
 ### Step 3: render
 
-Why: the same rows are shown two ways.
+Both renderers use the same rows, so a retry folded in the terminal stays folded in the browser.
 
 - The text renderer marks side effects with "● changed something".
 - The HTML renderer uses `<details>`, so every row expands to its raw calls. It passes every string through `html.escape`.
@@ -111,7 +113,7 @@ raw trace: 13 tool calls  ->  step view: 6 rows (3 that changed something)
        Fixed restock(): it replaced stock instead of adding. <b>Tests pass.</
 ```
 
-How to read it:
+Read the example as if you were checking the change before sharing it.
 
 1. **13 calls became 6 rows.** Three of the rows changed something.
 2. **Row 2 is a subagent.** Its three steps are nested under it. The top level stays short.
@@ -137,7 +139,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-step-view-design.md` is a skill for designing an agent's step view: labels per tool, grouping and folding rules, what's never hidden, what's behind "details", and the escaping requirements.
+Use `outputs/skill-step-view-design.md` to choose labels for your tools and decide which calls can share a row. Include what the reviewer can expand and how the renderer will escape trace text.
 
 ## Exercises
 

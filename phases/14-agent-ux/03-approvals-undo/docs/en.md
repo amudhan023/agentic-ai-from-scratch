@@ -1,6 +1,6 @@
 # Approvals & Undo
 
-> Ask before what can't be taken back. Make everything else easy to take back. And be honest about which is which.
+> Before someone approves an action, show what it will change and what they can recover if they change their mind.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,23 +16,23 @@
 
 ## The Problem
 
-Phase 12 showed that people approve whatever they're asked to approve, once they're asked often enough. So you ask less. You ask only for actions that matter.
+A support agent edits two files, refunds an order and emails the customer. Later, a teammate clicks “undo this run.” What should the customer and the teammate each see?
 
-That creates a new duty. The actions you *don't* ask about must be safe to get wrong. In practice, that means they must be undoable.
+Asking for confirmation on every small edit trains people to click through. You can reserve the interruption for decisions that matter if you also give people a reliable way to recover from routine mistakes.
 
-But undo is not one thing. Look at three actions:
+Start by looking at what recovery means for each action in this run.
 
 - **A file edit can be put back exactly.**
 - **A refund can't be "un-happened".** It can be reversed with a new transaction, for a while.
 - **An email that has gone can't be recalled at all.**
 
-A UI with one "Undo" button for all three is lying about two of them.
+Label the available action precisely. Restoring a file, reversing a payment and sending a correction leave different records.
 
 ## The Concept
 
 ### Undo classes
 
-Sort every action into one of three classes. The class tells you what undo looks like and whether to ask first.
+Classify an action by what the system can restore after it succeeds. Then decide whether someone needs to review it before it runs.
 
 | Class | Example | Undo | Approval |
 |-------|---------|------|----------|
@@ -40,11 +40,11 @@ Sort every action into one of three classes. The class tells you what undo looks
 | Compensable | Refund, create a ticket, schedule a meeting | A compensating action (reverse the refund, close the ticket), usually within a window | Ask when the amount or audience matters |
 | Irreversible | Send an email or message, delete remote data, publish | None; at best a correction | Always ask first |
 
-The approval rule follows from the undo class: the less undoable an action, the more it needs a person *before* it happens.
+For this agent, the loss of a reliable way back is a reason to ask first. The audience and the amount can also make a compensable action worth reviewing.
 
 ### A good approval card
 
-The card is the last thing a person sees before the action runs. It should answer four questions.
+Build the card from the arguments about to go to the tool. That lets a person check the actual amount, recipient or edit before making a decision.
 
 | Shows | Example |
 |-------|---------|
@@ -53,15 +53,15 @@ The card is the last thing a person sees before the action runs. It should answe
 | The risk, in words | `leaves the company; can't be recalled` |
 | What undo will be possible | `CANNOT be undone once done` |
 
-Show the real arguments, not the model's description of them. Phase 12 showed what goes wrong when a card summarises instead.
+If the model describes a small refund but the tool arguments specify a larger amount, the card must show the larger amount.
 
 ### Undo with conflicts
 
-Undo restores the state from *before the agent's change*. That is risky if someone has edited the file since.
+For a file edit, save the original contents. Restoring them later is safe only while the file still matches the version the agent wrote.
 
-Say the agent edits `notes.md`, then a person adds a line by hand. If undo restores the agent's "before", the person's line is gone.
+Suppose someone adds a line to `notes.md` after the run. A blind restore would remove their line along with the agent's change.
 
-So undo works like this:
+The agent checks for that conflict in three steps.
 
 1. At edit time, record a hash of the agent's version.
 2. At undo time, compare the file's current hash with it.
@@ -76,7 +76,7 @@ python3 main.py
 
 ### Step 1: checkpoint, then edit
 
-Why: a reversible action needs its "before" saved first. The undo function also guards against conflicts.
+Save a checkpoint before editing. Keep a fingerprint of the resulting contents too, so the undo function can check whether anyone changed the file afterward.
 
 ```python
 before = p.read_text()
@@ -90,7 +90,7 @@ def undo():
 
 ### Step 2: compensate
 
-Why: a refund can't be deleted from history. So undo adds a *new* record that cancels it.
+A refund has already moved through the payment system. To reverse it in this example, append another ledger entry for the opposite amount.
 
 ```python
 self.w.refunds.append({"id": rid, "order": order, "amount": amount})
@@ -99,11 +99,11 @@ def undo():
     self.w.refunds.append({"order": order, "amount": -amount, "reverses": rid})   # a new record, never a deletion
 ```
 
-A reversal is a new ledger entry. The history still shows both the refund and its reversal, as an audit log (Phase 12) should.
+Later, someone reviewing the ledger can see when the refund happened and that it was reversed. This preserves the audit trail from Phase 12.
 
 ### Step 3: undo the run, newest first
 
-Why: later actions can depend on earlier ones, so you unwind in reverse order, like an editor's undo stack.
+Undo the newest action first. If two edits changed the same file, this gives the earlier edit a chance to see the version it originally left behind.
 
 - Each log entry carries its own undo function, or `None`.
 - `undo_all` walks the log backwards.
@@ -112,7 +112,7 @@ Why: later actions can depend on earlier ones, so you unwind in reverse order, l
 
 ### Output
 
-First the approval cards. Edits needed none, because they're undoable.
+Look at the cards for the payment and the email. The example lets the file edits through under its checkpoint policy.
 
 ```text
 approval cards the person saw (edits didn't need one: they're undoable):
@@ -146,7 +146,7 @@ the person clicks 'undo this run':
 after undo: pricing.py FREE_ABOVE line = 'FREE_ABOVE = 50'; refund ledger = [40.0, -40.0]; emails sent = 1
 ```
 
-How to read it:
+Follow the numbered entries back through the run.
 
 1. **The order is newest first:** #4, #3, #2, #1.
 2. **#4, the email:** can't be undone. The best the system can do is offer a correction.
@@ -154,9 +154,9 @@ How to read it:
 4. **#2, the edit:** refused. The person's line "checked by Sam" would have been lost, so the system shows it as a diff instead.
 5. **#1, the edit:** restored cleanly. `FREE_ABOVE` is back to 50.
 
-Each line is a different kind of honest: restored, reversed (with both entries kept), refused because of someone else's work, and impossible.
+Check both the final balance and the ledger. A zero net change still leaves a history of both transactions.
 
-One bug is worth knowing about. The first draft of the conflict message promised "shown as a diff" without showing one. It now shows the diff.
+For a conflict, look for the actual diff in the response. An earlier draft only said the user could inspect it.
 
 ### Run the tests
 
@@ -177,7 +177,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-approvals-and-undo.md` is a skill for classifying an agent's actions by undo class, deciding which need approval, designing the cards, and specifying undo, including conflicts and windows.
+Use `outputs/skill-approvals-and-undo.md` to plan the approval card and recovery path for each action in your agent. Include the time limit on reversals and the decision to make when a checkpoint has gone stale.
 
 ## Exercises
 

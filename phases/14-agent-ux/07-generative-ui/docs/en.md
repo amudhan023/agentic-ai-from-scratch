@@ -1,6 +1,6 @@
 # Generative UI
 
-> Let the model choose *which* components to show. Never let it write the page. A component catalog, strict validation and escaping turn "the model made a UI" from a security hole into a feature.
+> Give the model a catalog of UI components and let your own code check, render and handle every choice.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,22 +16,19 @@
 
 ## The Problem
 
-"Show me order 1042" deserves more than a paragraph. A good answer is a card with the status, a table of items and a "Start a return" button.
+Someone asks about order 1042. A card with its status, a table of items and a return button would be easier to use than a paragraph describing those same facts.
 
-The easy way is to ask the model to write HTML. Here is what goes wrong:
+If you put model-generated HTML directly onto the page, you give text from the order or the customer too much control.
 
-1. The model reads a customer's message (Phase 12: indirect injection).
-2. That text arrives inside your page as `<img src=x onerror=...>`.
-3. A link says `javascript:...`.
-4. A button is wired to `delete_account`.
+For example, a customer message could reach a field intended for display, a link could point somewhere your product never approved, or a button could request an account action unrelated to an order.
 
-Generative UI is safe only if two things hold. The model picks from things you built. Your code decides what they're allowed to do.
+Keep the component implementations and action handlers in the application. The model supplies a description of the arrangement it wants, and the application decides whether to accept it.
 
 ## The Concept
 
-### The model proposes, the catalog disposes
+### From a proposed layout to a page
 
-The model's output passes through four gates before it reaches the page.
+Trace an order card through the four checks below. A failure should still leave the customer with a readable answer.
 
 ```text
 model ─▶ JSON tree ─▶ normalise (narrow) ─▶ validate against catalog ─▶ render (escape everything) ─▶ page
@@ -49,16 +46,16 @@ model ─▶ JSON tree ─▶ normalise (narrow) ─▶ validate against catalog
 | Node count, depth and text length limits | Huge or deeply nested trees that hang the client |
 | Every string escaped at render time | Script in titles, cells and labels |
 
-Escaping and validation do different jobs:
+Two of these steps handle different questions about a link or a text field.
 
 - **Escaping** makes text safe to *display*.
 - **Validation** decides what's allowed to *exist*.
 
-An escaped `javascript:` URL is still a working link. Only validation stops it.
+For instance, escaping a URL for an HTML attribute leaves its scheme intact. Check that the URL uses an allowed scheme before rendering it.
 
 ### When the model gets the shape wrong
 
-Small models often produce *almost* the right structure. Choose deliberately what to tolerate.
+A model can understand the requested layout and still put an extra object around it. Decide exactly which formatting mistakes you can fix without changing the meaning.
 
 | Mistake | Response |
 |---------|----------|
@@ -75,7 +72,7 @@ python3 main.py            # add --real to also try AGENT_BASE_URL / AGENT_MODEL
 
 ### Step 1: validate
 
-Why: this is the gate. Nothing reaches the renderer unless it matches the catalog.
+Walk each proposed node before rendering any of the tree. The catalog specifies the permitted properties for its type, including any children and actions.
 
 ```python
 spec = CATALOG.get(node["type"])
@@ -87,7 +84,7 @@ if node["type"] == "button" and props.get("action") not in ACTIONS: raise SpecEr
 if node["type"] == "link" and not props.get("href", "").startswith("https://"): raise SpecError(...)
 ```
 
-The checks, in order:
+For a node to pass, check each of these conditions where it applies.
 
 1. The component type must be in the catalog.
 2. Every prop must be known, and must have the right type.
@@ -96,7 +93,7 @@ The checks, in order:
 
 ### Step 2: render, escaping everything
 
-Why: even a valid spec contains text from outside. Escape every string, every time.
+Even an approved component may have a customer-supplied title. Escape the text and attribute values when you build the HTML.
 
 ```python
 e = lambda v: html.escape(str(v))
@@ -104,11 +101,11 @@ if t == "button":
     return f'<button data-action="{e(p["action"])}" data-args="{e(json.dumps(p.get("args", {})))}">{e(p["label"])}</button>'
 ```
 
-The button carries a `data-action`. Your client-side code maps the allowed actions to real handlers. The model never supplies code.
+The rendered button stores its choice in `data-action`. Your application looks that name up among its own handlers when someone clicks.
 
 ### Output
 
-Each line is one spec, and what the pipeline did with it.
+Compare the result for a valid order card with the fallback shown when a field or action fails validation.
 
 ```text
 good spec            rendered
@@ -122,7 +119,7 @@ raw HTML component   fallback: unknown component 'html' (allowed: card, text, ta
 broken JSON          fallback: Expecting property name enclosed in double quotes
 ```
 
-How to read it:
+Notice which inputs are safe to display as text and which would change what the interface can do.
 
 1. **The good spec renders** as a card, with a stat inside it.
 2. **The injected spec renders too, harmlessly.** Its `<img onerror=...>` and `<script>` appear as `&lt;...&gt;` text on the page.
@@ -131,7 +128,7 @@ How to read it:
 
 ### With a real model
 
-`python3 main.py --real` with llama3.2 (3B, via Ollama), given the catalog in the prompt:
+The original lesson recorded this run of `python3 main.py --real` with llama3.2 (3B, via Ollama). The prompt included the component catalog.
 
 ```text
 real model (llama3.2:latest), attempt 1: fallback: every component needs a type
@@ -141,22 +138,22 @@ real model (llama3.2:latest), attempt 2: fallback: every component needs a type
     model output: { "card": { "type": "card", "props": { "title": "Order #1042" }, "children": [ ...
 ```
 
-What happened:
+Compare the outermost keys with the catalog before deciding whether to repair the response.
 
 1. The model wrapped the tree in an extra `{"card": ...}`.
 2. Sending the validation error back for a repair produced the same output again.
 3. So the code now unwraps exactly that shape: a single key whose value is a component of that type. Then it validates the result as strictly as anything else.
 4. The test suite checks that a wrapped `javascript:` link is still rejected.
 
-After that:
+With that one normalisation in place, the recorded result was:
 
 ```text
 real model (llama3.2:latest), attempt 1: rendered (after unwrapping a top-level wrapper)
 ```
 
-But look at what rendered. A table with column headers and **no rows**. The items as loose text underneath. Prices in `$` when the prompt said EUR.
+Read the order card as a customer. The table has column headers but no rows, the items sit below it as loose text, and the prices use dollars even though the request specified EUR.
 
-Every node was valid, and the UI was still poor. Validation guarantees the page is *safe*. Whether it's *right* is an eval question.
+Passing the catalog checks only tells you that the structure and allowed actions met those rules. An evaluation also needs to check whether the card presents the order accurately.
 
 ### Run the tests
 
@@ -176,7 +173,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-generative-ui-safety.md` is a skill for reviewing a generative-UI feature: the catalog, prop types, the action allow-list, URL rules, limits, escaping, fallbacks, and evals for quality.
+Use `outputs/skill-generative-ui-safety.md` to review your catalog and renderer. Check actions, links, escaping and limits separately from the evaluation of whether the customer received a useful answer.
 
 ## Exercises
 
