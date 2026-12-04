@@ -1,6 +1,6 @@
 # The Same Loop, Ten Frameworks
 
-> Every agent framework wraps the loop you wrote in Phase 3: call the model, run the tools it asked for, append the results, repeat. Frameworks differ in four ways: who owns that loop, how tools are declared, where state lives, and how agents hand work to each other. Learn those four questions and any framework becomes readable in an afternoon.
+> Follow one shopping request through three implementations to see where each framework puts the model call, tool dispatch and stopping decision.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,21 +16,13 @@
 
 ## The Problem
 
-You open a framework's docs and meet a dozen new nouns: graphs, runners, crews, teams, workflows, sessions, handoffs. Each framework names things differently, so each one feels like a new subject.
+Suppose a shopping agent returns the wrong total. A framework's quickstart might tell you to inspect a graph, a runner or a crew. You still need to find who picked the tool, which arguments went into it, and what happened to the result.
 
-Teams often pick a framework from a blog post. Then they spend weeks learning its vocabulary before they can debug anything.
-
-But you have already built every part these frameworks wrap:
-
-- Phase 3: the loop and the tool dispatcher.
-- Phase 4: context and memory.
-- Phase 8: handoffs and orchestrators.
-
-A framework is those same parts in different packaging. Once you can see the packaging, you can read any framework, compare them fairly, and decide whether you need one at all.
+Use the pieces you've built to read unfamiliar code. Phase 3 supplied the loop and tool dispatcher, Phase 4 covered context and memory, and Phase 8 introduced handoffs and orchestrators. A new framework can give each piece a different name.
 
 ## The Concept
 
-Strip any agent framework down and you find the same loop:
+Start by following one turn. Look for the step that hands a tool result back to the model.
 
 | Step | Raw loop (Phase 3) | What frameworks call it |
 |------|--------------------|-------------------------|
@@ -40,7 +32,7 @@ Strip any agent framework down and you find the same loop:
 | Append results | `messages.append(...)` | history, state, memory, context |
 | Stop | no tool calls, or turn budget spent | final output, END, termination condition, `max_turns` |
 
-Frameworks then make four packaging choices:
+With that loop in view, use these four questions to compare frameworks.
 
 | Question | Options you'll see |
 |----------|--------------------|
@@ -49,7 +41,7 @@ Frameworks then make four packaging choices:
 | **Where does state live?** | A messages list, typed state with checkpoints, sessions, a workflow context |
 | **How do agents collaborate?** | Handoffs, agents-as-tools, subgraphs, group chats, crews, subagents |
 
-Three styles cover nearly every framework:
+The three versions below move the same decisions to different places in your program.
 
 | Style | You write | The framework runs | Examples |
 |-------|-----------|--------------------|----------|
@@ -66,7 +58,7 @@ cd code
 python3 main.py
 ```
 
-You will write the same shopping agent three ways, then check the traces match.
+Run the shopping task three ways. Keep the model replies fixed and compare the traces, including intermediate tool calls.
 
 ### Step 1: one set of tools, one dispatcher
 
@@ -80,7 +72,7 @@ def run_tool(name: str, raw_args: str) -> str:
         return f"error: {type(exc).__name__}: {exc}"
 ```
 
-This is the same in every framework:
+Follow one request from the model to a Python function and back into the conversation.
 
 1. Look the tool up.
 2. Parse the arguments.
@@ -110,7 +102,7 @@ g.routes["model"] = lambda s: "tools" if s["messages"][-1].get("tool_calls") and
 g.routes["tools"] = lambda s: "model"
 ```
 
-The `if not reply.get("tool_calls"): break` from Step 2 became a routing function. That is the whole idea behind LangGraph's `tools_condition` (Lesson 2).
+Compare the routing function with `if not reply.get("tool_calls"): break` in Step 2. Both decisions send a request to the tools or end the run. LangGraph exposes the same choice through `tools_condition` (Lesson 2).
 
 ### Step 4: the same loop behind an Agent object
 
@@ -119,7 +111,7 @@ shopper = Agent("shopper", SYSTEM, tools=[price, multiply_add])
 Runner.run(shopper, task, llm, max_turns)
 ```
 
-The loop moved inside `Runner.run`. You now describe *what* the agent is, and the runner decides *how* it loops. This is the shape of the OpenAI Agents SDK (Lesson 3), Pydantic AI (Lesson 8) and CrewAI (Lesson 5).
+Here `Runner.run` owns the loop. Your code supplies the agent's description and tools. You'll see versions of this arrangement in the OpenAI Agents SDK (Lesson 3), Pydantic AI (Lesson 8) and CrewAI (Lesson 5).
 
 ### Step 5: compare the traces
 
@@ -137,7 +129,7 @@ task: What do 3 notebooks and 2 pens cost in total?
 same trace from raw loop, graph, declarative agent: True
 ```
 
-Same model replies, same tool calls, same answer. The style changes where the code lives, not what the agent does.
+Compare all three traces line by line. Each version receives the same model replies, dispatches the same tool calls and reaches the same answer. What changed is where you'd look to debug one step.
 
 ### Step 6: the concept map
 
@@ -155,7 +147,7 @@ smolagents           CodeAgent / ToolCallingAgent         @tool                 
 Vercel AI SDK (TS)   generateText with a stop condition   tool() + zod schema              messages array               you compose it
 ```
 
-Read this table as a map, not a ranking. The next seven lessons open six of these frameworks and rebuild their core in the standard library, so you see exactly what each one adds.
+Use the table to locate familiar responsibilities. The following lessons rebuild selected frameworks' core behavior with the standard library so you can inspect each decision.
 
 ### Run the tests
 

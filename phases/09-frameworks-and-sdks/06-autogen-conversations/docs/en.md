@@ -1,6 +1,6 @@
 # AutoGen Conversations
 
-> AutoGen models multi-agent work as a conversation. Every agent reads one shared transcript, a team decides who speaks next, and a termination condition decides when the conversation is over. That's three small pieces of code, and the third one is where most runaway bills come from.
+> An AutoGen team shares a transcript, chooses a speaker for each turn and needs an explicit rule for ending the conversation.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_autogen.py` needs `autogen-agentchat` and `autogen-ext`)
@@ -16,13 +16,9 @@
 
 ## The Problem
 
-You put a writer and a critic in a chat. You tell the critic to say APPROVE when the code is right. It works in the demo.
+A writer and a critic can revise code indefinitely. Even when the code is correct, the critic might suggest another small edit instead of replying APPROVE. The runner needs a success signal it can recognize and a limit if that signal never comes.
 
-In production, the critic finds one more nit every round. The conversation never ends. A weekend of back-and-forth shows up on the bill.
-
-Conversation-style multi-agent systems have no natural end. The model is never "done" in a way your code can see, unless you write down what done means.
-
-AutoGen makes that explicit with termination conditions. The selector group chat adds a second risk: a model choosing who speaks next.
+Speaker choice matters too. You can alternate in a fixed order or ask a selector model to choose the next participant. You'll see what the selector does with an ambiguous answer.
 
 ## The Concept
 
@@ -37,7 +33,7 @@ AutoGen has four pieces:
 
 ### How an agent sees the chat
 
-The transcript is shared. But each agent reads it from its own point of view:
+Each agent receives the shared transcript, with roles assigned from that agent's viewpoint.
 
 - Its own messages become `assistant` messages.
 - Everyone else's become `user` messages, prefixed with the speaker's name.
@@ -90,16 +86,11 @@ def view(self, transcript):
 
 ### Step 3: tools, AutoGen-style
 
-When the model calls tools, our `AssistantAgent` runs them. By default it returns the tool results as its message, without calling the model again. That matches AutoGen's defaults: `reflect_on_tool_use` off and `max_tool_iterations=1`.
-
-- **Upside:** it's cheaper.
-- **Downside:** the "message" other agents see is raw tool output.
-
-Turn reflection on when a human-readable summary matters.
+When a tool runs, the local `AssistantAgent` normally returns its result directly as the agent's message. That matches the AutoGen defaults here, `reflect_on_tool_use` off and `max_tool_iterations=1`. It saves a model call, though the next speaker sees raw tool output. Enable reflection when another participant needs a readable summary.
 
 ### Step 4: teams
 
-Round-robin is `participants[turn % n]`.
+In a round-robin team, `participants[turn % n]` picks the next agent. With two members, that simply alternates between them.
 
 The selector works in four steps:
 
@@ -108,7 +99,7 @@ The selector works in four steps:
 3. Accept the answer only if it names exactly one eligible agent.
 4. Otherwise ask again.
 
-We use AutoGen's own default selector prompt, so you can read what the selector reads:
+Read the default selector prompt from the model's side. It needs enough information about each participant to choose a single speaker.
 
 ```text
 You are in a role play game. The following roles are available:
@@ -145,13 +136,13 @@ selector: planner, fares, fx
   note: selector attempt 1: 'maybe planner or fx' is not exactly one of ['planner', 'fx']
 ```
 
-Look at the last line. The selector's third answer named two roles. It was rejected and asked again, which costs an extra call.
+The third selection names two roles. The runner cannot dispatch a turn to both, so it asks again. Count that retry when you compare selector cost with round-robin.
 
 ### Step 6: the real library
 
-`with_autogen.py` runs both teams on `autogen-agentchat` 0.7.5. It uses `ReplayChatCompletionClient`, AutoGen's own canned-reply model client.
+The companion `with_autogen.py` runs both teams with `autogen-agentchat` 0.7.5. Its `ReplayChatCompletionClient` supplies predetermined replies, so you can compare turns directly.
 
-The output matched ours: the same transcripts and the same stop reasons. The real selector also consumed the ambiguous reply and asked again before picking `fx`.
+The original library run produced the same transcripts and stop reasons. Faced with the ambiguous reply, its selector also retried before picking `fx`.
 
 ### Run the tests
 
@@ -170,7 +161,7 @@ python3 -m unittest -v
 | Stop on cost or time | token-usage and timeout termination conditions |
 | Tests without a model | `ReplayChatCompletionClient` |
 
-A note on the ecosystem. In late 2025 Microsoft announced the Microsoft Agent Framework as the successor that brings AutoGen and Semantic Kernel together. The conversation model in this lesson carries over. Check the AutoGen repository for its current status before you start a new project on it.
+Microsoft announced Microsoft Agent Framework in late 2025 as the successor bringing together AutoGen and Semantic Kernel. The shared-transcript example here uses the pinned AutoGen version. Check the AutoGen repository's project status when choosing a library for a new application.
 
 ## Ship It
 

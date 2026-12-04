@@ -1,6 +1,6 @@
 # LlamaIndex Agents
 
-> LlamaIndex started as a data framework, and its agents show it: you wrap each index in a query engine, wrap each query engine in a tool, and let an agent choose which knowledge base to ask. The catch is hidden inside the tool. Every query engine call is its own retrieve-and-synthesise model call, so one "tool call" can cost as much as an agent step.
+> A LlamaIndex query tool can search a knowledge base and call a model to write its answer, so include both steps when you trace the cost.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only; optional `with_llamaindex.py` needs `llama-index-core`)
@@ -16,20 +16,13 @@
 
 ## The Problem
 
-Your company keeps knowledge in three places: HR policies, IT policies and a product wiki. One big vector index mixes them. So "how many days do I get?" retrieves laptop-replacement rules.
+A colleague asks how many vacation days they get. In a single index containing HR, IT and product pages, a search for “how many days” could bring back laptop-replacement rules. Expose each collection as its own tool so the agent can choose HR first.
 
-You want an agent that:
-
-1. Knows which knowledge base to ask.
-2. Can combine the answer with a calculation.
-
-That is LlamaIndex's home turf: indexes as tools.
-
-Then you look at the bill. A three-step agent run made four model calls, and nobody can explain the fourth. It is hiding inside the query engine.
+Once the agent selects a tool, who writes the answer from the retrieved passages? In this example the query engine makes its own model call. That's why you'll see four model calls in a three-step run.
 
 ## The Concept
 
-The stack has five layers. Watch the last column.
+Follow the request down the stack. The last column shows which layer can spend a model call.
 
 | Layer | What it does | Model calls |
 |-------|--------------|-------------|
@@ -41,7 +34,7 @@ The stack has five layers. Watch the last column.
 
 ### The ReAct text protocol
 
-LlamaIndex's `ReActAgent` doesn't need native function calling. It describes the tools in the prompt and parses the replies:
+With `ReActAgent`, the model gets tool descriptions as text. A parser reads its response to decide whether it asked for a tool or finished the answer.
 
 | Model writes | Agent does |
 |--------------|------------|
@@ -49,7 +42,7 @@ LlamaIndex's `ReActAgent` doesn't need native function calling. It describes the
 | `Thought: …` `Answer: …` | Returns the answer |
 | Anything else | Appends `Observation: Error: Could not parse…` and asks again |
 
-`FunctionAgent` is the alternative for models with native tool calling. There is no text format to parse, so there are fewer format failures.
+If the model supports native function calls, `FunctionAgent` can use them directly. That removes the need to parse a text action into a tool request.
 
 ## Build It
 
@@ -60,10 +53,7 @@ python3 main.py
 
 ### Step 1: an index and a query engine
 
-`KeywordIndex` is BM25 over sentences (Phase 5 · Hybrid search). `QueryEngine.query()` does two things:
-
-1. Retrieves the top-k chunks.
-2. Sends them to the model with a synthesis prompt modelled on LlamaIndex's default:
+The local `KeywordIndex` uses BM25 to rank sentences (Phase 5 · Hybrid search). `QueryEngine.query()` retrieves the top-k chunks, then passes the question and those chunks to a model to synthesize the answer.
 
 ```text
 Context information is below.
@@ -78,7 +68,7 @@ Query: annual vacation days
 Answer:
 ```
 
-If nothing is retrieved, it returns `Empty Response` without calling the model.
+An empty retrieval short-circuits this path. The tool returns `Empty Response` and spends no synthesis call.
 
 ### Step 2: tools
 
@@ -87,7 +77,7 @@ query_engine_tool(hr, "hr_policies", "HR policies: vacation, sick leave, benefit
 function_tool(subtract)          # schema from subtract(a: int, b: int) -> int
 ```
 
-The tool description is the routing signal. "HR policies: vacation, sick leave, benefits" tells the agent when to pick this knowledge base.
+The agent only sees the routing information you put in the description. Mentioning “vacation, sick leave, benefits” helps it distinguish HR from the IT collection before it makes a query.
 
 ### Step 3: parse ReAct safely
 
@@ -98,9 +88,7 @@ except json.JSONDecodeError:
     args = ast.literal_eval(raw.group(1))    # literals only: never runs code
 ```
 
-Models often write Python-style dicts, like `{'a': 24}`. `ast.literal_eval` accepts those. It rejects anything that isn't a plain literal, so `{__import__('os')}` fails. A test checks exactly that.
-
-Never use `eval` here.
+The parser also accepts Python-style literal dictionaries such as `{'a': 24}` through `ast.literal_eval`. It rejects expressions that aren't literals. Keep model-supplied arguments as data throughout parsing.
 
 ### Step 4: run it
 
@@ -113,7 +101,7 @@ model calls: 4 (3 agent steps + 1 inside the hr_policies query engine)
 sources retrieved by hr_policies: ['hr/leave.md', 'hr/leave.md']
 ```
 
-Three agent steps, four model calls. The extra one is the query engine writing "Employees get 24 vacation days per year." from the retrieved chunks.
+Find the answer “Employees get 24 vacation days per year.” The query engine generated that sentence from the retrieved chunks. Add that call to the three agent steps to account for all four.
 
 ### Step 5: the real library
 
@@ -124,7 +112,7 @@ Three agent steps, four model calls. The extra one is the query engine writing "
 - a `ReActAgent`
 - a scripted `CustomLLM` to drive it all
 
-It also made **4 model calls** and gave the same answer. This is its query engine prompt, captured from that run:
+The library run also used four model calls and returned the same answer. Read its captured query-engine prompt to see which text the extra call receives.
 
 ```text
 Context information is below.
