@@ -1,6 +1,6 @@
 # Plan-and-Execute
 
-> Have the model write the whole plan once, check it in code before anything runs, then execute it without asking the model again. You trade adaptability for fewer calls and a plan you can read, validate and approve.
+> For a predictable job such as a release, write down the proposed steps and check their dependencies before running the first tool.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,16 +16,16 @@
 
 ## The Problem
 
-A ReAct agent (Phase 3 · Lesson 2) calls the model before every action. For a six-step release, that is seven model calls. Each call re-reads a growing history. And nobody can see the whole plan until it's over. If step 4 publishes something that should not have been published, you learn it after the fact.
+A six-step release takes seven model calls in the ReAct loop from Phase 3 · Lesson 2. The model reads the growing history before each action and again before replying. You see the publish action only when the loop gets to it.
 
-Many tasks are predictable enough to plan up front. A release is a release: test, bump, changelog, build, publish, announce. So:
+For this release you already know the usual order: test, bump the version, write the changelog, build, publish and announce. That lets you move some decisions ahead of execution.
 
 1. The model writes that sequence once.
 2. Code checks it before anything irreversible happens.
 3. A person can approve it.
 4. Execution needs no more model calls.
 
-The risk is a plan that is wrong in a way you only find while running it. That is why the plan must be checked before it runs, not just parsed.
+Valid JSON only tells you that you can read the plan. A perfectly readable plan can still publish before a build exists. Check that each step can run in the proposed order.
 
 ## The Concept
 
@@ -39,7 +39,7 @@ The risk is a plan that is wrong in a way you only find while running it. That i
 
 ### The dry run
 
-Every tool declares what it needs and what it gives:
+Read each row as a small agreement. If the facts in the middle column hold, a successful tool call adds the fact on the right.
 
 | Tool | Needs | Gives |
 |------|-------|-------|
@@ -50,14 +50,14 @@ Every tool declares what it needs and what it gives:
 | `publish` | built, changelog | published |
 | `notify` | published | announced |
 
-The dry run walks the plan while tracking a set of facts. For each step, it checks the step's needs against what earlier steps gave. It runs no tool, so it has no side effects. It finds:
+Walk through the proposed list with a set of facts on paper. Before adding a step's effects, check that its required facts are already in the set. Because this dry run never calls the tools, it can find these problems before a release changes anything.
 
 - unknown tools
 - steps in the wrong order
 - plans that never reach the goal
 - plans that are too long
 
-This is the idea from classical AI planning (STRIPS preconditions and effects). Here it is used as a checker, not as a planner.
+Classical AI planning calls these requirements and results preconditions and effects. STRIPS uses them to describe actions. Here they let code check a plan the model has already written.
 
 ### When each wins
 
@@ -87,7 +87,7 @@ react (offline policy): ok=True  model calls=7  version=1.5.0
   ran:  ['run_tests', 'bump_version', 'write_changelog', 'build', 'publish', 'notify']
 ```
 
-The offline planner returns two hand-written plans. The first publishes before writing the changelog. The second is the repaired plan, returned after the feedback. The ReAct side is a policy that picks the next tool whose preconditions hold.
+Compare the two proposed plans. The first tries to publish before the changelog exists. The planner receives that specific error and supplies the second, corrected plan. For comparison, the offline ReAct policy chooses one available action at a time.
 
 What the output shows:
 
@@ -113,9 +113,9 @@ The flow:
 3. Repair at most once.
 4. Run.
 
-If a step fails at run time anyway (the world differed from the model of it), the executor stops and reports. Lesson 8 adds replanning at that point.
+The dry run can only check facts it knows about. If the real tool fails anyway, stop and report its result. Lesson 8 uses that observation to plan the remaining work.
 
-This is also the natural place for human approval (Phase 2 · Lesson 8): show the validated plan, and run it on "yes".
+For a release requiring human approval (Phase 2 · Lesson 8), show the validated sequence before the executor starts. That gives the reviewer a concrete set of actions to approve.
 
 ### Step 4: A real planner
 
@@ -131,7 +131,7 @@ The model gets the task, and each tool's needs and gives. Check three things:
 2. If not, which mistake is it: wrong order, a missing step, or an invented tool?
 3. Does the repair fix exactly what the feedback named?
 
-The ReAct line still uses the offline policy. It is there for the call count.
+The ReAct row keeps its offline policy even in this experiment. Use it to compare call counts.
 
 ### Run the tests
 

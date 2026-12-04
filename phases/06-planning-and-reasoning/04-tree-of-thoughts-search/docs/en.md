@@ -1,6 +1,6 @@
 # Tree of Thoughts Search
 
-> Don't commit to the first idea. Propose several next steps, score how promising each one is, and search: keep the best few, or go deep and back up when a path dies. Every score you ask for is a model call, so the search strategy is also your budget.
+> Keep several possible next moves when a promising first move can still lead to a dead end.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-Some problems can't be solved left to right. Take the Game of 24: combine 4, 9, 10 and 13 with + − × ÷ to make 24. The first step that looks good often leads nowhere, and you only find out two steps later.
+Try making 24 from 4, 9, 10 and 13 with addition, subtraction, multiplication and division. You may need to undo a move that looked promising a moment ago.
 
-A model that writes an answer token by token is doing greedy search. It commits to each step and can't take it back.
+A model that writes a single solution follows one sequence of steps. If your program keeps only that sequence, it has no alternative state to return to when the calculation stalls.
 
-Tree of Thoughts (Yao et al., 2023) makes the search explicit:
+Tree of Thoughts (Yao et al., 2023) lets the program keep and compare several partial solutions.
 
 1. The model proposes a few candidate steps.
 2. The model (or code) rates the states they lead to.
@@ -28,7 +28,7 @@ Tree of Thoughts (Yao et al., 2023) makes the search explicit:
 
 On the Game of 24, the paper reported GPT-4 going from 4% with chain-of-thought to 74% with ToT. The price was many more model calls per puzzle.
 
-This lesson uses an exact proposer and a cheap heuristic evaluator. That way you can see what the search strategy alone contributes, and what it costs.
+Here code generates every legal move and a simple scoring rule ranks the resulting states. With the moves and scores held constant, you can compare the work each search strategy does.
 
 ## The Concept
 
@@ -51,13 +51,13 @@ This lesson uses an exact proposer and a cheap heuristic evaluator. That way you
 
 ### The evaluator decides everything
 
-Each strategy trusts the evaluator differently:
+Watch what happens when the evaluator gives its highest score to a dead end.
 
 - **Greedy** follows it blindly. If the top-rated first step is a dead end, it's over.
 - **Beam search** hedges with width.
 - **DFS** uses the evaluator only to *order* the children and to prune hopeless ones. When the ordering is bad, it backtracks.
 
-So a weak evaluator hurts greedy search most.
+Greedy search has already thrown away the alternatives. A wider beam may still contain one, while depth-first search can revisit a branch point if another child survived pruning.
 
 ## Build It
 
@@ -83,7 +83,7 @@ some solutions found by dfs:
 
 ![Greedy, beam search and DFS on the same tree with a misleading evaluator, and the results on the 10 puzzles: greedy 0, beam 5 3, beam 20 9, DFS 10](assets/search-strategies.svg)
 
-The setup is ten puzzles, all solvable (an exhaustive search checks this). The evaluator is weak on purpose at depth 1. It prefers states where two numbers multiply to something near 24, which is often the wrong idea.
+An exhaustive search confirms that all ten puzzles have solutions. The evaluator favors first moves that leave two numbers whose product is close to 24. That's an inexpensive clue, but several puzzles need a different move.
 
 What the numbers show:
 
@@ -92,13 +92,13 @@ What the numbers show:
 - **DFS: 10/10 at 267 calls per puzzle.** It uses the same evaluator. But it only uses it to decide what to try first and what to prune. When a path dies, it backs up. That is less than half of beam 20's cost, and it solved more.
 - **The three solutions shown are the classic hard ones.** They need fractions (`5 × (5 − 1/5)`). A left-to-right "looks close to 24" approach never reaches them.
 
-With a model as the evaluator, every one of these calls is a model call. 267 calls per puzzle is fine for a puzzle benchmark. It is too much for most production requests.
+In the offline run, 267 evaluations are 267 calls to a local scoring function. Replacing every evaluation with a model request would change the cost considerably.
 
-That is the real lesson. Use search when being right matters more than the cost of many calls, and when a good evaluator exists.
+When choosing a search budget, compare the extra puzzles solved with the extra evaluations they took. A better evaluator may save more work than increasing the width.
 
 ### Step 1: States and `propose()`
 
-A state is a tuple of `(Fraction, expression)`. `propose()` returns every state reachable by combining two numbers. It skips mirrored duplicates like `a+b` and `b+a`.
+Store each remaining number with the expression that produced it as a `(Fraction, expression)` pair. `propose()` combines two numbers at a time, skipping duplicate orders for symmetric operations such as addition.
 
 Fractions keep `8/3` exact. With floats, `8 / (3 − 8/3)` comes out as 23.99999999999999.
 
@@ -107,7 +107,7 @@ Fractions keep `8/3` exact. With floats, `8 / (3 − 8/3)` comes out as 23.99999
 - **Two numbers left:** it looks one step ahead exactly. It returns 1.0 if 24 is reachable, else 0.0. This is like the paper's "sure / impossible".
 - **Three or four numbers left:** it scores how close the best pairwise product gets to 24.
 
-That is cheap, and often misleading. Misleading is the point here.
+The rule is easy to compute. Compare its early rankings with the moves on a successful path to see where it misleads the search.
 
 ### Step 3: `beam()` and `dfs()`
 

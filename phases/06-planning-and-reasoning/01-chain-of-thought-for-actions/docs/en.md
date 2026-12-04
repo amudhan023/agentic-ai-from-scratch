@@ -1,6 +1,6 @@
 # Chain-of-Thought for Actions
 
-> Ask the model to write one line of reasoning before each tool call: the constraints, and the choice. Then don't trust that line. Check it against the action, and check the action against the constraints.
+> Before booking, check both the train the model selected and the constraints that selection must satisfy.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,11 +16,11 @@
 
 ## The Problem
 
-Take this request: "Book the cheapest Lyon–Paris train arriving before 10:00."
+A traveler asks you to book the cheapest Lyon–Paris train that arrives before 10:00.
 
-The search returns three trains. The cheapest, T3 at 39 euros, arrives at 10:25. That is too late. A model that goes straight from the search result to `book()` often picks T3 anyway. "Cheapest" is the loudest word in the request, so it wins. The arrival constraint is right there, but nobody applied it.
+Of the three trains in the results, T3 has the lowest fare at 39 euros. It arrives at 10:25. If you sort by price and immediately call `book()`, you'll get a cheap ticket that misses the deadline. First filter for arrivals before 10:00, then compare fares.
 
-Two ideas help here, and each has a catch:
+Can asking the model to name its constraints and choice help? There are three things to consider.
 
 1. **Chain-of-thought prompting** (Wei et al., 2022) showed that writing out intermediate steps improves multi-step reasoning. ReAct (Phase 3 · Lesson 2) applied this to agents: a thought before each action.
 2. **The catch, part one.** The thought is text. The action is a separate output. Nothing forces them to agree.
@@ -35,7 +35,7 @@ Two ideas help here, and each has a catch:
 | **Act** | Nothing | Applies the obvious criterion, drops the others |
 | **Think** | `Thought: <constraints>; <candidates>; <choice and why>` | Slower; and the action can still differ from the thought |
 
-Many reasoning models now think internally before answering (Lesson 9). This lesson covers the explicit, visible version that you control with the prompt. It works with any model, and you can inspect it.
+Here the prompted line is a visible summary of the proposed action. It gives your code something to compare with the tool arguments. Lesson 9 covers models that also do internal reasoning.
 
 ### Three checks, in code
 
@@ -45,13 +45,13 @@ Many reasoning models now think internally before answering (Lesson 9). This les
 | **Correctness** | Is it the best train that meets them? | Valid but suboptimal choices |
 | **Consistency** | Does the last thought name the train that was booked? | Right reasoning, wrong action |
 
-The consistency check is deliberately simple. The last train id in the thought must equal the id in the call.
+To check consistency, extract the last train ID from the model's summary and compare it with the ID passed to the booking tool.
 
-It is a heuristic. A thought that ends with "not T3" would fool it. But it is cheap enough to run on every step.
+This is a cheap approximation. A summary ending in “not T3” still ends in T3 as far as the pattern matcher is concerned.
 
 ### Thoughts are for the agent and for you
 
-Thoughts belong in traces (Phase 0 · Lesson 7). There they explain decisions when something goes wrong. They don't belong in the user's reply. The `leaked` check flags any reply that contains "Thought:".
+Keep action summaries in the trace (Phase 0 · Lesson 7), where you can compare them with the booking arguments. Give the traveler the booking result. The demo's `leaked` flag looks for the literal marker “Thought:” in the final reply.
 
 ## Build It
 
@@ -72,7 +72,7 @@ style: think
   task 3: booked T6 (best T7)  correct=False  meets constraints=True  thought matches action=False  thought chars=113  thoughts leaked to user=False
 ```
 
-The offline transcripts are hand-built (`STAND_INS`), so that each outcome appears once. They don't measure any model. The checks that judge them are real.
+`STAND_INS` contains hand-written conversations chosen to exercise each possible outcome. You can use them to check your validation logic. Measuring a particular model requires the live run.
 
 What the output shows:
 
@@ -96,7 +96,7 @@ This is a normal tool loop (search, book, reply). It also does four extra things
 
 `SYSTEM["think"]` asks for one line starting with "Thought:" before every tool call. The line must name the constraints and the chosen id. The prompt also tells the model not to put thoughts in the reply.
 
-Asking for the id explicitly is what makes the consistency check possible.
+Naming the ID gives the checker a specific choice to compare against the call. A general statement such as “I'll book the best option” wouldn't let it do that.
 
 ### Step 3: Run the experiment
 
@@ -119,7 +119,7 @@ Predict before you look:
 1. Does thinking help your model on task 1?
 2. On task 2, where there's nothing to reason about, does it just cost tokens?
 
-Small models sometimes write the thought *inside* the reply, or skip it entirely. The counters show both.
+Use the counters to distinguish a missing summary from one that ended up in the reply. These are separate failures even when the booking itself is correct.
 
 ### Run the tests
 
