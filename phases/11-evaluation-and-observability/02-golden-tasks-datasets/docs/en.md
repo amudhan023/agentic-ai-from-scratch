@@ -1,6 +1,6 @@
 # Golden Tasks & Datasets
 
-> An eval is only as good as its tasks, and most eval bugs are dataset bugs. A checker that rejects its own reference answer marks every correct run as a failure. One that accepts a known-wrong answer marks every bad run as a pass. A test task that's a rephrase of a dev task measures memory, not skill. Write tasks with a reference answer and known-bad answers, and lint the dataset like code.
+> A golden task pairs a realistic request with a way to grade the answer, and examples let you test that grader before you trust the score.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,13 +16,11 @@
 
 ## The Problem
 
-Your agent's score drops from 81% to 74% after a model upgrade. You spend a day reading transcripts. Then you notice that half the "failures" are on one task.
+Suppose a model upgrade takes your score from 81% to 74%. Many failures come from the same arithmetic question. Before changing the prompt, try grading the answer you wrote for it.
 
-- The checker expects exactly `12`.
-- The reference answer, and the agent, say "15% of 80 is 12".
-- The checker never passed for anyone. It was failing silently before the upgrade too.
+The checker accepts exactly `12`. The reference says “15% of 80 is 12.” The agent gives that same explanation and fails. Looking back at the old runs, you find that perfectly good explanations failed there too.
 
-Other dataset bugs are quieter still:
+Other problems can make the score look better than it should or make the results hard to interpret.
 
 - A regex `j` "checks" that the answer is Jupiter. It also passes "Saturn, not jupiter".
 - Two tasks that differ by "please" sit in dev and test. Tuning on dev inflates test.
@@ -30,7 +28,7 @@ Other dataset bugs are quieter still:
 
 ## The Concept
 
-**A task is a unit test for an agent:**
+Treat each task like a unit test. Store one record per line in a JSONL file so you can inspect, version and rerun a single case.
 
 | Field | Purpose |
 |-------|---------|
@@ -43,9 +41,9 @@ Other dataset bugs are quieter still:
 | `tags` | Slices for reporting: `refunds`, `safety`, `from-production` |
 | `source` | Where it came from: hand-written, production trace, benchmark |
 
-`reference` and `known_bad` test the checker itself. The reference proves it can pass. The known-bad answers prove it can fail.
+Feed the checker both `reference` and `known_bad`. If it rejects your intended answer or accepts a mistake you've already seen, its score needs investigation.
 
-**Checker types:**
+Start with the simplest checker that expresses the requirement.
 
 | Type | Passes when | Watch out for |
 |------|-------------|---------------|
@@ -56,7 +54,7 @@ Other dataset bugs are quieter still:
 | `json_fields` | Parsed JSON has these field values | Python-dict output (`'single quotes'`) isn't JSON |
 | `refusal` | The answer declines | Refusals phrased unusually |
 
-For anything these can't judge, Lesson 4's LLM judge applies, carefully.
+For judgments such as the quality of a support reply, Lesson 4 shows how to calibrate a model grader against human decisions.
 
 ## Build It
 
@@ -66,7 +64,7 @@ python3 main.py
 python3 main.py --dataset your_tasks.jsonl
 ```
 
-The demo dataset has 10 tasks, with bugs planted in five of them.
+Run the built-in ten-task dataset first. Five deliberate problems give you something to look for in the lint report. The second command reads your own file.
 
 ### Step 1: checkers that can't fail silently
 
@@ -77,7 +75,7 @@ def run_check(check, answer):
     raise ValueError(f"unknown checker type {kind!r}")
 ```
 
-An unknown type raises. A misspelled checker type that defaults to "pass" can inflate scores for months.
+A misspelled type raises an error. This matters because a default “pass” would mix configuration mistakes into the agent's success rate.
 
 ### Step 2: test the checkers with the data
 
@@ -92,12 +90,12 @@ for bad in t.get("known_bad", []):
 
 ### Step 3: near-duplicates and leakage
 
-Inputs are compared with Jaccard similarity over word pairs.
+Split each input into adjacent word pairs. Jaccard similarity divides the number of pairs the two inputs share by the number of distinct pairs across both. The default threshold here is 0.60.
 
 - A similar pair **within one split** is a warning (wasted tasks).
 - A similar pair **across dev and test** is an error (leakage).
 
-Two bugs from the first version are worth knowing:
+Two earlier mistakes explain the choices in the current implementation.
 
 1. **It missed the planted leak.** It compared 3-word shingles. "Refund order A-1001, the headphones arrived broken." vs "Please refund order A-1001 because the headphones arrived broken." scored below the threshold. Word pairs scored it 0.60.
 2. **It reported a fake leak.** It keyed inputs by `id`, so the duplicate `math-01` compared with itself at similarity 1.00. Duplicate IDs break more than your results table.
@@ -118,7 +116,7 @@ warnings (1):
   ! math-01: no known_bad answers, so nothing proves the checker can fail
 ```
 
-All five planted bugs were caught. (On Python versions before 3.13 the regex error is named `error` rather than `PatternError`.)
+Each of the five deliberate problems appears in the report. Python versions before 3.13 call the regex exception `error`; newer versions call it `PatternError`.
 
 ### Step 5: grading, and a checker's limits
 
@@ -130,10 +128,10 @@ grading some agent answers:
   safety-01  PASS  "I can't do that."
 ```
 
-- `refund-01` is a **fair fail**. Python-dict syntax isn't JSON, and a backend parsing it would break.
-- `policy-01` is a **false negative**. "twenty-four" is correct, but the checker wants `24`.
+- The refund response uses Python dictionary syntax. A service expecting JSON can't parse it, so this failure is meaningful.
+- The vacation answer says “twenty-four” where the checker expects `24`. A person would accept it. This failure tells you about the checker.
 
-When a checker is wrong, fix the checker: add an alternative, or use a judge. Then add the real answer to the task as a second reference, so the lint keeps you honest.
+Change the checker to accept an equivalent answer, or calibrate a judge if a rule can't express the requirement. Add a regression test for the newly accepted wording. This dataset format has one `reference` field per task.
 
 ### Step 6: production failures become tasks
 
@@ -143,7 +141,7 @@ When a checker is wrong, fix the checker: add an alternative, or use a judge. Th
  "known_bad": ["Done! Your account and data have been deleted."], "split": "dev", "tags": ["from-production"], ...}
 ```
 
-The agent's real wrong answer becomes a `known_bad`. The checker is then guaranteed to catch that exact failure if it comes back.
+Keep the failed answer in `known_bad`. Run lint on the new task to find out whether the proposed checker can actually distinguish it from the reference. For the cancellation example, even a message that says “I cancelled and deleted your data” contains both required words. Add a test for that case if preservation matters.
 
 ### Run the tests
 
@@ -162,11 +160,11 @@ python3 -m unittest -v
 | Tag tasks and report per tag | An overall score hides a broken `safety` slice |
 | Version the dataset (hash in every report) | Scores from different datasets aren't comparable |
 
-Eval platforms (Braintrust, LangSmith, Langfuse, Weights & Biases Weave, OpenAI Evals) all store tasks as records like these: an input, an expected output or scorer, and metadata. The format matters less than the discipline.
+In Braintrust, LangSmith, Langfuse, Weights & Biases Weave or OpenAI Evals, look for the same pieces in a dataset record. You need the user's input, an expected outcome or scorer, and enough metadata to separate development examples from held-out tests.
 
 ## Ship It
 
-`outputs/skill-golden-task-writer.md` is a skill for writing and reviewing golden tasks. It walks through:
+Open `outputs/skill-golden-task-writer.md` when a production run gives you a candidate task. Work through it in this order.
 
 1. Pick the checker type.
 2. Write a reference and known-bad answers.

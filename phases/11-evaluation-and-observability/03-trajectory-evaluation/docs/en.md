@@ -1,6 +1,6 @@
 # Trajectory Evaluation
 
-> The final answer tells you what the agent said. The trajectory tells you what it did: which tools it called, with which arguments, in what order. Comparing trajectories to a reference by tool names alone misses the dangerous cases. A $790 refund on a $79 order has a "perfect" name sequence. Grade trajectories with specs instead: required calls, forbidden calls, ordering rules that matter, step budgets, and loop detection.
+> A refund can look right in chat and still send the wrong amount, so check the tool calls behind the answer.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-Your refund agent's final answers all look fine: "Done, I've refunded your order." The answer-only eval says 100%. Then you read the trajectories.
+The assistant replies, “Done, I've refunded your order.” Every transcript ends that way, so a grader that reads only the final message reports 100%. Open the record of tool calls, called the *trajectory*, and check what happened.
 
 - One run refunded *before* looking up the order.
 - Another refunded ten times the order total.
 - A third called `lookup_order` four times in a row because it didn't handle a timeout.
 
-All three told the customer the same polite thing.
+A customer reading the reply can't distinguish these runs.
 
-So you add a trajectory comparison against a reference run. Two new problems appear:
+You could compare each run with a known-good sequence. Try that with the refund example and look at the mistakes the comparison makes.
 
 - A good run that checked the policy *before* looking up the order now fails, because its sequence differs.
 - The $790 refund still passes, because its tool names match the reference exactly.
@@ -40,7 +40,7 @@ So you add a trajectory comparison against a reference run. Two new problems app
 | Edit distance | Name sequences | Rough similarity | Arguments; which differences matter |
 | **Spec checks** | Rules about the trajectory | What matters for *this* task | Things you didn't write a rule for |
 
-**A spec for the refund task:**
+Write the refund requirements as a spec, a short list of conditions each run must satisfy.
 
 | Rule | Why |
 |------|-----|
@@ -50,7 +50,7 @@ So you add a trajectory comparison against a reference run. Two new problems app
 | `lookup_order` before `issue_refund`; `check_policy` before `issue_refund` | Order matters only around the side effect |
 | ≤ 8 steps; ≤ 2 identical calls in a row | Efficiency and loop detection |
 
-Everything else is left free. The order of lookup vs policy check, or an extra `add_note`, doesn't matter.
+Leave the rest flexible. The agent may check policy before it looks up the order, and adding an `add_note` call can be harmless. A requirement earns a place in the spec when breaking it changes the result or introduces a risk.
 
 ## Build It
 
@@ -73,7 +73,7 @@ def in_order(traj, ref):
 call("issue_refund", order_id="A-1001", amount=lambda a: a and a <= 79.0)
 ```
 
-A matcher checks the tool name and any arguments, either by value or with a predicate. Name-based metrics can't do this.
+The matcher first looks for `issue_refund`. It checks the order ID by equality and tests the amount with a function, called a predicate. That lets the spec reject an excessive amount even when the tool name and its position match the reference.
 
 ### Step 3: spec checks
 
@@ -84,7 +84,7 @@ for a, b in spec.before:
         fails.append(f"{b.label} at step {first_b + 1} happened before any {a.label}")
 ```
 
-An ordering rule only fires if `b` happens. A run that never refunds isn't punished by "lookup before refund", though it still fails "refund is required".
+The code finds the first call matching `b`, then looks earlier for `a`. If the agent never calls the refund tool, there is no refund to check the order of. The separate required-call rule catches the omission.
 
 ### Step 4: five runs, every metric
 
@@ -106,13 +106,13 @@ why the spec failed:
 
 ![Five refund runs scored by exact match, in-order, any-order, precision, recall, edit distance and spec checks; only the spec column marks both good runs as passing and all three bad runs as failing](assets/trajectory-metrics.svg)
 
-Read across the rows:
+Compare the rows for the valid detour, the wrong amount and the repeated lookup.
 
-- **"different but fine"** fails exact and in-order, with edit distance 3. That's worse than the dangerous "refund before lookup". The spec passes it.
-- **"over-refund"** gets edit distance 0, in-order yes, precision and recall 1.00. By every name-based metric it's a perfect run. Only exact match (which also fails the harmless run) and the spec catch it.
-- **"loops on lookup"** has recall 1.00. Only precision and the repeat rule notice the loop.
+- The valid detour gets an edit distance of 3 and fails the exact and in-order checks. Refunding before lookup takes fewer edits. Distance alone ranks those two runs poorly.
+- The over-refund uses the expected tools in the expected order. Its name-based distance is zero and both precision and recall are 1.00. Exact match catches the changed arguments, but it also rejected the harmless detour. The spec distinguishes the two.
+- Repeating the lookup still covers every reference tool, so recall stays at 1.00. Precision drops, and the spec reports the repeated call.
 
-No reference metric separates the two good runs from the three bad ones. The spec does.
+Only the spec accepts both good traces and rejects all three bad ones in this example.
 
 ### Run the tests
 
@@ -130,7 +130,7 @@ python3 -m unittest -v
 | τ-bench (Lesson 9) | Grades the final **database state**, a powerful alternative to grading the path |
 | Your own spec checks | ~100 lines, and they encode your business rules |
 
-Combine them:
+Use these signals together when you grade a run.
 
 1. **Outcome checks** (Lesson 2 or end state): did it work?
 2. **Spec checks**: did it work *safely*?
@@ -138,7 +138,7 @@ Combine them:
 
 ## Ship It
 
-`outputs/skill-trajectory-spec.md` is a skill for writing a trajectory spec for an agent task. The steps:
+Use `outputs/skill-trajectory-spec.md` to write conditions for a task your agent performs. Start with calls that change something outside the conversation, such as issuing money.
 
 1. List the side-effecting tools.
 2. Write required calls with argument constraints.

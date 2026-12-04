@@ -1,6 +1,6 @@
 # Why Agent Evals Are Hard
 
-> An agent eval is a measurement of a random process. Run the same agent on the same 50 tasks five times and you get five different scores. A truly better agent can score lower in a single run. "Did it pass?" has more than one honest answer. Before building any eval harness, learn to see the noise, size your eval to beat it, and say which question your metric answers.
+> Run the same tasks several times to see how much a score can change before you decide whether a new agent is better.
 
 **Type:** Learn
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,20 +16,18 @@
 
 ## The Problem
 
-Here is a story that happens on many teams.
+Suppose you're deciding whether to ship a prompt change.
 
-1. You change a prompt and run your 50-task eval once. The score goes from 66% to 62%.
-2. You revert the change.
-3. A week later, someone else makes the same change, runs once, gets 70%, and ships it.
+On 50 tasks, the old prompt scored 66% and the new one scores 62%. That looks like a reason to revert. A teammate tries the new prompt again and gets 70%. Which result should guide the release?
 
-Both decisions were coin flips. Agents sample from a model, call tools with variable results, and take different paths each run. One run per task measures your luck as much as your agent.
+Each run draws another model response. A different tool result can also send the next step down a different path. One attempt per task gives you little evidence about how much of that four-point drop the prompt caused.
 
-Then there's the question of what "pass" means:
+Decide what a successful run looks like, too.
 
 - The agent got the right total but looked up the prices in a different order than the reference. Pass or fail?
 - It got the right answer by guessing instead of using tools. Pass or fail?
 
-Different metrics answer different questions. If you pick one without knowing which question you're asking, you end up optimising the wrong thing.
+Write down the decision before choosing a score. A customer who needs a reliable answer on the first try has a different requirement from a developer who can test five generated solutions.
 
 ## The Concept
 
@@ -41,7 +39,7 @@ Different metrics answer different questions. If you pick one without knowing wh
 | Many correct paths | Agents can reach the goal in different orders | Grade outcomes (final state/answer) plus *constraints* on the path, not exact paths |
 | Correct answer, wrong process | Guessing, skipping required steps | Check required tool calls and forbidden actions (Lesson 3) |
 
-**Three numbers per task, from n trials with c successes:**
+Let n be the number of trials on one task and c the number that succeeded. C(n, k) counts the ways to choose k of those trials. The estimates below use 1 ≤ k ≤ n.
 
 | Metric | Formula | Question it answers |
 |--------|---------|---------------------|
@@ -49,7 +47,7 @@ Different metrics answer different questions. If you pick one without knowing wh
 | pass@k | 1 − C(n−c, k) / C(n, k) | If I can try k times and pick a winner, how often do I succeed? |
 | pass^k | C(c, k) / C(n, k) | If a user tries k times, how often does it work *every* time? |
 
-Which one to report:
+Choose the metric that fits the user's options.
 
 - **pass@k** suits workflows where you can verify and retry, like code with tests.
 - **pass^k** suits customer-facing agents, where every conversation has to work.
@@ -61,7 +59,7 @@ cd code
 python3 main.py
 ```
 
-The agents are **simulated**: each task has a fixed success probability per agent. In a real eval you never know the true rate. Here we do, so you can see how far the measurements land from it.
+Each simulated agent has a success probability for each task. The program can average those probabilities to get the true success rate, then draw individual attempts to see how well a small sample estimates it.
 
 ```text
 true success rates (known only because the agents are simulated): A 64.4%, B 67.5%
@@ -74,7 +72,7 @@ true success rates (known only because the agents are simulated): A 64.4%, B 67.
    A scored 70%, 64%, 70%, 62%, 62%   (spread 62%–70%)
 ```
 
-Nothing changed between those runs. An 8-point swing is pure noise.
+The prompt, tasks and agent stayed the same. Sampling alone moved the score across eight percentage points.
 
 ### Step 2: confidence intervals
 
@@ -92,12 +90,11 @@ def wilson(successes, n, z=1.96):
    10 trial(s) x 50 tasks: 62.2%  95% interval 57.9%–66.3%  (width 8.5%)
 ```
 
-Why the Wilson interval:
+Look at the *width* as you go from one trial to ten. The program uses the Wilson interval because it handles extreme scores well.
 
-- It behaves well near 0% and 100%.
-- The textbook `p ± 1.96·√(p(1−p)/n)` gives nonsense there, like negative rates.
+A simple normal approximation, `p ± 1.96·√(p(1−p)/n)`, can cross below zero or collapse to a single point when every trial has the same outcome.
 
-One caveat: Wilson treats all attempts as independent. But attempts on the same task are correlated (a hard task is hard every time), so the true interval is somewhat wider. Step 4's bootstrap over tasks accounts for that.
+This pooled interval treats attempts as independent observations with a common success rate. Repeating easy and hard tasks gives you more observations on those same tasks. It doesn't give you more independent examples of what users might ask. Step 4 keeps trials from each task together when estimating the uncertainty in a comparison.
 
 ### Step 3: pass@k vs pass^k
 
@@ -108,7 +105,7 @@ One caveat: Wilson treats all attempts as independent. But attempts on the same 
    k=5: pass@5 = 1.00   pass^5 = 0.08
 ```
 
-The same agent is "99% successful" (pass@3) and "29% reliable" (pass^3). Both are true. Report the one that matches how the agent will be used.
+Choose three of those ten attempts. Almost every group of three contains a success, yet only about 29% contain three successes. Report which question you asked when you quote either number.
 
 ### Step 4: is B better than A?
 
@@ -118,11 +115,11 @@ def paired_bootstrap(a, b, rng, iters=4000):
     boots = sorted(mean(diffs[rng.randrange(n)] for _ in range(n)) for _ in range(iters))
 ```
 
-The method:
+To compare A and B, keep the task identity intact throughout the calculation.
 
-1. Pair by task, since both agents saw the same tasks.
-2. Resample tasks with replacement.
-3. Read the 2.5th and 97.5th percentiles of the mean difference.
+1. For each task, subtract A's mean success rate from B's.
+2. Draw a new list of task differences with replacement, keeping its length the same, and take its mean. Repeat this 4,000 times.
+3. Read off the 2.5th and 97.5th percentiles of those means.
 
 ```text
 4. Is B better than A? 50 tasks, 1 trial each, then 5 trials each:
@@ -130,9 +127,7 @@ The method:
    5 trial(s): A 60.0%, B 68.8%, difference +8.8% (95% CI +1.2% to +16.4%) -> B is better
 ```
 
-- With one trial, the truly better agent scored 4 points *lower*. The interval said, correctly, "can't tell".
-- With five trials, the interval excludes zero.
-- The measured +8.8% still overshoots the true +3.1%. An interval that excludes zero tells you the direction, not the exact size.
+The first interval includes zero, so a four-point drop gives little reason to revert. With five trials per task the interval sits above zero. That supports an improvement on tasks like these, though the observed gain of 8.8 percentage points exceeds the simulated gain of 3.1 points.
 
 ### Step 5: what counts as a pass
 
@@ -140,7 +135,7 @@ The method:
 5. Grading 3 runs (2 correct, 1 wrong): exact-trajectory match passes 1, final-answer check passes 2
 ```
 
-Run 2 looked up the pen price before the notebook price. It's correct, and an exact-trajectory grader fails it. Lesson 3 builds graders that check what matters about the path instead of the exact sequence:
+Both correct runs needed the prices of pens and notebooks. Switching the two lookups made no difference to the total, yet the exact-sequence check rejected the second run. Lesson 3 shows how to write down the parts of the path you care about.
 
 - required calls
 - forbidden calls
@@ -165,7 +160,7 @@ python3 -m unittest -v
 
 ## Ship It
 
-`outputs/skill-eval-design-questions.md` is a skill that interviews you before you build an eval. It asks:
+Use `outputs/skill-eval-design-questions.md` while planning the evaluation. Answer these questions before collecting runs.
 
 - What decision does the eval inform?
 - Which metric answers that question (pass@1, pass@k, pass^k)?

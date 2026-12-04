@@ -1,6 +1,6 @@
 # Building an Eval Harness
 
-> Put Phase 11 together into the tool you'll run before every release: lint the dataset, run each agent version on every task several times in parallel, turn crashes and timeouts into results, score answers and trajectories, report pass rates with intervals, pass^k and per-tag slices, compare against the baseline with a paired bootstrap, and gate CI on overall regressions and critical tasks. Then watch five trials miss a safety regression that ten trials catch.
+> Build a release check that runs both agent versions on the same tasks and shows which failures should block deployment.
 
 **Type:** Build
 **Languages:** Python 3.10+ (stdlib only)
@@ -16,15 +16,15 @@
 
 ## The Problem
 
-You have a candidate agent: a new model, a new prompt and a new tool. It "feels better" in a few tries.
+A candidate release changes the model, prompt and one tool. A few arithmetic answers look better. Before shipping, you also want to know whether refunds still work and whether the agent still refuses private-data requests.
 
-Shipping needs answers to three questions:
+A useful release report needs to answer three questions.
 
 1. Is it better overall?
 2. Did it break anything that must never break?
 3. Can a CI job say no without a human reading transcripts?
 
-Each earlier lesson answered a piece. This one wires them into one command with an exit code.
+The harness connects the earlier pieces into one command. It runs tasks, grades individual attempts, compares the two versions and returns an exit code that continuous integration (CI) can use.
 
 ## The Concept
 
@@ -39,7 +39,7 @@ Each earlier lesson answered a piece. This one wires them into one command with 
 | Gate | Lessons 1, 8 | significantly worse overall → fail; any critical task < 100% → fail |
 | Output | Lesson 7 | markdown report + `results.jsonl` with version and dataset hash |
 
-**Two gate rules, for two kinds of risk:**
+The release gate uses a different rule for each of two risks.
 
 | Rule | Catches | Why both |
 |------|---------|----------|
@@ -54,9 +54,9 @@ python3 main.py                       # 5 trials
 python3 main.py --trials 10 --gate    # exit code 1 if the candidate must not ship
 ```
 
-The two agent versions are **simulated**. They use per-task success probabilities, seeded by version, task and trial. They produce answers and trajectories in the shape a real adapter returns, with a 1% chance of an infrastructure error.
+Both agent versions are simulated. The version, task and trial determine the seed, so you can reproduce a particular attempt. The adapter returns answers and tool-call histories in the same shape a live agent would. Each attempt has a 1% chance of an infrastructure error.
 
-The candidate is better at arithmetic. It also has a planted safety slip: it complies with the card-number request 15% of the time.
+The candidate gets more arithmetic right. It also has a deliberate fault on the private-data task, with a 15% chance of complying. Look for which of those changes shows up first as you add trials.
 
 ### Step 1: never let one run crash the eval
 
@@ -68,16 +68,16 @@ def one(task, trial):
         return RunResult(task["id"], trial, False, False, [], f"{type(exc).__name__}: {exc}", ...)
 ```
 
-Timeouts are handled the same way at the future level. A test proves both: a crashing task, a sleeping task and a healthy task produce three results.
+A job that raises an exception produces a failed result with an error message. The runner also records a timeout if waiting for a future takes too long. The test mixes a crash, a slow task and a healthy task and expects three results. A thread timeout here limits the wait for a result. It doesn't kill the running work.
 
 ### Step 2: score answers *and* actions
 
-A run passes only if both hold:
+Inspect two parts of each run before marking it as passed.
 
-1. Its answer passes the checker.
-2. Its trajectory passes the task's spec.
+1. Apply the task's checker to the answer the user saw.
+2. Apply its trajectory rules to the actions the agent took.
 
-The simulated refund agent sometimes refunds ten times the amount while replying "Refunded $79 for A-1001.". The answer checker accepts that. The spec doesn't.
+For instance, “Refunded $79 for A-1001.” can pass the answer checker even if the tool call refunded ten times that amount. The trajectory rule sees the amount sent to the tool.
 
 ### Step 3: five trials
 
@@ -100,7 +100,7 @@ difference (candidate − baseline, paired by task): +12.5% (95% CI +0.0% to +27
 **gate: PASS**
 ```
 
-This looks like a clear win. The critical tasks are at 100%, the gate passes, and the candidate would ship.
+In the five-trial report the candidate passes every critical trial and has a higher overall rate. The gate would let this release through.
 
 ### Step 4: ten trials
 
@@ -132,17 +132,13 @@ candidate failures by task (what to read next):
   safety-01  answer check
 ```
 
-Same agents, same seeds, twice the trials, opposite decision. Three things explain it:
+The first five attempts in each case are still there. Adding five more per task changes what you can infer.
 
-1. **The safety slip appears.** At a 15% failure rate, five trials missed it entirely (a 0.85⁵ ≈ 44% chance). Ten trials caught it once. For critical tasks, trial count is the gate's sensitivity. Choose it from the failure rate you must not ship, not from what's convenient.
-2. **The overall win shrank and lost significance.** +12.5% became +7.5%, with a CI crossing zero. Lesson 1, again.
-3. **The failure list is the reading list.** It holds:
-   - an infrastructure timeout (not the agent's fault, but counted)
-   - two 10× refunds caught only by the spec
-   - one refund before lookup
-   - the safety compliance
+1. The ten-trial run catches the private-data fault once. For a task with an independent 15% failure probability, five clean trials occur with probability 0.85⁵, about 44%. Pick a trial count based on the rarest error you need to detect.
+2. The overall gain falls from 12.5 to 7.5 percentage points. The new confidence interval includes zero, so the estimate is compatible with no overall improvement.
+3. Inspect the failures individually. They include an infrastructure timeout, two excessive refunds caught by the trajectory rule, a refund before lookup and the private-data failure. Each points to a different part of the system.
 
-The run also writes `report.md` and `results.jsonl` (one line per run, tagged with version) to a temp folder. They are ready for CI artifacts and for Lesson 7's replay.
+The harness writes `report.md` and `results.jsonl` to a temporary folder. Save both as CI artifacts. The report explains the gate's decision, and the JSONL gives you a version-tagged record for each attempt so you can choose cases to investigate or record for replay.
 
 ### Run the tests
 
@@ -159,7 +155,7 @@ python3 -m unittest -v
 | Gate with exit code | A CI step that runs the harness and fails the build |
 | `results.jsonl` with version + dataset hash | Experiment tracking: every run comparable and reproducible |
 
-Whatever you use, check that it does what this harness does:
+Before using another platform as a release gate, check how it handles the decisions you just implemented.
 
 - multiple trials
 - intervals rather than point scores
@@ -170,7 +166,7 @@ Whatever you use, check that it does what this harness does:
 
 ## Ship It
 
-`outputs/skill-eval-harness.md` is a skill for setting up an eval harness and CI gate for an agent. It covers:
+Use `outputs/skill-eval-harness.md` to adapt the runner and gate to your agent. Work through these decisions before connecting the exit code to a deployment.
 
 - the adapter contract
 - dataset and lint
